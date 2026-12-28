@@ -18,6 +18,7 @@ use super::super::sliders;
 use super::super::spinners::side_of;
 use super::super::{buttons, segmented_control};
 use super::holding::{in_use, layout_changed, own_size_changed};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::Size;
 use crate::apple::screens::views::{
     image_info, image_points, image_view_resolved_highlighted_image, image_view_resolved_image, image_view_shown,
@@ -56,6 +57,9 @@ const PROGRESS_HEIGHT: f64 = 4.0;
 const PROGRESS_BAR_HEIGHT: f64 = 5.0 / 3.0;
 const BAR_HEIGHT: f64 = 44.0;
 const TAB_BAR_HEIGHT: f64 = 49.0;
+/// With the looks of iOS 26, for the tab bar and the navigation bar.
+const NEWER_TAB_BAR_HEIGHT: f64 = 83.0;
+const NEWER_NAVIGATION_HEIGHT: f64 = 54.0;
 /// What a button without anything in it asks for, and the room above and below a title.
 const EMPTY_BUTTON: Size = Size {
     width: 30.0,
@@ -501,8 +505,20 @@ extern "C" fn progress_size(this: Id, _: Sel) -> Size {
     only_high(height)
 }
 
-extern "C" fn bar_size(_this: Id, _: Sel) -> Size {
+extern "C" fn bar_size(this: Id, _: Sel) -> Size {
+    let toolbar = runtime::is_kind_of(this, runtime::class_named("UIToolbar"));
+    if newer_looks() && !toolbar {
+        return only_high(NEWER_NAVIGATION_HEIGHT);
+    }
     only_high(BAR_HEIGHT)
+}
+
+fn tab_bar_height() -> f64 {
+    if newer_looks() {
+        NEWER_TAB_BAR_HEIGHT
+    } else {
+        TAB_BAR_HEIGHT
+    }
 }
 
 /// A tab bar is always as wide as the view around it, or as the screen.
@@ -513,12 +529,12 @@ extern "C" fn tab_bar_that_fits(this: Id, _: Sel, _room: Size) -> Size {
     };
     Size {
         width,
-        height: TAB_BAR_HEIGHT,
+        height: tab_bar_height(),
     }
 }
 
 extern "C" fn tab_bar_size(_this: Id, _: Sel) -> Size {
-    only_high(TAB_BAR_HEIGHT)
+    only_high(tab_bar_height())
 }
 
 extern "C" fn spinner_size(this: Id, _: Sel) -> Size {

@@ -1,25 +1,23 @@
-//! Cloud records, contacts, maps, and what games against others hand around, as tables of what they hold.
+//! Contacts, maps, and what games against others hand around, as tables of what they hold.
 //!
-//! Used by `super::register`. Uses `crate::apple::shared::{counted, described, object, properties}`,
+//! Used by `super::register`. Uses `crate::apple::shared::{described, object, properties}`,
 //! `crate::apple::graphics::geometry` and `crate::apple_objects::runtime`.
 //!
 //! What only holds values works; whatever would need Apple's services answers "no" or "not available".
 //!
-//! Main parts, in order: `register`, the tables (cloud, people, maps, games and shop), and the
-//! methods that need more than a table: the values of a cloud record and the pictures of a song.
+//! Main parts, in order: `register`, the tables (people, maps, games and shop), and the
+//! methods that need more than a table: the pictures of a song.
 
-use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{
     Close, EmptyList, Fails, Fill, Itself, Make, Nothing, Same, Tell, Whole,
 };
-use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Text, Weak, Whole as Number};
+use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, BARE};
-use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
 const NO: isize = 0;
@@ -30,28 +28,9 @@ const NO_MATCH: &str = "The requested operation could not be completed due to an
 const NO_MAP: Told = Failure("MKErrorDomain", 2, "The server failed to handle a request");
 
 pub(super) fn register() {
-    for table in [CLOUD, PEOPLE, MAPS, GAMES] {
+    for table in [PEOPLE, MAPS, GAMES] {
         describe(table);
     }
-    methods(
-        runtime::class_named("CKRecord"),
-        &[
-            ("initWithRecordType:", new_record as usize),
-            ("initWithRecordType:zoneID:", new_record_in as usize),
-            ("objectForKey:", value_for as usize),
-            ("objectForKeyedSubscript:", value_for as usize),
-            ("valueForKey:", any_value_for as usize),
-            ("setObject:forKey:", set_value as usize),
-            ("setObject:forKeyedSubscript:", set_value as usize),
-            ("setValue:forKey:", set_value as usize),
-            ("allKeys", all_keys as usize),
-            ("changedKeys", all_keys as usize),
-        ],
-    );
-    class_methods(
-        runtime::class_named("CKRecordZone"),
-        &[("defaultRecordZone", usual_zone as usize)],
-    );
     methods(
         runtime::class_named("MPMediaItemArtwork"),
         &[
@@ -63,86 +42,6 @@ pub(super) fn register() {
         ],
     );
 }
-
-/// The records of iCloud's databases. They can be filled in; the databases themselves aren't reached.
-const CLOUD: &[Described] = &[
-    Described {
-        name: "CKRecordZoneID",
-        properties: &[
-            ("zoneName", Text("_defaultZone")),
-            ("ownerName", Text("__defaultOwner__")),
-        ],
-        of_object: &[("initWithZoneName:ownerName:", Fill(&["zoneName", "ownerName"]))],
-        ..BARE
-    },
-    Described {
-        name: "CKRecordZone",
-        properties: &[("zoneID", Copied)],
-        of_object: &[("initWithZoneID:", Fill(&["zoneID"]))],
-        ..BARE
-    },
-    Described {
-        name: "CKRecord",
-        properties: &[
-            ("recordType", Copied),
-            ("recordID", Copied),
-            ("creationDate", Copied),
-            ("modificationDate", Copied),
-            ("recordChangeTag", Copied),
-        ],
-        of_object: &[("initWithRecordType:recordID:", Fill(&["recordType", "recordID"]))],
-        ..BARE
-    },
-    Described {
-        name: "CKReference",
-        properties: &[("recordID", Copied), ("referenceAction", Number(0))],
-        of_object: &[("initWithRecordID:action:", Fill(&["recordID", "referenceAction"]))],
-        ..BARE
-    },
-    Described {
-        name: "CKAsset",
-        properties: &[("fileURL", Copied)],
-        of_object: &[("initWithFileURL:", Fill(&["fileURL"]))],
-        ..BARE
-    },
-    Described {
-        name: "CKNotificationInfo",
-        properties: &[
-            ("alertBody", Copied),
-            ("title", Copied),
-            ("soundName", Copied),
-            ("shouldBadge", Flag(false)),
-            ("shouldSendContentAvailable", Flag(false)),
-            ("desiredKeys", Copied),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CKSubscription",
-        properties: &[("subscriptionID", Copied), ("notificationInfo", Copied)],
-        ..BARE
-    },
-    Described {
-        name: "CKQuerySubscription",
-        parent: "CKSubscription",
-        properties: &[
-            ("recordType", Copied),
-            ("predicate", Copied),
-            ("querySubscriptionOptions", Number(0)),
-        ],
-        of_object: &[
-            (
-                "initWithRecordType:predicate:options:",
-                Fill(&["recordType", "predicate", "querySubscriptionOptions"]),
-            ),
-            (
-                "initWithRecordType:predicate:subscriptionID:options:",
-                Fill(&["recordType", "predicate", "subscriptionID", "querySubscriptionOptions"]),
-            ),
-        ],
-        ..BARE
-    },
-];
 
 const PEOPLE: &[Described] = &[
     Described {
@@ -387,90 +286,6 @@ const GAMES: &[Described] = &[
         ..BARE
     },
 ];
-
-// ----- the values of a record -----
-
-fn values_of(record: Id) -> Id {
-    match property_get(record, "recordValues") {
-        Some(values) => values as Id,
-        None => {
-            let made = runtime::send(runtime::class_named("NSMutableDictionary"), "new", &[]);
-            property_set_object(record, "recordValues", made);
-            counted::release(made);
-            made
-        }
-    }
-}
-
-/// A new object of `class`, begun by `message`.
-fn made(class: &str, message: &str, arguments: &[usize]) -> Id {
-    let new = runtime::send(runtime::class_named(class), "alloc", &[]);
-    counted::autorelease(runtime::send(new, message, arguments))
-}
-
-extern "C" fn usual_zone(_class: Class, _: Sel) -> Id {
-    let name = made("CKRecordZoneID", "init", &[]);
-    made("CKRecordZone", "initWithZoneID:", &[name])
-}
-
-extern "C" fn new_record(this: Id, selector: Sel, kind: Id) -> Id {
-    new_record_in(this, selector, kind, 0)
-}
-
-/// A record without a name of its own gets one nobody else has.
-extern "C" fn new_record_in(this: Id, _: Sel, kind: Id, zone: Id) -> Id {
-    let number = runtime::send(runtime::class_named("NSUUID"), "UUID", &[]);
-    let text = runtime::send(number, "UUIDString", &[]);
-    let zone = if zone == 0 {
-        made("CKRecordZoneID", "init", &[])
-    } else {
-        zone
-    };
-    let name = made("CKRecordID", "initWithRecordName:zoneID:", &[text, zone]);
-    runtime::send(this, "initWithRecordType:recordID:", &[kind, name])
-}
-
-/// The parts every record has go by their names here too.
-extern "C" fn any_value_for(this: Id, selector: Sel, key: Id) -> Id {
-    const PARTS: [&str; 5] = [
-        "recordType",
-        "recordID",
-        "creationDate",
-        "modificationDate",
-        "recordChangeTag",
-    ];
-    if key == 0 {
-        return 0;
-    }
-    let text = string::get(key);
-    match PARTS.iter().find(|part| **part == text) {
-        Some(part) => runtime::send(this, part, &[]),
-        None => value_for(this, selector, key),
-    }
-}
-
-extern "C" fn value_for(this: Id, _: Sel, key: Id) -> Id {
-    if key == 0 {
-        return 0;
-    }
-    runtime::send(values_of(this), "objectForKey:", &[key])
-}
-
-extern "C" fn set_value(this: Id, _: Sel, value: Id, key: Id) {
-    match (value, key) {
-        (_, 0) => {}
-        (0, key) => {
-            runtime::send(values_of(this), "removeObjectForKey:", &[key]);
-        }
-        (value, key) => {
-            runtime::send(values_of(this), "setObject:forKey:", &[value, key]);
-        }
-    }
-}
-
-extern "C" fn all_keys(this: Id, _: Sel) -> Id {
-    runtime::send(values_of(this), "allKeys", &[])
-}
 
 // ----- the picture of a song -----
 

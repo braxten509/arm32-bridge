@@ -71,6 +71,9 @@ import UIKit
         private let root: AnyView
 
         nonisolated public var body: some Scene { return WindowGroup { root } }
+
+        /// For libraries over SwiftUI with documents of their own, as SwiftData has.
+        nonisolated public init(_browser: AnyView) { root = _browser }
     }
 
     extension DocumentGroup where Document: FileDocument {

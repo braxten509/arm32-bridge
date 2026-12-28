@@ -203,6 +203,28 @@ fn localized_number(spec: &[u8], number: Vec<u8>, conversion: u8, info: &LocaleI
     padded_text(&spec, &written, true)
 }
 
+/// Reads a `3$` at `at`, if one stands there, as the index of that argument.
+fn numbered_place(fmt: &[u8], at: &mut usize) -> Option<usize> {
+    let digits = fmt[*at..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    if digits == 0 || fmt.get(*at + digits) != Some(&b'$') {
+        return None;
+    }
+    let number = std::str::from_utf8(&fmt[*at..*at + digits])
+        .ok()
+        .and_then(|text| text.parse::<usize>().ok());
+    *at += digits + 1;
+    Some(number.unwrap_or(1).saturating_sub(1))
+}
+
+/// What a `*` stands for: the next argument, or with `*3$` the third, which sets `moved`.
+fn star_value(fmt: &[u8], at: &mut usize, args: &mut Args, moved: &mut bool) -> i32 {
+    if let Some(place) = numbered_place(fmt, at) {
+        args.index = place;
+        *moved = true;
+    }
+    args.next() as i32
+}
+
 fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&LocaleInfo>) -> Vec<u8> {
     let (objects, wide) = (kind == Kind::Objects, kind == Kind::Wide);
     let mut out = Vec::with_capacity(fmt.len() + 16);
@@ -224,14 +246,11 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
             continue;
         }
         // `%2$@` takes the second argument, wherever it stands in the format.
-        let digits = fmt[i..].iter().take_while(|byte| byte.is_ascii_digit()).count();
-        if digits > 0 && fmt.get(i + digits) == Some(&b'$') {
-            let number = std::str::from_utf8(&fmt[i..i + digits])
-                .ok()
-                .and_then(|text| text.parse::<usize>().ok());
-            args.index = number.unwrap_or(1).saturating_sub(1);
-            i += digits + 1;
+        let place = numbered_place(fmt, &mut i);
+        if let Some(place) = place {
+            args.index = place;
         }
+        let mut moved = false;
         let mut spec = vec![b'%'];
         let flag_bytes: &[u8] = if objects { b"-+ #0" } else { b"-+ #0'" };
         while i < fmt.len() && flag_bytes.contains(&fmt[i]) {
@@ -239,8 +258,8 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
             i += 1;
         }
         if i < fmt.len() && fmt[i] == b'*' {
-            spec.extend((args.next() as i32).to_string().bytes());
             i += 1;
+            spec.extend(star_value(fmt, &mut i, args, &mut moved).to_string().bytes());
         } else {
             while i < fmt.len() && fmt[i].is_ascii_digit() {
                 spec.push(fmt[i]);
@@ -251,14 +270,18 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
             spec.push(b'.');
             i += 1;
             if i < fmt.len() && fmt[i] == b'*' {
-                spec.extend((args.next() as i32).to_string().bytes());
                 i += 1;
+                spec.extend(star_value(fmt, &mut i, args, &mut moved).to_string().bytes());
             } else {
                 while i < fmt.len() && fmt[i].is_ascii_digit() {
                     spec.push(fmt[i]);
                     i += 1;
                 }
             }
+        }
+        // A numbered `*` went elsewhere for its argument; the value is still at its own place.
+        if let Some(place) = place.filter(|_| moved) {
+            args.index = place;
         }
         let mut length = String::new();
         while i < fmt.len() && b"hlqLjzt".contains(&fmt[i]) {

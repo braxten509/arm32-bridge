@@ -11,15 +11,28 @@
 
 use super::{bar_drawing, controller, customizing, selecting};
 use crate::apple::core_data::collections;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls::helpers::{
     copied, get_float, get_id, pair_property, set_float, super_init_frame, tell, view_class, OBJECT_INSTANCE_SIZE,
 };
+use crate::apple::screens::touch;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-pub(super) const BAR_HEIGHT: f64 = 49.0;
+const OLDER_BAR_HEIGHT: f64 = 49.0;
+/// With the looks of iOS 26, whose bar floats above the screen's lower edge.
+const NEWER_BAR_HEIGHT: f64 = 83.0;
+
+/// How high a tab bar is.
+pub(super) fn bar_height() -> f64 {
+    if newer_looks() {
+        NEWER_BAR_HEIGHT
+    } else {
+        OLDER_BAR_HEIGHT
+    }
+}
 
 /// Generates the getter and setter of an object, copied where Apple copies, drawing the bar again.
 macro_rules! object {
@@ -145,6 +158,7 @@ pub(super) fn register() {
         &[
             ("initWithFrame:", init_bar as usize),
             ("layoutSubviews", layout as usize),
+            ("pointInside:withEvent:", point_inside as usize),
             ("sizeThatFits:", size_that_fits as usize),
             ("items", items as usize),
             ("setItems:", set_items as usize),
@@ -266,10 +280,14 @@ extern "C" fn layout(this: Id, _: Sel) {
     bar_drawing::draw(this);
 }
 
+extern "C" fn point_inside(this: Id, _: Sel, point: Point, _event: Id) -> bool {
+    touch::view_point_inside(this, point) && bar_drawing::takes_touch(this, point)
+}
+
 extern "C" fn size_that_fits(_this: Id, _: Sel, size: Size) -> Size {
     Size {
         width: size.width,
-        height: BAR_HEIGHT,
+        height: bar_height(),
     }
 }
 

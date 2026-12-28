@@ -20,7 +20,7 @@ use super::sections;
 use super::sizing::{cell_frame_width, inset_left, is_inset_grouped};
 use super::{
     ask_f64, begin_turn, end_showing, estimating_rows, flag, frame_of, get_id, is_fixed_row_height, is_turn, new_view,
-    path_of, resolve_row_height, rows_of, set_frame, set_rows, tell, DEFAULT_ROW_HEIGHT,
+    path_of, resolve_row_height, rows_of, set_frame, set_rows, tell, usual_row_height,
 };
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls;
@@ -401,7 +401,7 @@ fn follow_width_and_margins(table: Id, turn: u64) {
                     .map(|section_plan| section_plan.rows.height_of(place.1))
             })
             .flatten()
-            .unwrap_or(DEFAULT_ROW_HEIGHT)
+            .unwrap_or_else(usual_row_height)
         };
         if !is_turn(table, turn) {
             return;

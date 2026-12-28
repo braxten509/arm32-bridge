@@ -14,11 +14,14 @@
 //! dynamic CoreFoundation type IDs (`type_ids`) whether the owner can be checked (`user_check`)
 //! and groups of vectors in registers (`vector_groups`).
 //!
+//! Whether this phone has its own iCloud, and what an app may use of it, is in `cloud_switch`.
+//!
 //! For tests only: how they wait for another thread (`test_gate`).
 
 pub mod answer_blocks;
 pub mod asking;
 pub mod bridge_hooks;
+pub mod cloud_switch;
 pub mod counted;
 #[cfg(feature = "own_tests")]
 mod counted_tests;

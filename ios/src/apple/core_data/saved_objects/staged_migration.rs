@@ -248,6 +248,36 @@ extern "C" fn staged_manager_init(this: Id, _: Sel, stages: Id) -> Id {
 
 // ----- Running stages -----
 
+/// The checksums of the versions the stages name, oldest first.
+fn version_order(stages: &[Id]) -> Vec<String> {
+    let custom_class = runtime::class_named("NSCustomMigrationStage");
+    let mut order = Vec::new();
+    for &stage in stages {
+        if runtime::is_kind_of(stage, custom_class) {
+            for side in ["currentModel", "nextModel"] {
+                let reference = runtime::send(stage, side, &[]);
+                let mut checksum = string::get(runtime::send(reference, "versionChecksum", &[]));
+                if checksum.is_empty() {
+                    let model = runtime::send(reference, "resolvedModel", &[]);
+                    checksum = string::get(runtime::send(model, "versionChecksum", &[]));
+                }
+                order.push(checksum);
+            }
+        } else {
+            let checksums = items(runtime::send(stage, "versionChecksums", &[]));
+            order.extend(checksums.into_iter().map(string::get));
+        }
+    }
+    order
+}
+
+/// Whether the store's version comes after the wanted one, which Apple's staged migration refuses.
+pub(super) fn goes_backwards(stages: &[Id], current_checksum: &str, target_checksum: &str) -> bool {
+    let order = version_order(stages);
+    let place = |wanted: &str| order.iter().position(|known| known == wanted);
+    matches!((place(current_checksum), place(target_checksum)), (Some(from), Some(to)) if from > to)
+}
+
 /// Runs the ordered list of staged migration stages against `working_url`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_stages(

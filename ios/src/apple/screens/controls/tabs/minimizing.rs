@@ -56,7 +56,7 @@ pub(super) fn scrolled(this: Id, scroll: Id) {
     let behavior = property_get(this, "tabBarMinimizeBehavior").unwrap_or(0);
     let bar = tab_bar_of(this);
     let was = get_flag(bar, "tabMinimized", false);
-    let away = offset > start + bar::BAR_HEIGHT;
+    let away = offset > start + bar::bar_height();
     let minimized = match behavior {
         ON_SCROLL_DOWN if down && away => true,
         ON_SCROLL_DOWN if up => false,

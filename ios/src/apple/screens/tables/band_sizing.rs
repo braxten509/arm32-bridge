@@ -10,6 +10,7 @@
 use super::geometry::{self, BandState};
 use super::sizing::{default_side_margin, is_grouped, is_inset_grouped, round_pixel};
 use super::{ask_f64, get_id, headings, is_turn, string, tell};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::screens::controls;
 use crate::apple::screens::views::{built_for_ios6, screen_points};
 use crate::apple::shared::counted;
@@ -592,7 +593,7 @@ fn grouped_title_height(
     } else {
         (table_width - margins.left - margins.right).max(1.0)
     };
-    let shown = if edge == Edge::Header {
+    let shown = if edge == Edge::Header && !newer_looks() {
         text.to_uppercase()
     } else {
         text.to_string()

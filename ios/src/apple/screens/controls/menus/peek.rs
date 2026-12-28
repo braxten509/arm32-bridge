@@ -16,7 +16,7 @@ use crate::apple::screens::controls::helpers::{
     colored, copied, frame_of, get_id, new_view_named, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
 use crate::apple::screens::touch::point_in_view;
-use crate::apple::screens::traits::{shade_color, Shade};
+use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{key_window, place_upright};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
@@ -544,7 +544,7 @@ fn show_peek_overlay(context: Id, preview_controller: Id) {
             let color = if style == STYLE_DESTRUCTIVE {
                 DESTRUCTIVE_COLOR
             } else {
-                TINT_COLOR
+                tint_blue(TINT_COLOR)
             };
             runtime::send(button, "setTag:", &[index]);
             runtime::send(button, "setTitle:forState:", &[string::hand_out(&title), 0]);

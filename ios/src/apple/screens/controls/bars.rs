@@ -10,7 +10,7 @@
 //! properties, bar push/pop handlers, bar item handlers, and `UINavigationItem` handlers.
 
 use super::bar_layout::{apply_bar_background, BAR_PICTURE, BAR_SHADOW};
-pub(super) use super::bar_layout::{refresh_bar, BAR_HEIGHT};
+pub(super) use super::bar_layout::{navigation_height, refresh_bar, BAR_HEIGHT};
 use super::helpers::{class_is, copied, get_id, super_init_frame, view_class, OBJECT_INSTANCE_SIZE};
 use super::tint::{self, tint_of};
 use crate::apple::core_data::collections;
@@ -269,7 +269,11 @@ extern "C" fn bar_size_that_fits(this: Id, _: Sel, size: Size) -> Size {
     let takes_all = offered == 0.0 || class_is(this, "UIToolbar");
     Size {
         width: if takes_all && around > 0.0 { around } else { offered },
-        height: BAR_HEIGHT + super::bar_items::large_titles::full_extra(this),
+        height: if class_is(this, "UIToolbar") {
+            BAR_HEIGHT
+        } else {
+            navigation_height()
+        } + super::bar_items::large_titles::full_extra(this),
     }
 }
 

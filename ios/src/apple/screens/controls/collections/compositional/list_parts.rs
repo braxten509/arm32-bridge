@@ -8,6 +8,7 @@
 use super::list::{automatic_insets, is_inset, GROUPED, INSET_GROUPED, PLAIN, SETTINGS, SIDEBAR};
 use super::sections::{Laid, Room, Spot};
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::collections::calls::{path_id, path_of};
 use crate::apple::screens::controls::collections::{showing, Category, Element};
@@ -32,6 +33,8 @@ const ROW_DEPTH: isize = 10;
 const LINE_DEPTH: isize = 100;
 /// How far lines of a sidebar begin from a row's side.
 const SIDEBAR_SIDE: f64 = 8.0;
+/// The newer looks' lines stop this far before the row's end where they begin after its start.
+const NEWER_LINE_END: f64 = 8.0;
 // `UIListSeparatorVisibility`
 const SHOWS: usize = 1;
 const HIDES: usize = 2;
@@ -100,7 +103,11 @@ impl Rows {
     // ----- Lines -----
 
     fn line(&self, section: usize, row: Rect, place: Place, is_above: bool) -> Spot {
-        let thick = 1.0 / screen_points().2.max(1.0);
+        let thick = if newer_looks() {
+            1.0
+        } else {
+            1.0 / screen_points().2.max(1.0)
+        };
         let looks = separators_for(self.settings, section, place.item);
         let (seen, insets) = self.usual_line(place, is_above, row.size.width);
         let wanted = match is_above {
@@ -144,6 +151,11 @@ impl Rows {
     fn usual_line(&self, place: Place, is_above: bool, width: f64) -> (bool, Insets) {
         let from = |left: f64| Insets {
             left,
+            right: if left > 0.0 && newer_looks() {
+                NEWER_LINE_END
+            } else {
+                0.0
+            },
             ..Insets::default()
         };
         let side = if self.appearance >= SIDEBAR {

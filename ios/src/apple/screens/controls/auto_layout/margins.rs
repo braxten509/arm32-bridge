@@ -11,6 +11,7 @@
 
 use super::super::helpers::{class_is, get_flag, get_float, get_id, set_float, Insets};
 use super::holding::{self, layout_changed};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::screens::views;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -30,6 +31,53 @@ const USUAL: [&str; 4] = [
 /// Reports whether modern table/cell side margins apply (SDK 11 or later, not iOS 6).
 fn modern_table_margins() -> bool {
     !views::built_for_ios6() && built_with_sdk_at_least(11)
+}
+
+/// With the looks of iOS 26: the room above and below a row's contents, the side room a row and a heading
+/// have of their own (inset grouped rows more), the room a window of a usual iPhone keeps at its sides, and
+/// the window width from which it keeps more.
+const NEWER_CELL_VERTICAL: f64 = 15.0;
+const NEWER_CELL_SIDE: f64 = 8.0;
+const NEWER_INSET_CELL_SIDE: f64 = 20.0;
+const NEWER_INSET_TABLE_SIDE: f64 = 16.0;
+const NEWER_WINDOW_SIDE: f64 = 16.0;
+const NEWER_WIDE_WINDOW_SIDE: f64 = 20.0;
+const WIDE_WINDOW: f64 = 413.0;
+
+/// The margins of a row with the looks of iOS 26.
+fn newer_cell_margins(cell: Id) -> Insets {
+    let table = enclosing_table(cell);
+    let is_inset = table != 0 && property_get(table, "style").unwrap_or(0) == 2;
+    let side = if is_inset {
+        NEWER_INSET_CELL_SIDE
+    } else {
+        NEWER_CELL_SIDE
+    };
+    Insets {
+        top: NEWER_CELL_VERTICAL,
+        left: side,
+        bottom: NEWER_CELL_VERTICAL,
+        right: side,
+    }
+}
+
+/// A table's own margins with the looks of iOS 26: none at the sides, so that only what it takes over from a
+/// controller's view counts; an inset grouped one elsewhere still stands in from the edges.
+fn newer_table_margins(table: Id, vertical: f64) -> Insets {
+    let parent = view_state(table).superview;
+    let in_controller = parent != 0 && property_get(parent, "viewController").unwrap_or(0) != 0;
+    let is_inset = property_get(table, "style").unwrap_or(0) == 2;
+    let side = if is_inset && !in_controller {
+        NEWER_INSET_TABLE_SIDE
+    } else {
+        0.0
+    };
+    Insets {
+        top: vertical,
+        left: side,
+        bottom: vertical,
+        right: side,
+    }
 }
 
 /// Default side margin of a table or cell for `width` points (20 above 320, 16 at or below).
@@ -87,6 +135,9 @@ fn own_margins(view: Id) -> Insets {
                 right: side,
             };
         }
+        if newer_looks() {
+            return newer_table_margins(view, vertical);
+        }
         let side = table_side_margin(view_state(view).frame.size.width);
         return Insets {
             top: vertical,
@@ -94,6 +145,9 @@ fn own_margins(view: Id) -> Insets {
             bottom: vertical,
             right: side,
         };
+    }
+    if newer_looks() && class_is(view, "UITableViewCell") {
+        return newer_cell_margins(view);
     }
     if modern_table_margins() && class_is(view, "UITableViewCell") {
         let side = table_side_margin(view_state(view).frame.size.width);
@@ -122,7 +176,11 @@ fn own_margins(view: Id) -> Insets {
                 right: table_insets.right + side,
             };
         }
-        let side = table_side_margin(width);
+        let side = if newer_looks() {
+            NEWER_CELL_SIDE
+        } else {
+            table_side_margin(width)
+        };
         return Insets {
             top: DEFAULT_MARGIN,
             left: side,
@@ -166,7 +224,21 @@ fn controller_minimum_for_view(view: Id) -> Insets {
     }
     let width = view_state(view).frame.size.width;
     let window_width = view_state(window).frame.size.width;
-    let side = if window_width >= 413.0 { 20.0 } else { 16.0 };
+    if newer_looks() {
+        // The window's side room reaches into a view as far as the view comes near the window's edge.
+        let side = if window_width >= WIDE_WINDOW {
+            NEWER_WIDE_WINDOW_SIDE
+        } else {
+            NEWER_WINDOW_SIDE
+        };
+        return Insets {
+            top: 0.0,
+            left: (side - left.max(0.0)).max(0.0),
+            bottom: 0.0,
+            right: (side - (window_width - left - width).max(0.0)).max(0.0),
+        };
+    }
+    let side = if window_width >= WIDE_WINDOW { 20.0 } else { 16.0 };
     Insets {
         top: 0.0,
         left: if left <= 0.5 { side } else { 0.0 },
@@ -197,7 +269,7 @@ fn preserve_superview_margins(view: Id, current: &mut Insets) {
         let table = enclosing_table(view);
         if table != 0 && property_get(table, "style").unwrap_or(0) != 2 {
             let outer = margins_of(table);
-            if explicit {
+            if explicit || newer_looks() {
                 current.left = current.left.max(outer.left);
                 current.right = current.right.max(outer.right);
             } else {
@@ -220,11 +292,18 @@ fn preserve_superview_margins(view: Id, current: &mut Insets) {
     current.bottom = current.bottom.max(outer.bottom - bottom_gap);
 }
 
+/// Whether `view` is a table lying in a controller's main view.
+fn in_controller(view: Id) -> bool {
+    let parent = view_state(view).superview;
+    parent != 0 && property_get(parent, "viewController").unwrap_or(0) != 0 && class_is(view, "UITableView")
+}
+
 /// The room `view` keeps free at its edges. A stack view or controller's main view starts at 0.
 pub(in crate::apple::screens) fn margins_of(view: Id) -> Insets {
     let mut current = own_margins(view);
     apply_controller_minimum(view, &mut current);
-    if !views::built_for_ios6() && get_flag(view, "preservesSuperviewLayoutMargins", false) {
+    let takes_over = get_flag(view, "preservesSuperviewLayoutMargins", false) || (newer_looks() && in_controller(view));
+    if !views::built_for_ios6() && takes_over {
         preserve_superview_margins(view, &mut current);
     }
     current

@@ -9,6 +9,7 @@ use super::super::{FOOTER, HEADER};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::screens::controls::helpers::{get_id, insets_property, side_room, Insets};
+use crate::apple::screens::tables::usual_row_height;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
@@ -28,7 +29,6 @@ pub(super) const SIDEBAR: usize = 3;
 /// `UICollectionLayoutListHeaderModeSupplementary`, and the same for footers.
 const BESIDE: usize = 1;
 /// How high a row is until its cell has said so.
-const ROW: f64 = 44.0;
 /// The same for a head or a foot.
 const EDGE: f64 = 53.0 / 3.0;
 /// Between the sections of a sidebar.
@@ -204,7 +204,7 @@ extern "C" fn section_for(class: Class, _: Sel, settings: Id, environment: Id) -
     const TOP: usize = 1;
     const BOTTOM: usize = 5;
     let appearance = runtime::send(settings, "appearance", &[]);
-    let size = row_size(ROW);
+    let size = row_size(usual_row_height());
     let item = runtime::send(
         runtime::class_named("NSCollectionLayoutItem"),
         "itemWithLayoutSize:",

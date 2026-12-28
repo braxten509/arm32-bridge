@@ -23,10 +23,13 @@ ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch System XPC Foundation C
     Compression OSLog NaturalLanguage CryptoKit AppleArchive Accelerate
     CoreAudio CoreVideo CoreMedia Metal CoreImage UniformTypeIdentifiers CoreText Accessibility Symbols Spatial
     CoreTransferable DeveloperToolsSupport UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
-    AVFAudio VideoToolbox AVFoundation AVKit CoreMIDI CoreLocation CoreData GameplayKit MapKit MediaPlayer
+    AVFAudio VideoToolbox AVFoundation AVKit CoreMIDI CoreLocation CloudKit CoreData _CoreData_CloudKit
+    SwiftData _SwiftData_CoreData GameplayKit MapKit MediaPlayer
     Photos ARKit Network CallKit CoreMotion Contacts StoreKit DataDetection PassKit AuthenticationServices
     GameController GameKit PhotosUI WebKit
-    SwiftUI TouchController GameSave _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI)
+    SwiftUI TouchController GameSave _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI _SwiftData_SwiftUI
+    ActivityKit AppIntents _AppIntents_SwiftUI _AppIntents_UIKit WidgetKit AlarmKit DeclaredAgeRange
+    PermissionKit _PermissionKit_UIKit _PermissionKit_SwiftUI ImagePlayground Translation _Translation_SwiftUI)
 
 # Our own files for a framework: a whole layer of ours, or what we add to one of Swift's.
 own_folder() {
@@ -135,7 +138,7 @@ link_imports() {
     while read -r needed; do
         [ "$needed" != "$layer" ] && [ -e "$OUT/libraries/libswift$needed.dylib" ] || continue
         case " ${LINKS[*]} " in *"-needed-lswift$needed "*) ;; *) LINKS+=(-Xlinker "-needed-lswift$needed") ;; esac
-    done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^import \([A-Za-z]*\)$/\1/p' | sort -u)
+    done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^import \([A-Za-z_]*\)$/\1/p' | sort -u)
 }
 
 # Fills LINKS with the layers this one needs, by its own list. Every other name is found when
@@ -215,8 +218,10 @@ build_layer() {
         # Its calls on raw bytes say how long what they lend out lasts.
         CryptoKit) own=(-enable-experimental-feature Lifetimes) ;;
         SwiftUI) folder=$HERE/swiftui own=(-package-name swiftui) ;;
+        SwiftData) own=() ;;
+        _SwiftData_CoreData) folder=$HERE/frameworks/swift_data_core_data own=() ;;
         # Our own are whole; Swift 5.2's older ones would name the same things twice.
-        Compression | NaturalLanguage | Accelerate | UIKit | CallKit | Contacts) folder=$(own_folder "$layer") ;;
+        Compression | NaturalLanguage | Accelerate | UIKit | CallKit | Contacts | CloudKit) folder=$(own_folder "$layer") ;;
         System)
             folder=$SYSTEM/System
             own=(-swift-version 6 -package-name swift-system -D SYSTEM_PACKAGE_DARWIN -I "$SYSTEM/CSystem/include"
@@ -229,6 +234,12 @@ build_layer() {
         AppleArchive) [ ! -e "$OUT/modules/CryptoKit.swiftmodule" ] || own+=(-D HAS_CRYPTO_KIT) ;;
         # XPC's RawSpan values need lifetime rules that are still being tried out.
         XPC) folder=$(own_folder "$layer") own+=(-enable-experimental-feature Lifetimes) ;;
+        # What Swift adds where a program imports both.
+        _CoreData_CloudKit) folder=$HERE/frameworks/core_data_cloud_kit own=() ;;
+        # Apple's side of these two is all Swift.
+        DeclaredAgeRange | PermissionKit) own=() ;;
+        _PermissionKit_UIKit) folder=$HERE/frameworks/permission_kit_uikit own=() ;;
+        _AppIntents_UIKit) folder=$HERE/frameworks/app_intents_uikit own=() ;;
         _*) folder=$HERE/swiftui/$(tr '[:upper:]' '[:lower:]' <<<"${layer:1}") own=() ;;
     esac
     rm -rf "$work"

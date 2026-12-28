@@ -6,7 +6,8 @@
 //! Main parts, in order: sizes and colours, `register`, drawing the parts, and the Objective-C
 //! methods.
 //!
-//! It is always 51 by 31 points, whatever frame the game gives it. The player's changes send
+//! It is always 51 by 31 points (63 by 28 with the looks of iOS 26, whose thumb is a wide pill), whatever
+//! frame the game gives it. The player's changes send
 //! `UIControlEventValueChanged`; `setOn:` from the game does not.
 
 use super::control::{control_set_enabled, send_actions};
@@ -14,6 +15,7 @@ use super::control_parts::{
     center_of, color_or, kept_part, paint, round, shadow, slide, view_init, view_set_frame, VALUE_CHANGED,
 };
 use super::helpers::{get_flag, get_float, set_float, set_frame, view_class, Insets};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -23,17 +25,34 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-const WIDTH: f64 = 51.0;
-const INTRINSIC_WIDTH: f64 = 49.0;
-const HEIGHT: f64 = 31.0;
 const ALIGNMENT_INSETS: Insets = Insets {
     top: 0.0,
     left: 0.0,
     bottom: 0.0,
     right: 2.0,
 };
-const THUMB_SIDE: f64 = 27.0;
 const THUMB_MARGIN: f64 = 2.0;
+/// The track and the thumb before iOS 26, and with its looks.
+const OLDER_SIZES: Sizes = Sizes {
+    track: Size {
+        width: 51.0,
+        height: 31.0,
+    },
+    thumb: Size {
+        width: 27.0,
+        height: 27.0,
+    },
+};
+const NEWER_SIZES: Sizes = Sizes {
+    track: Size {
+        width: 63.0,
+        height: 28.0,
+    },
+    thumb: Size {
+        width: 37.0,
+        height: 24.0,
+    },
+};
 /// A finger that moved further than this sideways is dragging the thumb, not tapping.
 const DRAG_DISTANCE: f64 = 10.0;
 /// How far outside the switch a finger may lift and still tap it (UIKit's control margin).
@@ -43,6 +62,21 @@ const STYLE_SLIDING: isize = 2;
 const ON_GREEN: Shade = ([0.204, 0.78, 0.349, 1.0], [0.188, 0.82, 0.345, 1.0]);
 const OFF_GRAY: Shade = ([0.914, 0.914, 0.918, 1.0], [0.224, 0.224, 0.239, 1.0]);
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+
+/// How big the parts of a switch are.
+struct Sizes {
+    track: Size,
+    thumb: Size,
+}
+
+/// The sizes of the looks the app has.
+fn sizes() -> &'static Sizes {
+    if newer_looks() {
+        &NEWER_SIZES
+    } else {
+        &OLDER_SIZES
+    }
+}
 
 /// Registers `UISwitch`.
 pub(super) fn register() {
@@ -98,7 +132,11 @@ fn refresh(this: Id, animated: bool) {
     let on = get_flag(this, "on", false);
     let was_at = center_of(thumb);
     let was_color = color_or(this, "trackShown", shade(OFF_GRAY));
-    let whole = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+    let Sizes {
+        track: full,
+        thumb: pill,
+    } = sizes();
+    let whole = Rect::new(0.0, 0.0, full.width, full.height);
     set_frame(body, whole);
     set_frame(track, whole);
     let color = if on {
@@ -108,15 +146,15 @@ fn refresh(this: Id, animated: bool) {
     };
     paint(track, color);
     property_set(this, "trackShown", runtime::send(track, "backgroundColor", &[]) as u64);
-    round(track, HEIGHT / 2.0);
+    round(track, full.height / 2.0);
     let x = if on {
-        WIDTH - THUMB_SIDE - THUMB_MARGIN
+        full.width - pill.width - THUMB_MARGIN
     } else {
         THUMB_MARGIN
     };
-    set_frame(thumb, Rect::new(x, THUMB_MARGIN, THUMB_SIDE, THUMB_SIDE));
+    set_frame(thumb, Rect::new(x, THUMB_MARGIN, pill.width, pill.height));
     paint(thumb, color_or(this, "thumbTintColor", WHITE));
-    round(thumb, THUMB_SIDE / 2.0);
+    round(thumb, pill.height / 2.0);
     shadow(thumb, 0.25, 2.0, 2.0);
     let alpha = if get_flag(this, "enabled", true) {
         1.0
@@ -131,27 +169,31 @@ fn refresh(this: Id, animated: bool) {
 }
 
 extern "C" fn init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
-    let sized = Rect::new(frame.origin.x, frame.origin.y, WIDTH, HEIGHT);
+    let sized = Rect::new(
+        frame.origin.x,
+        frame.origin.y,
+        sizes().track.width,
+        sizes().track.height,
+    );
     let this = view_init(this, sized);
     refresh(this, false);
     this
 }
 
 extern "C" fn set_switch_frame(this: Id, _: Sel, frame: Rect) {
-    view_set_frame(this, Rect::new(frame.origin.x, frame.origin.y, WIDTH, HEIGHT));
+    let Size { width, height } = sizes().track;
+    view_set_frame(this, Rect::new(frame.origin.x, frame.origin.y, width, height));
 }
 
 extern "C" fn size_that_fits(_this: Id, _: Sel, _size: Size) -> Size {
-    Size {
-        width: WIDTH,
-        height: HEIGHT,
-    }
+    sizes().track
 }
 
 extern "C" fn intrinsic_size(_this: Id, _: Sel) -> Size {
+    let track = sizes().track;
     Size {
-        width: INTRINSIC_WIDTH,
-        height: HEIGHT,
+        width: track.width - ALIGNMENT_INSETS.right,
+        height: track.height,
     }
 }
 
@@ -228,12 +270,12 @@ extern "C" fn end_tracking(this: Id, _: Sel, touch_object: Id, event: Id) {
     let at = finger(this, touch_object);
     let was = get_flag(this, "on", false);
     let on = if get_flag(this, "dragged", false) {
-        at.x > WIDTH / 2.0
+        at.x > sizes().track.width / 2.0
     } else {
         let near = at.x >= -TOUCH_MARGIN
             && at.y >= -TOUCH_MARGIN
-            && at.x < WIDTH + TOUCH_MARGIN
-            && at.y < HEIGHT + TOUCH_MARGIN;
+            && at.x < sizes().track.width + TOUCH_MARGIN
+            && at.y < sizes().track.height + TOUCH_MARGIN;
         was != near
     };
     if on != was {

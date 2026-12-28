@@ -16,10 +16,11 @@ use std::sync::{Mutex, Once, OnceLock};
 
 use super::subclasses::make_with_initializer;
 use super::{
-    answers, classes, count_of, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_entry, nil_terminated,
-    out_of_range, printing, raise_named, PrimitiveSelector, COUNT_SELECTOR, NOT_FOUND, PAYLOAD_OFFSET,
+    answers, array_bounds, classes, count_of, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_entry,
+    nil_terminated, out_of_range, printing, raise_named, PrimitiveSelector, COUNT_SELECTOR, NOT_FOUND, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string::{self, Range};
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -464,6 +465,13 @@ extern "C" fn array_object_at(this: Id, _: Sel, index: usize) -> Id {
 
 /// `list[index]` is `-objectAtIndex:`, which a class with storage of its own answers itself.
 extern "C" fn array_subscript(this: Id, selector: Sel, index: usize) -> Id {
+    if newer_rules() && our_list(this) && index >= count_of(this) {
+        // iOS 26 and later name their own check in the message.
+        let bounds = array_bounds(count_of(this));
+        let reason = format!("*** __boundsFail: index {index} beyond bounds {bounds}");
+        raise_named("NSRangeException", reason);
+        return 0;
+    }
     if our_list(this) {
         array_object_at(this, selector, index)
     } else {

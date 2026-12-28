@@ -20,7 +20,7 @@ use crate::apple::screens::controls::fonts::{font, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{
     colored, frame_of, get_id, new_view_named, text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
-use crate::apple::screens::traits::{shade_color, Shade};
+use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{key_window, place_upright};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
@@ -346,7 +346,11 @@ fn make_sheet_button(frame: Rect, title: &str, image: Id, bold: bool, target: Id
     let button = new_view_named("UIButton", frame);
     runtime::send(button, "setTag:", &[tag]);
     runtime::send(button, "setTitle:forState:", &[string::hand_out(title), 0]);
-    runtime::send(button, "setTitleColor:forState:", &[shade_color(TINT_COLOR), 0]);
+    runtime::send(
+        button,
+        "setTitleColor:forState:",
+        &[shade_color(tint_blue(TINT_COLOR)), 0],
+    );
     if image != 0 {
         runtime::send(button, "setImage:forState:", &[image, 0]);
     }

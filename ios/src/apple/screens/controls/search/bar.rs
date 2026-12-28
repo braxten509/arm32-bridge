@@ -10,8 +10,10 @@
 
 use super::bar_events::register_events;
 pub(super) use super::bar_events::report;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::field_looks::IS_SEARCH;
 use crate::apple::screens::controls::fonts;
 use crate::apple::screens::controls::helpers::{
@@ -25,6 +27,10 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const HEIGHT: f64 = 56.0;
+/// With the looks of iOS 26: the bar, and its capsule of a text field.
+const NEWER_HEIGHT: f64 = 64.0;
+const FIELD_HEIGHT: f64 = 36.0;
+const NEWER_FIELD_HEIGHT: f64 = 44.0;
 const SCOPE_HEIGHT: f64 = 44.0;
 const PROMPT_HEIGHT: f64 = 30.0;
 const PADDING: f64 = 8.0;
@@ -43,6 +49,23 @@ const BACKGROUND_RGBA: Shade = ([0.93, 0.93, 0.94, 1.0], [0.11, 0.11, 0.12, 1.0]
 const CLEAR: [f64; 4] = [0.0, 0.0, 0.0, 0.0];
 const BAR_STYLE_BLACK: u64 = 1;
 const BLACK_BAR_TEXT_GRAY: f64 = 0.47;
+
+/// How high the bar is without a prompt or choices below.
+fn bar_height() -> f64 {
+    if newer_looks() {
+        NEWER_HEIGHT
+    } else {
+        HEIGHT
+    }
+}
+
+fn field_height() -> f64 {
+    if newer_looks() {
+        NEWER_FIELD_HEIGHT
+    } else {
+        FIELD_HEIGHT
+    }
+}
 
 /// Generates the getter and setter of an object the bar holds, copied where Apple copies.
 macro_rules! object {
@@ -269,7 +292,7 @@ pub(super) fn field_of(bar: Id) -> Id {
     if known != 0 {
         return known;
     }
-    let field = new_view_named("UISearchTextField", Rect::new(PADDING, 4.0, 200.0, 36.0));
+    let field = new_view_named("UISearchTextField", Rect::new(PADDING, 4.0, 200.0, field_height()));
     property_set(field, IS_SEARCH, 1);
     property_set_object(bar, "searchField", field);
     counted::release(field);
@@ -357,7 +380,7 @@ fn has_scope(bar: Id) -> bool {
 pub(super) fn height_of(bar: Id) -> f64 {
     let prompt = if get_id(bar, "prompt") == 0 { 0.0 } else { PROMPT_HEIGHT };
     let scope = if has_scope(bar) { SCOPE_HEIGHT } else { 0.0 };
-    HEIGHT + prompt + scope
+    bar_height() + prompt + scope
 }
 
 extern "C" fn init(this: Id, _: Sel, frame: Rect) -> Id {
@@ -491,8 +514,8 @@ fn layout_bar(bar: Id) {
     } else {
         hide(bar, "promptLabel");
     }
-    let row = (size.height - top).clamp(28.0, HEIGHT);
-    let tall = (row - 8.0).clamp(24.0, 36.0);
+    let row = (size.height - top).clamp(28.0, bar_height());
+    let tall = (row - 8.0).clamp(24.0, field_height());
     let y = top + (row - tall) / 2.0;
     let mut right = size.width - PADDING;
     if get_flag(bar, "showsCancelButton", false) {
@@ -546,6 +569,9 @@ fn layout_bar(bar: Id) {
     }
     let wide = (right - PADDING).max(0.0);
     set_frame(field, Rect::new(PADDING + offset.0, y + offset.1, wide, tall));
+    if newer_looks() {
+        send_struct(runtime::send(field, "layer", &[]), "setCornerRadius:", tall / 2.0);
+    }
     runtime::send(field, "setEnabled:", &[usize::from(get_flag(bar, "enabled", true))]);
     if has_scope(bar) {
         let titles = get_id(bar, "scopeButtonTitles");

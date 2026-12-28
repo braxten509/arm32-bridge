@@ -9,7 +9,6 @@ mod absent_calls;
 mod absent_media;
 mod absent_people;
 mod clipboard;
-mod cloud_operations;
 mod games;
 mod lists;
 mod rarer;
@@ -129,7 +128,7 @@ pub fn register() {
     absent_calls::register();
     absent_media::register();
     absent_people::register();
-    cloud_operations::register();
+    crate::apple::services::cloud_kit::register();
     waited_for::register();
     small_settings::register();
 }

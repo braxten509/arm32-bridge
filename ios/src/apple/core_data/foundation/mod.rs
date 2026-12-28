@@ -21,6 +21,7 @@ mod bundle_search;
 mod cloud;
 pub mod defaults;
 mod functions;
+mod key_value_store;
 mod metadata_groups;
 mod notification_queue;
 pub mod notifications;
@@ -30,6 +31,7 @@ mod person_name;
 mod process;
 mod shared_observers;
 mod task_progress;
+mod ubiquity_search;
 
 #[cfg(feature = "own_tests")]
 mod cloud_tests;
@@ -159,6 +161,8 @@ pub fn register(registry: &mut Registry) {
     bundle::register(registry);
     cloud::register();
     metadata_groups::register();
+    // After the two before: the iCloud search's part of `NSMetadataQuery`.
+    ubiquity_search::register();
     defaults::register();
     notifications::register();
     process::register(registry);

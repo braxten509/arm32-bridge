@@ -164,9 +164,9 @@ pub(super) fn place_of(table: Id, path: Id) -> Option<Rect> {
         }
         return Some(Rect::new(
             0.0,
-            rows_top + row as f64 * super::DEFAULT_ROW_HEIGHT,
+            rows_top + row as f64 * super::usual_row_height(),
             width,
-            super::DEFAULT_ROW_HEIGHT,
+            super::usual_row_height(),
         ));
     }
     let (top, height) = geometry::with_plan(table, |plan| plan.row_top_and_height(section, row)).flatten()?;

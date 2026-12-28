@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: `RecordedChange`, loading history from SQLite (`load_sqlite_history`),
 //! recording commits and posting remote change notifications (`record_commit`), and SQLite
-//! history deletion.
+//! history deletion, with the numbers of hand-picked transactions and of those a request matches.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,7 +14,7 @@ use super::contexts;
 use super::database_writing;
 use super::history::{make_token, CHANGE_DELETE, CHANGE_INSERT, CHANGE_UPDATE};
 use super::sqlite_file::{Database, Trouble};
-use super::state::{state, Cell, HistoryChangeRecord, HistoryTransactionRecord, Identity, Key};
+use super::state::{state, Cell, HistoryChangeRecord, HistoryTransactionRecord, Identity, Key, Store};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::services::extras;
@@ -269,6 +269,43 @@ pub(super) fn post_remote_change_notification(context: Id, store_id: Id, token_n
     }
     let info = counted::autorelease(collections::dictionary_from(&pairs));
     foundation::post(REMOTE_CHANGE_NOTIFICATION, coordinator, info);
+}
+
+/// The transaction numbers of each store that an array of transactions names.
+pub(super) fn picked_numbers(transactions: Id) -> BTreeMap<String, Vec<i64>> {
+    let mut picked: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for transaction in collections::array_items(transactions) {
+        let store = runtime::send(transaction, "storeID", &[]);
+        if store == 0 {
+            continue;
+        }
+        let number = runtime::send(transaction, "transactionNumber", &[]) as i64;
+        picked.entry(string::get(store)).or_default().push(number);
+    }
+    picked
+}
+
+/// The numbers of a store's transactions that a delete request takes away.
+pub(super) fn matching_numbers(
+    store: &Store,
+    picked: Option<&BTreeMap<String, Vec<i64>>>,
+    cutoff_date: Option<f64>,
+    cutoff_tokens: Option<&BTreeMap<String, i64>>,
+) -> Vec<i64> {
+    let max_number = cutoff_tokens.and_then(|map| map.get(&store.uuid).copied());
+    store
+        .history
+        .iter()
+        .filter(|record| match (picked, cutoff_date, cutoff_tokens) {
+            (Some(picked), _, _) => picked
+                .get(&store.uuid)
+                .is_some_and(|numbers| numbers.contains(&record.transaction_number)),
+            (None, None, None) => true,
+            (None, Some(before_time), _) => record.timestamp < before_time,
+            (None, _, Some(_)) => max_number.is_some_and(|limit| record.transaction_number < limit),
+        })
+        .map(|record| record.transaction_number)
+        .collect()
 }
 
 /// Removes deleted history transaction and change rows atomically inside one SQLite transaction.

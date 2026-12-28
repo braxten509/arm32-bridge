@@ -7,8 +7,9 @@
 //! Uses `crate::apple::core_data::{collections, plist, string}`, and
 //! `crate::apple::shared::counted`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: iOS version constants, the app's SDK and the version it is told, public version/plist/dictionary builders,
-//! `register`, and CoreFoundation `_CFCopy*VersionDictionary*` C entry points.
+//! Main parts, in order: iOS version constants, the app's SDK and the version it is told, the two switches for
+//! what changed with iOS 26, public version/plist/dictionary builders, `register`, and CoreFoundation
+//! `_CFCopy*VersionDictionary*` C entry points.
 
 use std::sync::OnceLock;
 
@@ -25,15 +26,31 @@ const IOS6_VERSION: &str = "6.1";
 /// What newer apps are told, unless they need a later one (Infinity Blade II checks for iOS 8).
 const USUAL_VERSION: &str = "8.2";
 const SCENES_VERSION: &str = "13.0";
+/// The first iOS with Apple's new rules and looks ("Liquid Glass").
+const FIRST_NEWER_MAJOR: isize = 26;
+/// The Info.plist key with which an app keeps the looks from before iOS 26.
+const OLD_LOOKS_KEY: &str = "UIDesignRequiresCompatibility";
 const IOS6_BUILD_VERSION: &str = "10B141";
 const DEFAULT_BUILD_VERSION: &str = "12D508";
-/// The build of the first release of each later iOS, from iOS 9 on.
-const LATER_BUILD_VERSIONS: &[&str] = &[
-    "13A344", "14A403", "15A372", "16A366", "17A577", "18A373", "19A346", "20A362", "21A329", "22A3354",
+/// The build of the first release of each later iOS. Apple went from iOS 18 to iOS 26.
+const LATER_BUILD_VERSIONS: &[(isize, &str)] = &[
+    (9, "13A344"),
+    (10, "14A403"),
+    (11, "15A372"),
+    (12, "16A366"),
+    (13, "17A577"),
+    (14, "18A373"),
+    (15, "19A346"),
+    (16, "20A362"),
+    (17, "21A329"),
+    (18, "22A3354"),
+    (26, "23A341"),
+    (27, "24A437"),
 ];
-const FIRST_LATER_MAJOR: isize = 9;
-/// A Darwin release is this much ahead of its iOS (iOS 8 is Darwin 14).
+/// Up to iOS 18, a Darwin release is this much ahead of its iOS (iOS 8 is Darwin 14).
 const DARWIN_AHEAD: isize = 6;
+/// iOS 26 is Darwin 25; from iOS 27 on the two have the same number.
+const FIRST_SAME_AS_DARWIN: isize = 27;
 const OLDEST_DARWIN: isize = 14;
 
 const VERSION_KEY_CONSTANTS: &[(&str, &str, &str)] = &[
@@ -76,10 +93,30 @@ pub fn built_for_ios6() -> bool {
     reported_system_version() == IOS6_VERSION
 }
 
-/// The iOS version this app is told it runs on.
+/// The iOS version this app is told it runs on; `IOS_VERSION` names another one.
 pub fn reported_system_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| system_version_for(app_info()))
+    VERSION.get_or_init(|| std::env::var("IOS_VERSION").unwrap_or_else(|_| system_version_for(app_info())))
+}
+
+/// Whether the app follows the rules iOS 26 changed (values, errors, order of calls).
+pub fn newer_rules() -> bool {
+    parsed_version().0 >= FIRST_NEWER_MAJOR
+}
+
+/// Whether the app gets the looks and sizes of iOS 26 and later.
+pub fn newer_looks() -> bool {
+    static NEWER: OnceLock<bool> = OnceLock::new();
+    *NEWER.get_or_init(|| newer_rules() && !keeps_old_looks(app_info()))
+}
+
+/// Whether `Info.plist` asks for the looks from before iOS 26.
+fn keeps_old_looks(info: Option<&plist::Value>) -> bool {
+    match info.and_then(|value| value.get(OLD_LOOKS_KEY)) {
+        Some(plist::Value::Bool(keeps)) => *keeps,
+        Some(plist::Value::String(text)) => text.eq_ignore_ascii_case("yes") || text == "1",
+        _ => false,
+    }
 }
 
 /// Returns the iOS version reported to the app based on its build SDK.
@@ -152,15 +189,23 @@ pub fn build_version() -> &'static str {
     if version_string() == IOS6_VERSION {
         return IOS6_BUILD_VERSION;
     }
-    match usize::try_from(parsed_version().0 - FIRST_LATER_MAJOR) {
-        Ok(later) => LATER_BUILD_VERSIONS[later.min(LATER_BUILD_VERSIONS.len() - 1)],
-        Err(_) => DEFAULT_BUILD_VERSION,
-    }
+    let major = parsed_version().0;
+    LATER_BUILD_VERSIONS
+        .iter()
+        .rev()
+        .find(|(first, _)| *first <= major)
+        .map_or(DEFAULT_BUILD_VERSION, |(_, build)| build)
 }
 
 /// Returns the release of Darwin, the system under iOS, that goes with [`version_string`].
 pub fn darwin_release() -> String {
-    format!("{}.0.0", (parsed_version().0 + DARWIN_AHEAD).max(OLDEST_DARWIN))
+    let major = parsed_version().0;
+    let darwin = match major {
+        FIRST_SAME_AS_DARWIN.. => major,
+        FIRST_NEWER_MAJOR => major - 1,
+        _ => (major + DARWIN_AHEAD).max(OLDEST_DARWIN),
+    };
+    format!("{darwin}.0.0")
 }
 
 /// Parses [`version_string`] into `(major, minor, patch)` version numbers.

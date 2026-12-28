@@ -9,6 +9,7 @@
 use super::sections::Edge;
 use super::sizing::{is_inset_grouped, modern_table_margins, round_pixel};
 use super::{frame_of, get_id, is_instance, new_view, set_frame, string, CELL_CLASS_INSTANCE_SIZE};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::controls::{self, text_size};
 use crate::apple::screens::views::{built_for_ios6, screen_points, view_state};
@@ -31,8 +32,12 @@ struct Look {
     in_capitals: bool,
 }
 
-/// Plain and grouped tables since iOS 7, then plain and grouped tables of iOS 6.
-const LOOKS: [Look; 4] = [
+/// Where the newer heading stands in `LOOKS`.
+const NEWER_GROUPED_HEADER: usize = 4;
+
+/// Plain and grouped tables since iOS 7, then plain and grouped tables of iOS 6, then the heading over a
+/// group with the looks of iOS 26.
+const LOOKS: [Look; 5] = [
     Look {
         bar: Some([0.97, 0.97, 0.97, 1.0]),
         color: [0.0, 0.0, 0.0, 1.0],
@@ -63,6 +68,15 @@ const LOOKS: [Look; 4] = [
         size: 17.0,
         is_bold: true,
         left: 19.0,
+        in_capitals: false,
+    },
+    // Larger, bold, and not in capitals.
+    Look {
+        bar: None,
+        color: [60.0 / 255.0, 60.0 / 255.0, 67.0 / 255.0, 0.6],
+        size: 17.0,
+        is_bold: true,
+        left: 16.0,
         in_capitals: false,
     },
 ];
@@ -142,7 +156,11 @@ pub(super) fn dress(view: Id, title: Id, grouped: bool, edge: Edge, is_ours: boo
         return;
     }
     enable_margin_preservation(view);
-    let which = usize::from(built_for_ios6()) * 2 + usize::from(grouped);
+    let which = if grouped && edge == Edge::Header && newer_looks() {
+        NEWER_GROUPED_HEADER
+    } else {
+        usize::from(built_for_ios6()) * 2 + usize::from(grouped)
+    };
     let look = &LOOKS[which];
     property_set(view, "headingLook", which as u64 + 1);
     property_set(view, "headingBelow", u64::from(edge == Edge::Footer));

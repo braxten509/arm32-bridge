@@ -9,6 +9,7 @@
 use super::accessories::of_side;
 use super::views::{self, Made, Marks, BETWEEN};
 use crate::apple::core_data::collections;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::auto_layout::{has_own_margins, set_usual_margins};
@@ -17,6 +18,7 @@ use crate::apple::screens::controls::helpers::{
     frame_of, get_flag, get_float, get_id, reads_leftwards, set_frame, side_room, view_class, Insets,
 };
 use crate::apple::screens::controls::{configurations, diffable, swipe_actions};
+use crate::apple::screens::tables::usual_row_height;
 use crate::apple::screens::views::screen_points;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
@@ -41,10 +43,9 @@ const BETWEEN_LEADING: f64 = 16.0;
 const SIDEBAR_SIDE: f64 = 8.0;
 /// The margins of the contents above and below, and next to accessories at either side.
 const ABOVE_CONTENTS: f64 = 11.0;
+const NEWER_ABOVE_CONTENTS: f64 = 15.0;
 const BESIDE_LEADING: f64 = 16.0;
 const BESIDE_TRAILING: f64 = 8.0;
-/// Minimum height of a list cell row in points.
-const MINIMUM_ROW_HEIGHT: f64 = 44.0;
 
 pub(super) fn register() {
     let class = view_class(CLASS, "UICollectionViewCell");
@@ -197,7 +198,12 @@ fn take_content_margins(this: Id, has_leading: bool, has_trailing: bool) {
     };
     let trailing = if has_trailing { BESIDE_TRAILING } else { behind };
     let content = runtime::send(this, "contentView", &[]);
-    set_usual_margins(content, sided(this, ABOVE_CONTENTS, leading, trailing));
+    let above = if newer_looks() {
+        NEWER_ABOVE_CONTENTS
+    } else {
+        ABOVE_CONTENTS
+    };
+    set_usual_margins(content, sided(this, above, leading, trailing));
 }
 
 fn sided(this: Id, down: f64, leading: f64, trailing: f64) -> Insets {
@@ -426,7 +432,7 @@ extern "C" fn fitting(this: Id, _: Sel, wanted: Size, across: f32, down: f32) ->
         height: if down >= REQUIRED {
             wanted.height
         } else {
-            size.height.max(highest).max(MINIMUM_ROW_HEIGHT)
+            size.height.max(highest).max(usual_row_height())
         },
     }
 }

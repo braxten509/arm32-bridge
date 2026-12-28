@@ -18,13 +18,15 @@ use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{Request, Response};
 
 use super::http_message::{self, HttpMessageState};
+use super::session_transfer::Failure;
 use super::socket_pair_tls;
 use super::stream_methods;
-use super::transport::execute_http;
+use super::transport::execute_http_or_why;
 use crate::apple::core_data::core_foundation::read_streams as streams;
 use crate::apple::core_data::core_foundation::stream_clients::{
     self, EVENT_END_ENCOUNTERED, EVENT_HAS_BYTES, EVENT_OPEN_COMPLETED,
 };
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
@@ -33,6 +35,8 @@ use crate::loader::symbols::Registry;
 const INSTANCE_SIZE: usize = 8;
 /// `kCFURLErrorNotConnectedToInternet`.
 const NOT_CONNECTED: isize = -1009;
+/// Darwin's `ECONNREFUSED`.
+const CONNECTION_REFUSED: isize = 61;
 /// `ENETUNREACH`.
 pub(super) const NETWORK_UNREACHABLE: isize = 51;
 
@@ -290,10 +294,13 @@ pub(super) extern "C" fn cf_read_stream_open(stream: Id) -> bool {
 
 /// Runs the request and tells how it went.
 fn answer(stream: Id, request_message: Id, body_stream: Id) {
-    if fetch(stream, request_message, body_stream) {
-        tell_what_is_next(stream);
-    } else {
-        stream_clients::fail(stream, "kCFErrorDomainCFNetwork", NOT_CONNECTED);
+    match fetch(stream, request_message, body_stream) {
+        Ok(()) => tell_what_is_next(stream),
+        // iOS 26 and later tell a connection nobody took with the system's own error.
+        Err(why) if newer_rules() && matches!(why.map(Failure::told), Some(Failure::Connect)) => {
+            stream_clients::fail(stream, "NSPOSIXErrorDomain", CONNECTION_REFUSED);
+        }
+        Err(_) => stream_clients::fail(stream, "kCFErrorDomainCFNetwork", NOT_CONNECTED),
     }
 }
 
@@ -306,8 +313,8 @@ fn tell_what_is_next(stream: Id) {
     }
 }
 
-/// Runs the request and keeps its answer in the stream; whether there was one.
-fn fetch(stream: Id, request_message: Id, body_stream: Id) -> bool {
+/// Runs the request and keeps its answer in the stream; without one, why, if it was sent at all.
+fn fetch(stream: Id, request_message: Id, body_stream: Id) -> Result<(), Option<Failure>> {
     let mut message_copy = http_message::clone_state(request_message);
     if let (Some(ref mut message), true) = (&mut message_copy, body_stream != 0) {
         let streamed_body = drain_read_stream(body_stream);
@@ -315,8 +322,10 @@ fn fetch(stream: Id, request_message: Id, body_stream: Id) -> bool {
             message.body = streamed_body;
         }
     }
-    let response = message_copy.and_then(|message| run_cf_http_request(&message));
-    let response_object = response.as_ref().map(|answer| {
+    let response = message_copy
+        .ok_or(None)
+        .and_then(|message| run_cf_http_request(&message));
+    let response_object = response.as_ref().ok().map(|answer| {
         let body = answer.materialized_body();
         let response_message =
             http_message::create_transport_response(answer.status as isize, answer.headers.clone(), body.clone());
@@ -328,7 +337,7 @@ fn fetch(stream: Id, request_message: Id, body_stream: Id) -> bool {
             if let Some((response_id, _)) = response_object {
                 release_if_nonzero(response_id);
             }
-            return false;
+            return Err(None);
         };
         (state.opened, state.is_waiting) = (true, false);
         ANSWERED.notify_all();
@@ -348,7 +357,7 @@ fn fetch(stream: Id, request_message: Id, body_stream: Id) -> bool {
         }
     };
     release_if_nonzero(previous_response);
-    response.is_some()
+    response.map(|_| ())
 }
 
 /// Whether this is an `NSInputStream`, which goes by its own methods.
@@ -518,11 +527,11 @@ pub(super) extern "C" fn cf_read_stream_set_property(stream: Id, property_name: 
     store_read_property(stream, name, property_value)
 }
 
-fn run_cf_http_request(message: &HttpMessageState) -> Option<Response> {
+fn run_cf_http_request(message: &HttpMessageState) -> Result<Response, Option<Failure>> {
     if !message.is_request {
-        return None;
+        return Err(None);
     }
-    let (scheme, host, port, uri) = split_url(&message.url)?;
+    let (scheme, host, port, uri) = split_url(&message.url).ok_or(None)?;
     let request = Request {
         scheme: scheme.clone(),
         host,
@@ -536,5 +545,5 @@ fn run_cf_http_request(message: &HttpMessageState) -> Option<Response> {
         headers: message.headers.clone(),
         body: message.body.clone(),
     };
-    execute_http(&request)
+    execute_http_or_why(&request)
 }

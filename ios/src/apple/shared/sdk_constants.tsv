@@ -1397,6 +1397,7 @@ CKErrorRetryAfterKey	string	"CKRetryAfter"
 CKErrorUserDidResetEncryptedDataKey	string	"CKUserDidResetEncryptedData"
 CKOwnerDefaultName	string	"__defaultOwner__"
 CKPartialErrorsByItemIDKey	string	"CKPartialErrors"
+CKQueryOperationMaximumResults	usize	0
 CKRecordChangedErrorAncestorRecordKey	string	"AncestorRecord"
 CKRecordChangedErrorClientRecordKey	string	"ClientRecord"
 CKRecordChangedErrorServerRecordKey	string	"ServerRecord"

@@ -15,6 +15,9 @@ use std::ffi::CStr;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// The first iOS whose `sysctl` knows `kern.osproductversion`.
+const FIRST_WITH_PRODUCT_VERSION: (isize, isize, isize) = (11, 3, 0);
+
 pub fn device_model() -> String {
     phone_models::this_phone().machine.to_string()
 }
@@ -31,6 +34,10 @@ pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
         "kern.osversion" => [system_version::build_version().as_bytes(), b"\0"].concat(),
         "kern.osrelease" => [system_version::darwin_release().as_bytes(), b"\0"].concat(),
         "kern.ostype" => b"Darwin\0".to_vec(),
+        // A real iPhone has had this name since iOS 11.3; an app told an earlier one finds it unknown.
+        "kern.osproductversion" if system_version::parsed_version() >= FIRST_WITH_PRODUCT_VERSION => {
+            [system_version::version_string().as_bytes(), b"\0"].concat()
+        }
         "kern.boottime" => boot_time().to_vec(),
         "kern.bootsessionuuid" => {
             let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;

@@ -62,11 +62,10 @@ pub(super) fn register(registry: &mut Registry) {
             ("isWritableFileAtPath:", is_writable as usize),
             ("isDeletableFileAtPath:", is_writable as usize),
             ("currentDirectoryPath", current_directory as usize),
-            ("URLForUbiquityContainerIdentifier:", ubiquity_container as usize),
             // An app without the App Group permission gets nil; no group is shared here.
             (
                 "containerURLForSecurityApplicationGroupIdentifier:",
-                ubiquity_container as usize,
+                no_group_container as usize,
             ),
             ("enumeratorAtPath:", enumerator_at_path as usize),
             (
@@ -331,7 +330,7 @@ extern "C" fn current_directory(_this: Id, _selector: Sel) -> Id {
     )
 }
 
-extern "C" fn ubiquity_container(_this: Id, _selector: Sel, _identifier: Id) -> Id {
+extern "C" fn no_group_container(_this: Id, _selector: Sel, _identifier: Id) -> Id {
     0
 }
 

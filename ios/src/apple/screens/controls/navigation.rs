@@ -10,10 +10,11 @@
 //! `UINavigationController` view hosting, stack push/pop, bar, and delegate handlers.
 
 use super::bar_items::large_titles;
-use super::bars::{refresh_bar, BAR_HEIGHT};
+use super::bars::{navigation_height, refresh_bar, BAR_HEIGHT};
 use super::helpers::{get_flag, get_id, later, new_view, new_view_named, set_frame, tell, OBJECT_INSTANCE_SIZE};
 use super::navigation_items::register_controller_extensions;
 use super::presenting::navigation_motion::{self, Change};
+use super::tabs::covered_below;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views::{
@@ -167,7 +168,9 @@ fn layout_hosted_view(this: Id) {
     }
     let toolbar = get_id(this, "toolbar");
     if toolbar != 0 && view_state(toolbar).superview == container {
-        let toolbar_frame = Rect::new(0.0, (size.height - BAR_HEIGHT).max(0.0), size.width, BAR_HEIGHT);
+        // Above a floating tab bar.
+        let bottom = size.height - covered_below(container);
+        let toolbar_frame = Rect::new(0.0, (bottom - BAR_HEIGHT).max(0.0), size.width, BAR_HEIGHT);
         if view_state(toolbar).frame != toolbar_frame {
             set_frame(toolbar, toolbar_frame);
             refresh_bar(toolbar);
@@ -570,7 +573,7 @@ extern "C" fn nav_bar(this: Id, _: Sel) -> Id {
         return bar as Id;
     }
     let (w, _, _) = screen_points();
-    let bar = new_view_named("UINavigationBar", Rect::new(0.0, 0.0, w, BAR_HEIGHT));
+    let bar = new_view_named("UINavigationBar", Rect::new(0.0, 0.0, w, navigation_height()));
     property_set(bar, "owningNavigationController", this as u64);
     property_set(bar, "hidden", u64::from(get_flag(this, "navigationBarHidden", false)));
     property_set(this, "navigationBar", bar as u64);

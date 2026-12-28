@@ -18,6 +18,7 @@ use super::format_symbols::{
 use super::log_once;
 use super::zone_names::short_offset;
 use crate::apple::core_data::language_data;
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::services::system::time_zone as zones;
 use crate::apple_objects::runtime::Id;
 
@@ -226,7 +227,7 @@ pub(super) fn format_date_localized(
                     let tz_data = language_data::names::time_zone_locale_data(locale_id);
                     language_data::names::format_localized_gmt_offset(locale_id, &tz_data, moment.offset, false)
                 }
-                4 => gmt_long(moment.offset),
+                4 => gmt_written_out(moment.offset),
                 _ => {
                     if moment.offset == 0 {
                         "Z".into()
@@ -313,10 +314,11 @@ fn zone_text(moment: &Moment, letter: char, width: usize) -> String {
     };
     let unix = moment.wall - moment.offset as f64;
     match (letter, width) {
+        ('z', ..=3) if newer_rules() && unix < 0.0 && zones::name_of(zone) == "GMT" => "GMT+0".into(),
         ('z', ..=3) => zones::letters_at(zone, unix),
         ('z', _) => {
             if unix < 0.0 && zones::name_of(zone) == "GMT" {
-                "GMT".into()
+                gmt_written_out(0)
             } else {
                 zones::long_name_at(zone, unix)
             }
@@ -337,8 +339,9 @@ fn zone_text(moment: &Moment, letter: char, width: usize) -> String {
             match (name.rsplit_once('/'), long) {
                 (Some((_, city)), false) => city.replace('_', " "),
                 (Some((_, city)), true) => format!("{} Time", city.replace('_', " ")),
+                (None, false) if newer_rules() => "Unknown Location".into(),
                 (None, false) => "Unknown City".into(),
-                (None, true) => gmt_long(moment.offset),
+                (None, true) => gmt_written_out(moment.offset),
             }
         }
     }
@@ -413,6 +416,15 @@ pub(super) fn era_name(kind: Kind, era: i64, width: usize) -> String {
         4 => long.to_string(),
         5 => short.chars().take(1).collect(),
         _ => short.to_string(),
+    }
+}
+
+/// Like `gmt_long`, but iOS 26 and later write the zero offset out too where a zone is named.
+fn gmt_written_out(offset: i64) -> String {
+    if offset == 0 && newer_rules() {
+        "GMT+00:00".into()
+    } else {
+        gmt_long(offset)
     }
 }
 

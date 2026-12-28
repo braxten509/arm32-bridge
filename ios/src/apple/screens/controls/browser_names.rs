@@ -10,7 +10,7 @@
 //! Main parts, in order: `register`, `script_answer`, and how the name is made.
 
 use super::helpers::copied;
-use crate::apple::core_data::string;
+use crate::apple::core_data::{string, system_version};
 use crate::apple::screens::views::reported_system_version;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -20,6 +20,8 @@ use crate::apple_system::system_information;
 
 const OWN_NAME: &str = "customUserAgent";
 const USUAL_ENDING: &str = "Mobile/15E148";
+/// The version WebKit puts in the browser's name from iOS 26 on.
+const FROZEN_BROWSER_VERSION: &str = "18_7";
 
 /// Adds the name's methods to `WKWebView`.
 pub(super) fn register() {
@@ -66,7 +68,11 @@ extern "C" fn web_kit_name(this: Id, _: Sel) -> Id {
     } else {
         "iPhone; CPU iPhone OS"
     };
-    let version = reported_system_version().replace('.', "_");
+    // From iOS 26 on the browser's name no longer counts up: it stays at the last iOS 18.
+    let version = match system_version::newer_rules() {
+        true => FROZEN_BROWSER_VERSION.to_string(),
+        false => reported_system_version().replace('.', "_"),
+    };
     let name =
         format!("Mozilla/5.0 ({device} {version} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) {ending}");
     counted::autorelease(string::make(name.trim_end()))

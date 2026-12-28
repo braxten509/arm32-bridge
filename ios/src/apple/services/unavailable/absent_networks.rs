@@ -1,4 +1,4 @@
-//! Apple services this phone lacks, as tables: nearby players, iCloud, search, wallet, and places.
+//! Apple services this phone lacks, as tables: nearby players, search, wallet, and places.
 //!
 //! Used by `super::register`. Uses `crate::apple::shared::described`, which makes the classes.
 //!
@@ -9,7 +9,7 @@
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
 use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fill, Itself, Make, Nothing, Shared, SharedOf, Tell, TellElsewhere, Text, Whole,
+    Close, EmptyList, Fill, Itself, Make, Nothing, Shared, Tell, TellElsewhere, Text, Whole,
 };
 use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
@@ -19,11 +19,10 @@ const NO: isize = 0;
 const NIL: Told = Told::Whole(0);
 /// What most of these frameworks count as "the player said no".
 const DENIED: isize = 2;
-const NOT_SIGNED_IN: Told = Failure("CKErrorDomain", 9, "This request requires an authenticated account");
 const NO_PLACES: Told = Failure("kCLErrorDomain", 2, "The network is unavailable");
 
 pub(super) fn register() {
-    for table in [NEARBY, CLOUD, SEARCH, OLD_NEARBY, WALLET, PLACES] {
+    for table in [NEARBY, SEARCH, OLD_NEARBY, WALLET, PLACES] {
         describe(table);
     }
 }
@@ -164,82 +163,6 @@ const NEARBY: &[Described] = &[
             ("removeService:", Nothing),
             ("removeAllServices", Nothing),
         ],
-    },
-];
-
-const CLOUD: &[Described] = &[
-    Described {
-        name: "CKDatabase",
-        of_object: &[
-            (
-                "fetchRecordWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
-            ),
-            ("saveRecord:completionHandler:", TellElsewhere(1, &[NIL, NOT_SIGNED_IN])),
-            (
-                "deleteRecordWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
-            ),
-            (
-                "performQuery:inZoneWithID:completionHandler:",
-                TellElsewhere(2, &[NIL, NOT_SIGNED_IN]),
-            ),
-            (
-                "fetchAllSubscriptionsWithCompletionHandler:",
-                TellElsewhere(0, &[NIL, NOT_SIGNED_IN]),
-            ),
-            (
-                "saveSubscription:completionHandler:",
-                TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CKContainer",
-        properties: &[("containerIdentifier", Copied)],
-        of_class: &[
-            ("defaultContainer", Shared),
-            ("containerWithIdentifier:", Make(&["containerIdentifier"])),
-        ],
-        of_object: &[
-            // No account.
-            (
-                "accountStatusWithCompletionHandler:",
-                TellElsewhere(0, &[Told::Whole(3), NIL]),
-            ),
-            ("privateCloudDatabase", SharedOf("CKDatabase")),
-            ("publicCloudDatabase", SharedOf("CKDatabase")),
-            ("sharedCloudDatabase", SharedOf("CKDatabase")),
-            (
-                "fetchUserRecordIDWithCompletionHandler:",
-                TellElsewhere(0, &[NIL, NOT_SIGNED_IN]),
-            ),
-            (
-                "requestApplicationPermission:completionHandler:",
-                TellElsewhere(1, &[Told::Whole(DENIED), NOT_SIGNED_IN]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CKRecordID",
-        properties: &[("recordName", Copied), ("zoneID", Strong)],
-        of_object: &[
-            ("initWithRecordName:", Fill(&["recordName"])),
-            ("initWithRecordName:zoneID:", Fill(&["recordName", "zoneID"])),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CKQuery",
-        properties: &[
-            ("recordType", Copied),
-            ("predicate", Copied),
-            ("sortDescriptors", Copied),
-        ],
-        of_object: &[("initWithRecordType:predicate:", Fill(&["recordType", "predicate"]))],
-        ..BARE
     },
 ];
 

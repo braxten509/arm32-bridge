@@ -13,9 +13,11 @@
 
 use super::alert_actions::{run_handler, STYLE_CANCEL, STYLE_DESTRUCTIVE};
 use super::alert_drawing::alert_draw;
+use super::alert_looks::{fill_preferred, NEWER_DESTRUCTIVE};
 use super::alerts::{with_buttons, Buttons};
 use super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
 use super::helpers::{copied, get_id, new_view_named, text_of, view_class, OBJECT_INSTANCE_SIZE};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::traits::{shade_color, Shade};
@@ -285,12 +287,20 @@ fn draw(this: Id) {
     let shown = collections::array_items(get_id(view, "shownButtons"));
     for (&action, &button) in order.iter().zip(&shown) {
         if destructive(&action) {
-            runtime::send(button, "setTitleColor:forState:", &[shade_color(DESTRUCTIVE_COLOR), 0]);
+            let red = if newer_looks() {
+                NEWER_DESTRUCTIVE
+            } else {
+                DESTRUCTIVE_COLOR
+            };
+            runtime::send(button, "setTitleColor:forState:", &[shade_color(red), 0]);
         }
         if preferred != 0 {
             let weight = if action == preferred { BOLD_FONT } else { SYSTEM_FONT };
             let label = runtime::send(button, "titleLabel", &[]);
             runtime::send(label, "setFont:", &[font(weight, BUTTON_TEXT_SIZE)]);
+        }
+        if newer_looks() && action == preferred {
+            fill_preferred(button);
         }
         let enabled = runtime::send(action, "isEnabled", &[]) & 0xFF != 0;
         runtime::send(button, "setEnabled:", &[usize::from(enabled)]);

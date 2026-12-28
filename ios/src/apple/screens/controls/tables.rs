@@ -22,6 +22,7 @@ use super::helpers::{
 use super::labels;
 use super::scroll::scroll_init_with_frame;
 use crate::apple::core_data::collections;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::tables;
 use crate::apple::screens::traits::{shade_color, Shade};
@@ -32,10 +33,11 @@ use crate::apple::shared::properties::{define_property, property_get, property_s
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
 
-const DEFAULT_ROW_HEIGHT: f64 = 44.0;
 const AUTO_HEIGHT_SDK: u32 = 11;
 const VALUE2_FONT_SIZE: f64 = 13.0;
 const SUBTITLE_DETAIL_FONT_SIZE: f64 = 12.0;
+/// With the looks of iOS 26.
+const NEWER_SUBTITLE_DETAIL_FONT_SIZE: f64 = 15.0;
 const ALIGNMENT_RIGHT: usize = 2;
 /// iOS 6 grouped table background.
 const GROUPED_BLUE: Shade = ([0.77, 0.8, 0.83, 1.0], [0.77, 0.8, 0.83, 1.0]);
@@ -606,7 +608,11 @@ extern "C" fn cell_init_with_style(this: Id, _: Sel, style: isize, identifier: I
     property_set(this, "cellStyle", style as u64);
     property_set(this, "reuseIdentifier", copied(identifier) as u64);
     let (w, _, _) = screen_points();
-    let this = call_rect(this, "initWithFrame:", Rect::new(0.0, 0.0, w, DEFAULT_ROW_HEIGHT));
+    let this = call_rect(
+        this,
+        "initWithFrame:",
+        Rect::new(0.0, 0.0, w, tables::usual_row_height()),
+    );
     if this != 0 && !built_for_ios6() && built_with_sdk_at_least(AUTO_HEIGHT_SDK) {
         property_set(this, "preservesSuperviewLayoutMargins", 1);
     }
@@ -666,6 +672,8 @@ extern "C" fn cell_detail_label(this: Id, _: Sel) -> Id {
         if style == 2 || style == 3 {
             let size = if style == 2 {
                 VALUE2_FONT_SIZE
+            } else if newer_looks() {
+                NEWER_SUBTITLE_DETAIL_FONT_SIZE
             } else {
                 SUBTITLE_DETAIL_FONT_SIZE
             };

@@ -8,6 +8,7 @@
 use super::states::UNAVAILABLE_STATE;
 use super::{background, same_values, system_color};
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::screens::controls::helpers::{get_id, Insets};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
@@ -189,7 +190,8 @@ extern "C" fn ready_made(class: Class, selector: Sel) -> Id {
         /// Between the wheel and the text.
         const GAP: f64 = 8.0;
         property_set(made, "imageToTextPadding", GAP.to_bits());
-        put_text(made, "text", string::hand_out("Loading..."), "attributedText");
+        let loading = if newer_looks() { "Loading…" } else { "Loading..." };
+        put_text(made, "text", string::hand_out(loading), "attributedText");
     }
     if style == Style::Search {
         let name = string::hand_out("magnifyingglass");

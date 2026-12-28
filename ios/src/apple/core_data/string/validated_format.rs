@@ -11,6 +11,7 @@
 //! helpers, specifier parser, and Objective-C initializers.
 
 use super::{encoding, formatting, get, make_in, set, string_class_for};
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -114,11 +115,11 @@ pub(crate) fn validate_and_format(
     Some(formatted)
 }
 
-/// One parsed printf-style specifier along with how many dynamic `*` modifiers it carries.
+/// One parsed printf-style specifier, with the number written at each of its `*` modifiers, in order.
 struct ParsedSpecifier {
     position: Option<usize>,
     spec: String,
-    star_count: usize,
+    stars: Vec<Option<usize>>,
 }
 
 /// Extracts normalized conversion specifiers from a printf-style format string.
@@ -153,11 +154,10 @@ fn parse_specifiers(input: &str) -> Option<Vec<ParsedSpecifier>> {
         while index < bytes.len() && matches!(bytes[index], b'-' | b'+' | b' ' | b'#' | b'0' | b'\'') {
             index += 1;
         }
-        let mut star_count = 0usize;
+        let mut stars = Vec::new();
         if index < bytes.len() && bytes[index] == b'*' {
             index += 1;
-            let _ = parse_star_position(input, bytes, &mut index);
-            star_count += 1;
+            stars.push(parse_star_position(input, bytes, &mut index));
         } else {
             while index < bytes.len() && bytes[index].is_ascii_digit() {
                 index += 1;
@@ -167,8 +167,7 @@ fn parse_specifiers(input: &str) -> Option<Vec<ParsedSpecifier>> {
             index += 1;
             if index < bytes.len() && bytes[index] == b'*' {
                 index += 1;
-                let _ = parse_star_position(input, bytes, &mut index);
-                star_count += 1;
+                stars.push(parse_star_position(input, bytes, &mut index));
             } else {
                 while index < bytes.len() && bytes[index].is_ascii_digit() {
                     index += 1;
@@ -215,7 +214,7 @@ fn parse_specifiers(input: &str) -> Option<Vec<ParsedSpecifier>> {
         found.push(ParsedSpecifier {
             position,
             spec: normalize_specifier(length_modifier, conversion),
-            star_count,
+            stars,
         });
     }
     Some(found)
@@ -253,8 +252,22 @@ fn normalize_specifier(modifier: &str, conversion: char) -> String {
 fn validated_expected_specifiers(format_text: &str, valid_text: &str) -> Option<Vec<String>> {
     let actual = parse_specifiers(format_text)?;
     let expected_raw = parse_specifiers(valid_text)?;
+    // A `*` that writes its number may share a declared specifier, so only the others need room of their own.
+    let unnumbered = |entry: &ParsedSpecifier| entry.stars.iter().filter(|star| star.is_none()).count();
+    let taken: usize = if newer_rules() {
+        actual.iter().map(unnumbered).sum()
+    } else {
+        0
+    };
+    let needed = actual.len() + taken;
+    let furthest = actual
+        .iter()
+        .flat_map(|entry| entry.stars.iter().copied().flatten())
+        .max();
+    let (actual, expected_raw) = (with_star_slots(actual), with_star_slots(expected_raw));
     let expected: Vec<String> = expected_raw.into_iter().map(|entry| entry.spec).collect();
-    if actual.len() > expected.len() {
+    // A number past the declared arguments would read what the caller never passed.
+    if needed > expected.len() || furthest.is_some_and(|place| place > expected.len()) {
         return None;
     }
     let mut sequential = 0usize;
@@ -275,6 +288,36 @@ fn validated_expected_specifiers(format_text: &str, valid_text: &str) -> Option<
     Some(expected)
 }
 
+/// iOS 26 and later count the `int` a `*` takes as a specifier of its own, which must be declared too.
+fn with_star_slots(entries: Vec<ParsedSpecifier>) -> Vec<ParsedSpecifier> {
+    if !newer_rules() {
+        return entries;
+    }
+    let numbered = entries.iter().any(|entry| entry.stars.iter().any(Option::is_some));
+    let mut spread = Vec::with_capacity(entries.len());
+    for entry in entries {
+        for (index, &written) in entry.stars.iter().enumerate() {
+            // Without a number of its own it takes the argument before the value's.
+            let before = entry.stars.len() - index;
+            let position = written.or_else(|| entry.position.map(|place| place.saturating_sub(before)));
+            spread.push(ParsedSpecifier {
+                position,
+                spec: "d".to_string(),
+                stars: Vec::new(),
+            });
+        }
+        spread.push(ParsedSpecifier {
+            stars: Vec::new(),
+            ..entry
+        });
+    }
+    // Declared specifiers are listed by their arguments, so written numbers put them in order.
+    if numbered {
+        spread.sort_by_key(|entry| entry.position);
+    }
+    spread
+}
+
 /// Copies only the arguments declared by `expected` into a bounded buffer for `varargs::format`.
 ///
 /// When `format_text` uses dynamic `*` width/precision modifiers, each `*` advances the sequential
@@ -284,20 +327,24 @@ fn build_bounded_arguments(format_text: &str, expected: &[String], arguments: *c
     let Some(actual) = parse_specifiers(format_text) else {
         return Vec::new();
     };
-    let has_stars = actual.iter().any(|entry| entry.star_count > 0);
+    let has_stars = actual.iter().any(|entry| !entry.stars.is_empty());
     if !has_stars || arguments.is_null() {
         return Vec::new();
     }
     let declared: Vec<u64> = (0..expected.len())
         .map(|slot| unsafe { *arguments.add(slot) })
         .collect();
+    // With numbers written each argument is read by its number, so the declared ones stay where they are.
+    if actual.iter().any(|entry| entry.stars.iter().any(Option::is_some)) {
+        return declared;
+    }
     let mut output = Vec::with_capacity(declared.len() + 4);
     let mut cursor = 0usize;
     for entry in actual {
         if let Some(one_based) = entry.position {
             cursor = one_based.saturating_sub(1);
         }
-        for _ in 0..entry.star_count {
+        for _ in 0..entry.stars.len() {
             let is_int = expected
                 .get(cursor)
                 .is_some_and(|spec| spec.ends_with('d') || spec.ends_with('u'));

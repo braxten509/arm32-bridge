@@ -249,6 +249,11 @@ fn is_shown(view: Id) -> bool {
     get_float(view, "alpha", 1.0) > 0.0
 }
 
+/// Whether `view` is one of the scroll bars of `scroll`.
+pub(super) fn is_bar(scroll: Id, view: Id) -> bool {
+    [&UPRIGHT, &LEVEL].iter().any(|bar| view_of(scroll, bar) == Some(view))
+}
+
 /// Moves the bars along with the content, also while they are clear, as on an iPhone.
 pub(super) fn follow(scroll: Id) {
     for bar in [&UPRIGHT, &LEVEL] {

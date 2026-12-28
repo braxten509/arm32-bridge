@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use super::url_extras::{forget_value, forget_values, url_check_reachable, url_resource_values, url_set_value};
 use super::url_text::{cleaned, file_text, Pieces};
 use super::urls::{file_url, link, own_text};
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -157,5 +158,6 @@ extern "C" fn has_directory_path(this: Id, _: Sel) -> bool {
     let path = pieces.path;
     // `mailto:x/` holds no path of folders.
     let opaque = pieces.scheme.is_some() && !path.starts_with('/');
-    !opaque && ["/", "/.", "/.."].iter().any(|end| path.ends_with(end))
+    // Which iOS 26 and later no longer mind.
+    (!opaque || newer_rules()) && ["/", "/.", "/.."].iter().any(|end| path.ends_with(end))
 }

@@ -329,7 +329,7 @@ extern "C" fn add_store(
 }
 
 extern "C" fn add_described(this: Id, _: Sel, description: Id, block: usize) {
-    super::containers::load(this, description, block);
+    let _ = super::containers::load(this, description, block);
 }
 
 pub(super) extern "C" fn remove_store(this: Id, _: Sel, store: Id, _error: *mut Id) -> bool {

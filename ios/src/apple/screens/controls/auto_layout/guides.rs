@@ -10,6 +10,7 @@
 //! The safe area is the whole view: the phone app hides bars and cutouts.
 
 use super::super::helpers::{get_float, get_id, set_float, Insets};
+use super::super::tabs::covered_below;
 use super::holding::{self, layout_changed};
 use super::margins::{margins, margins_of, set_margins};
 use crate::apple::core_data::collections;
@@ -74,7 +75,7 @@ pub(super) fn register() {
         &[
             ("layoutFrame", guide_frame as usize),
             // What `topLayoutGuide` and `bottomLayoutGuide` are asked for: the height of the bars.
-            ("length", no_length as usize),
+            ("length", guide_length as usize),
         ],
     );
     define_class("UITrackingLayoutGuide", "UILayoutGuide", INSTANCE_SIZE);
@@ -90,7 +91,7 @@ pub(super) fn register() {
             ("addLayoutGuide:", add_guide as usize),
             ("removeLayoutGuide:", remove_guide as usize),
             ("layoutGuides", guides as usize),
-            ("safeAreaInsets", no_insets as usize),
+            ("safeAreaInsets", safe_insets as usize),
             ("safeAreaInsetsDidChange", stubs::return_nothing as usize),
             ("layoutMargins", margins as usize),
             ("setLayoutMargins:", set_margins as usize),
@@ -276,7 +277,11 @@ extern "C" fn guide_frame(this: Id, _: Sel) -> Rect {
             let [x, y, width, height] = FRAME.map(|key| get_float(this, key, 0.0));
             Rect::new(x, y, width, height)
         }
-        GuideKind::Whole | GuideKind::ScrollFrame => bounds,
+        GuideKind::ScrollFrame => bounds,
+        GuideKind::Whole => {
+            let height = (bounds.size.height - covered_below(view)).max(0.0);
+            Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, height)
+        }
         GuideKind::Keyboard => keyboard_overlap(view, bounds),
         GuideKind::Margins => {
             let edges = margins_of(view);
@@ -288,12 +293,11 @@ extern "C" fn guide_frame(this: Id, _: Sel) -> Rect {
             )
         }
         GuideKind::Top => Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, 0.0),
-        GuideKind::Bottom => Rect::new(
-            bounds.origin.x,
-            bounds.origin.y + bounds.size.height,
-            bounds.size.width,
-            0.0,
-        ),
+        GuideKind::Bottom => {
+            let covered = covered_below(view);
+            let top = bounds.origin.y + bounds.size.height - covered;
+            Rect::new(bounds.origin.x, top, bounds.size.width, covered)
+        }
         GuideKind::ScrollContent => {
             let (width, height) = (
                 get_float(view, "contentSize.w", 0.0),
@@ -304,12 +308,20 @@ extern "C" fn guide_frame(this: Id, _: Sel) -> Rect {
     }
 }
 
-extern "C" fn no_length(_this: Id, _: Sel) -> f64 {
-    0.0
+/// A controller's top guide is empty; its bottom one is as long as what a floating tab bar covers.
+extern "C" fn guide_length(this: Id, _: Sel) -> f64 {
+    match kind(this) {
+        GuideKind::Bottom => covered_below(get_id(this, "owningView")),
+        _ => 0.0,
+    }
 }
 
-extern "C" fn no_insets(_this: Id, _: Sel) -> Insets {
-    Insets::default()
+/// Nothing covers a view but a floating tab bar, from below.
+extern "C" fn safe_insets(this: Id, _: Sel) -> Insets {
+    Insets {
+        bottom: covered_below(this),
+        ..Insets::default()
+    }
 }
 
 // ----- Guides games add -----

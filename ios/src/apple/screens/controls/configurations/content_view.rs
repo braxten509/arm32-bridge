@@ -6,9 +6,10 @@
 //! Main parts, in order: `register`, making, giving the parts their looks, `arrange`, sizes, laying out, and the
 //! guides of the parts.
 
-use super::content::{self, margins, STANDARD_DIMENSION};
+use super::content::{self, is_row_content, margins, STANDARD_DIMENSION};
 use super::hosting::is_in_sidebar;
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::auto_layout::{has_usual_margins, picture_frame_size};
@@ -34,6 +35,7 @@ const SECOND: &str = "secondLabel";
 const NO_SIZE: f64 = -1.0;
 /// How wide the room for a symbol is, whatever its size and that of the text beside it.
 const SYMBOL_ROOM: f64 = 24.0;
+const NEWER_PICTURE_NEARER: f64 = 4.0;
 /// The same in a sidebar.
 const SIDEBAR_SYMBOL_ROOM: f64 = 28.0;
 const PARTS: [(&str, &str); 3] = [
@@ -329,8 +331,12 @@ fn arrange(this: Id, width: f64, height: Option<f64>) -> Places {
     if settings == 0 {
         return Places::default();
     }
-    let margins = around(this, settings);
+    let mut margins = around(this, settings);
     let (mut picture, room) = picture_sizes(this, settings);
+    // The newer rows set a picture, and the text after it, nearer to the row's start.
+    if newer_looks() && room.width > 0.0 && is_row_content(settings) {
+        margins.left = (margins.left - NEWER_PICTURE_NEARER).max(0.0);
+    }
     let (first, second) = (get_id(this, TEXT), get_id(this, SECOND));
     let has_text = first != 0 || second != 0;
     let mut start = margins.left + room.width;

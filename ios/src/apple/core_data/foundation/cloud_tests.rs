@@ -161,6 +161,9 @@ fn ubiquitous_store_file_version_and_metadata_query_work_offline() {
         "init",
         &[],
     );
+    assert_eq!(runtime::send(query, "startQuery", &[]) & 0xFF, 0);
+    let everything = runtime::send(runtime::class_named("NSPredicate"), "predicateWithValue:", &[1]);
+    runtime::send(query, "setPredicate:", &[everything]);
     assert_ne!(runtime::send(query, "startQuery", &[]) & 0xFF, 0);
     assert_ne!(runtime::send(query, "isStarted", &[]) & 0xFF, 0);
     run_loop::run_main_loop_briefly();

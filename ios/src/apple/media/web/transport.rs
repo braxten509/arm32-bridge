@@ -172,14 +172,18 @@ pub(super) fn response_object(url_object: Id, response: &Response, length: Optio
 
 /// Runs `request` through the shared offline engine (Record or Offline Play); returns `None` in Off mode.
 pub(crate) fn execute_http(request: &Request) -> Option<Response> {
+    execute_http_or_why(request).ok()
+}
+
+/// The same, saying why a live request got no answer; nothing where none was sent.
+pub(super) fn execute_http_or_why(request: &Request) -> Result<Response, Option<Failure>> {
     match global_mode() {
-        OfflineMode::Off => None,
-        OfflineMode::Offline => answer_global(request),
+        OfflineMode::Off => Err(None),
+        OfflineMode::Offline => answer_global(request).ok_or(None),
         OfflineMode::Record | OfflineMode::Online => {
-            let once = |asked: &Request| perform_live(asked).ok_or(Failure::Connect);
-            let live = converse(request, Jar::shared(), once).ok()?;
+            let live = converse(request, Jar::shared(), perform_live).map_err(Some)?;
             let _ = record_global_exchange(request, &live);
-            Some(live)
+            Ok(live)
         }
     }
 }
@@ -222,12 +226,26 @@ pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "android")]
-fn perform_live(request: &Request) -> Option<Response> {
-    crate::doors::media::perform_live_http(request, super::session_transfer::Limits::legacy(), None, 0).ok()
+fn perform_live(request: &Request) -> Result<Response, Failure> {
+    crate::doors::media::perform_live_http(request, super::session_transfer::Limits::legacy(), None, 0)
 }
 
 #[cfg(not(target_os = "android"))]
-fn perform_live(request: &Request) -> Option<Response> {
+fn perform_live(request: &Request) -> Result<Response, Failure> {
+    // `curl` says how it failed by how it ends.
+    const NO_SUCH_HOST: i32 = 6;
+    const NOT_REACHED: i32 = 7;
+    let (answer, ended) = perform_with_curl(request).ok_or(Failure::Connect)?;
+    answer.ok_or(match ended {
+        Some(NO_SUCH_HOST) => Failure::UnknownHost,
+        Some(NOT_REACHED) => Failure::Connect,
+        _ => Failure::Timeout,
+    })
+}
+
+/// The answer `curl` brought, if any, and its exit code; nothing when it could not be run.
+#[cfg(not(target_os = "android"))]
+fn perform_with_curl(request: &Request) -> Option<(Option<Response>, Option<i32>)> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -264,7 +282,7 @@ fn perform_live(request: &Request) -> Option<Response> {
     let mut curl = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
     curl.stdin.take()?.write_all(&request.body).ok()?;
     let output = curl.wait_with_output().ok()?;
-    parse_host_http_response(&output.stdout)
+    Some((parse_host_http_response(&output.stdout), output.status.code()))
 }
 
 #[cfg(not(target_os = "android"))]

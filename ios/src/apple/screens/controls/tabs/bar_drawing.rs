@@ -7,21 +7,26 @@
 //! A phone's bar stacks picture over title and keeps five places, the fifth being "More" when there is more
 //! to show. A wide bar puts them side by side, a bar at the top is a capsule, a minimized one a circle.
 //!
-//! Main parts, in order: which items show, `draw`, the background, one item, and badges.
+//! The floating bar keeps its glass, pictures, words and buttons under one platter view, as iOS 26 does, and
+//! lets touches beside it through to the app.
+//!
+//! Main parts, in order: which items show, `draw`, the background, the other shapes, one item, and badges.
 
-use super::bar::{items_of, BAR_HEIGHT};
+use super::bar::{bar_height, items_of};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::bar_appearances;
 use crate::apple::screens::controls::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{
     class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of,
 };
+use crate::apple::screens::controls::surfaces::glass;
 use crate::apple::screens::controls::{
     chosen_tint, is_symbol_image, resolve_symbol_image, symbol_configuration_with_scale, tint_of,
 };
-use crate::apple::screens::traits::{shade_color, Shade};
+use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{image_changed, image_info, image_points, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -40,6 +45,8 @@ const ICON: f64 = 26.0;
 const CIRCLE: f64 = 48.0;
 /// `UITabBarItemPositioningCentered`.
 const CENTERED: u64 = 2;
+/// The bar's view that holds everything of the floating pill.
+const PLATTER: &str = "tabPlatter";
 /// `UIImageRenderingMode`: as the place asks, and always in the color around it.
 const AS_USUAL: i64 = 0;
 const TEMPLATE: i64 = 2;
@@ -48,9 +55,26 @@ const CAPSULE_RGBA: Shade = ([1.0, 1.0, 1.0, 0.94], [0.16, 0.16, 0.18, 0.94]);
 const EDGE_RGBA: [f64; 4] = [0.0, 0.0, 0.0, 0.3];
 const CLEAR: [f64; 4] = [0.0, 0.0, 0.0, 0.0];
 const TINT_RGBA: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
+const LABEL_RGBA: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+/// The capsule under the chosen item of the floating bar.
+const CHOSEN_RGBA: Shade = ([0.46, 0.46, 0.5, 0.12], [0.46, 0.46, 0.5, 0.24]);
 const GRAY_RGBA: Shade = ([0.57, 0.57, 0.57, 1.0], [0.56, 0.56, 0.58, 1.0]);
 const RED_RGBA: Shade = ([1.0, 0.23, 0.19, 1.0], [1.0, 0.27, 0.23, 1.0]);
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+
+/// The floating bar of iOS 26: how high the pill is, its room around the items, the items' own room when
+/// nothing crowds them and how far they reach into each other, the pill's least room at the screen's sides,
+/// and how much wider each item past three gets than an even share.
+const PILL_HEIGHT: f64 = 62.0;
+const PILL_PADDING: f64 = 4.0;
+const ITEM_WIDTH: f64 = 94.0;
+const ITEM_HEIGHT: f64 = 54.0;
+const ITEM_OVERLAP: f64 = 8.0;
+const PILL_SIDE: f64 = 21.0;
+const CROWDED_EXTRA: f64 = 40.0;
+/// A picture's and a title's top and height in an item of the floating bar.
+const ITEM_ICON: (f64, f64) = (6.0, 28.0);
+const ITEM_TITLE: (f64, f64) = (35.0, 12.0);
 
 /// The item that stands for those without a place, made once for each bar.
 fn more_item(bar: Id) -> Id {
@@ -89,8 +113,8 @@ fn chosen(bar: Id, shown: &[Id]) -> Id {
     }
 }
 
-fn clear_parts(bar: Id) {
-    for child in view_state(bar).subviews.clone() {
+fn clear_parts(parent: Id) {
+    for child in view_state(parent).subviews.clone() {
         if get_flag(child, "tabManaged", false) {
             runtime::send(child, "removeFromSuperview", &[]);
         }
@@ -123,18 +147,55 @@ pub(super) fn draw(bar: Id) {
     }
     clear_parts(bar);
     let size = frame_of(bar).size;
-    let height = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
+    let height = if size.height > 0.0 { size.height } else { bar_height() };
     let size = Size {
         width: size.width,
         height,
     };
     let shown = shown_items(bar);
     let selected = chosen(bar, &shown);
-    if get_flag(bar, "tabMinimized", false) {
+    let floats = floats(bar, size.width);
+    let minimized = get_flag(bar, "tabMinimized", false);
+    let platter = get_id(bar, PLATTER);
+    if platter != 0 {
+        clear_parts(platter);
+        runtime::send(platter, "setHidden:", &[usize::from(!floats || minimized)]);
+    }
+    if minimized {
         draw_circle(bar, &shown, selected);
+    } else if floats {
+        draw_floating(bar, size, &shown, selected);
     } else {
         draw_row(bar, size, &shown, selected);
     }
+}
+
+/// Whether the bar is the pill of the newer looks.
+pub(super) fn floats(bar: Id, width: f64) -> bool {
+    newer_looks() && !get_flag(bar, "tabAtTop", false) && width < WIDE
+}
+
+/// Whether the app gave the floating bar a ground of its own, which then fills the whole bar.
+fn painted(bar: Id) -> bool {
+    bar_appearances::background_color(bar).is_some()
+        || get_id(bar, "barTintColor") != 0
+        || get_id(bar, "backgroundImage") != 0
+}
+
+/// Whether a touch at `point` is the bar's. Beside the floating pill or the minimized circle, where nothing
+/// of the bar shows, it goes to what lies under the bar.
+pub(super) fn takes_touch(bar: Id, point: Point) -> bool {
+    let minimized = newer_looks() && get_flag(bar, "tabMinimized", false);
+    if !minimized && (!floats(bar, frame_of(bar).size.width) || painted(bar)) {
+        return true;
+    }
+    view_state(bar).subviews.iter().any(|&child| {
+        let frame = frame_of(child);
+        let within = |at: f64, from: f64, long: f64| at >= from && at < from + long;
+        runtime::send(child, "isHidden", &[]) & 0xFF == 0
+            && within(point.x, frame.origin.x, frame.size.width)
+            && within(point.y, frame.origin.y, frame.size.height)
+    })
 }
 
 // ----- The background -----
@@ -204,7 +265,60 @@ fn draw_row(bar: Id, size: Size, shown: &[Id], selected: Id) {
     for (index, &item) in shown.iter().enumerate() {
         let x = left + index as f64 * (slot + spacing);
         let frame = Rect::new(x, 0.0, slot, size.height);
-        draw_item(bar, item, index, frame, inline, item == selected);
+        draw_item(bar, bar, item, index, frame, inline, item == selected);
+    }
+}
+
+/// The pill's width, one item's width and the step from an item to the next, for `count` items.
+fn floating_places(width: f64, count: usize) -> (f64, f64, f64) {
+    let items = count.max(1) as f64;
+    let natural = ITEM_WIDTH + (items - 1.0) * (ITEM_WIDTH - ITEM_OVERLAP);
+    let room = natural.min(width - 2.0 * PILL_SIDE - 2.0 * PILL_PADDING).max(0.0);
+    if room >= natural {
+        return (room + 2.0 * PILL_PADDING, ITEM_WIDTH, ITEM_WIDTH - ITEM_OVERLAP);
+    }
+    let item = (room + CROWDED_EXTRA * (items - 3.0).max(0.0)) / items;
+    let step = (room - item) / (items - 1.0).max(1.0);
+    (room + 2.0 * PILL_PADDING, item, step)
+}
+
+/// The bar's platter, made once, in front of whatever else the bar holds.
+fn platter_of(bar: Id, frame: Rect) -> Id {
+    let platter = match get_id(bar, PLATTER) {
+        0 => {
+            let made = new_view_named("UIView", frame);
+            property_set_object(bar, PLATTER, made);
+            counted::release(made);
+            made
+        }
+        platter => platter,
+    };
+    set_frame(platter, frame);
+    runtime::send(bar, "addSubview:", &[platter]);
+    platter
+}
+
+/// A pill of glass above the lower edge, with the chosen item lying on a grey capsule.
+fn draw_floating(bar: Id, size: Size, shown: &[Id], selected: Id) {
+    if painted(bar) {
+        draw_background(bar, size);
+    } else {
+        property_set(bar, "background", colored(CLEAR) as u64);
+    }
+    let (wide, item_width, step) = floating_places(size.width, shown.len());
+    let left = (size.width - wide) / 2.0;
+    let platter = platter_of(bar, Rect::new(left, 0.0, wide, PILL_HEIGHT));
+    let whole = Rect::new(0.0, 0.0, wide, PILL_HEIGHT);
+    glass::keep_panel(platter, "tabGlass", whole, PILL_HEIGHT / 2.0);
+    for (index, &item) in shown.iter().enumerate() {
+        let x = PILL_PADDING + index as f64 * step;
+        let frame = Rect::new(x, PILL_PADDING, item_width, ITEM_HEIGHT);
+        if item == selected {
+            let capsule = part(platter, "UIView", frame);
+            fill(capsule, shade_color(CHOSEN_RGBA));
+            round(capsule, ITEM_HEIGHT / 2.0);
+        }
+        draw_item(bar, platter, item, index, frame, false, item == selected);
     }
 }
 
@@ -227,7 +341,7 @@ fn draw_circle(bar: Id, shown: &[Id], selected: Id) {
     );
     let color = selected_color(bar);
     icon(bar, item, place, color, true);
-    touch(bar, frame, index, true);
+    touch(bar, bar, frame, index, true);
 }
 
 // ----- One item -----
@@ -237,10 +351,10 @@ fn selected_color(bar: Id) -> Id {
     [get_id(bar, "selectedImageTintColor"), inherited]
         .into_iter()
         .find(|&color| color != 0)
-        .unwrap_or_else(|| shade_color(TINT_RGBA))
+        .unwrap_or_else(|| shade_color(tint_blue(TINT_RGBA)))
 }
 
-fn icon(bar: Id, item: Id, frame: Rect, color: Id, active: bool) {
+fn icon(parent: Id, item: Id, frame: Rect, color: Id, active: bool) {
     let own = get_id(item, "selectedImage");
     let mut picture = if active && own != 0 { own } else { get_id(item, "image") };
     if picture == 0 {
@@ -249,7 +363,7 @@ fn icon(bar: Id, item: Id, frame: Rect, color: Id, active: bool) {
     if image_info(picture).is_some_and(|info| info.rendering_mode == AS_USUAL) {
         picture = image_changed(picture, |info| info.rendering_mode = TEMPLATE);
     }
-    let view = part(bar, "UIImageView", frame);
+    let view = part(parent, "UIImageView", frame);
     let symbol_configuration = if is_symbol_image(picture) {
         symbol_configuration_with_scale(TAB_SYMBOL_SCALE)
     } else {
@@ -266,15 +380,15 @@ fn icon(bar: Id, item: Id, frame: Rect, color: Id, active: bool) {
     runtime::send(view, "setImage:", &[picture]);
 }
 
-/// An invisible button over a place, for taps.
-fn touch(bar: Id, frame: Rect, index: usize, enabled: bool) {
+/// An invisible button over a place in `parent`, for taps the bar answers.
+fn touch(bar: Id, parent: Id, frame: Rect, index: usize, enabled: bool) {
     let button = new_view_named("UIButton", frame);
     property_set(button, "tabManaged", 1);
     property_set(button, "tabItemIndex", index as u64);
     let action = [bar, runtime::sel("gamebridgeTabTapped:"), TOUCH_UP_INSIDE];
     runtime::send(button, "addTarget:action:forControlEvents:", &action);
     runtime::send(button, "setEnabled:", &[usize::from(enabled)]);
-    runtime::send(bar, "addSubview:", &[button]);
+    runtime::send(parent, "addSubview:", &[button]);
     counted::autorelease(button);
 }
 
@@ -287,7 +401,8 @@ fn look_for(bar: Id, item: Id, active: bool) -> Id {
     }
 }
 
-fn draw_item(bar: Id, item: Id, index: usize, frame: Rect, inline: bool, active: bool) {
+/// Draws one item of `bar` at `frame` in `parent`: the bar itself or its platter.
+fn draw_item(bar: Id, parent: Id, item: Id, index: usize, frame: Rect, inline: bool, active: bool) {
     let enabled = get_flag(item, "enabled", true);
     let state = bar_appearances::tab_state(look_for(bar, item, active), inline, active, enabled);
     let attributes = bar_appearances::object(state, "titleTextAttributes");
@@ -299,6 +414,7 @@ fn draw_item(bar: Id, item: Id, index: usize, frame: Rect, inline: bool, active:
         selected_color(bar)
     } else {
         match get_id(bar, "unselectedItemTintColor") {
+            0 if newer_looks() => shade_color(LABEL_RGBA),
             0 => shade_color(GRAY_RGBA),
             own => own,
         }
@@ -313,7 +429,11 @@ fn draw_item(bar: Id, item: Id, index: usize, frame: Rect, inline: bool, active:
     };
     let letters = match attribute("NSFont") {
         0 => {
-            let name = if active { BOLD_FONT } else { SYSTEM_FONT };
+            let name = if active || newer_looks() {
+                BOLD_FONT
+            } else {
+                SYSTEM_FONT
+            };
             font(name, if inline { INLINE_TITLE_SIZE } else { STACKED_TITLE_SIZE })
         }
         own => own,
@@ -324,7 +444,7 @@ fn draw_item(bar: Id, item: Id, index: usize, frame: Rect, inline: bool, active:
             own => own,
         };
         if indicator != 0 {
-            let view = part(bar, "UIImageView", frame);
+            let view = part(parent, "UIImageView", frame);
             runtime::send(view, "setImage:", &[indicator]);
         }
     }
@@ -334,7 +454,23 @@ fn draw_item(bar: Id, item: Id, index: usize, frame: Rect, inline: bool, active:
         false => text_size(&title, letters, 200.0, 1).width.ceil().min(frame.size.width),
     };
     let picture = get_id(item, "image") != 0;
-    let (icon_frame, label_frame) = if inline {
+    let (icon_frame, label_frame) = if newer_looks() && !inline {
+        let top = if title.is_empty() {
+            (frame.size.height - ITEM_ICON.1) / 2.0
+        } else {
+            ITEM_ICON.0
+        };
+        let below = if picture {
+            ITEM_TITLE.0
+        } else {
+            (frame.size.height - ITEM_TITLE.1) / 2.0
+        };
+        let middle = |width: f64| frame.origin.x + (frame.size.width - width) / 2.0;
+        (
+            Rect::new(middle(ITEM_ICON.1), frame.origin.y + top, ITEM_ICON.1, ITEM_ICON.1),
+            Rect::new(middle(wide), frame.origin.y + below, wide, ITEM_TITLE.1),
+        )
+    } else if inline {
         let mark = if picture { ICON + 4.0 } else { 0.0 };
         let left = frame.origin.x + ((frame.size.width - mark - wide) / 2.0).max(0.0);
         let middle = frame.origin.y + frame.size.height / 2.0;
@@ -358,25 +494,25 @@ fn draw_item(bar: Id, item: Id, index: usize, frame: Rect, inline: bool, active:
             Rect::new(frame.origin.x + (frame.size.width - wide) / 2.0, below, wide, 14.0),
         )
     };
-    icon(bar, item, icon_frame, color, active);
+    icon(parent, item, icon_frame, color, active);
     if wide > 0.0 {
         let mut place = label_frame;
         place.origin.x += get_float(item, "titleOffset.x", 0.0);
         place.origin.y += get_float(item, "titleOffset.y", 0.0);
-        let label = part(bar, "UILabel", place);
+        let label = part(parent, "UILabel", place);
         runtime::send(label, "setFont:", &[letters]);
         runtime::send(label, "setTextColor:", &[text_color]);
         runtime::send(label, "setText:", &[get_id(item, "title")]);
     }
     let beside = if picture { icon_frame } else { label_frame };
-    draw_badge(bar, item, state, beside);
-    touch(bar, frame, index, enabled);
+    draw_badge(parent, item, state, beside);
+    touch(bar, parent, frame, index, enabled);
 }
 
 // ----- Badges -----
 
 /// The red mark at a picture's upper corner; an empty text makes it a dot.
-fn draw_badge(bar: Id, item: Id, state: Id, beside: Rect) {
+fn draw_badge(parent: Id, item: Id, state: Id, beside: Rect) {
     let value = get_id(item, "badgeValue");
     if value == 0 {
         return;
@@ -414,7 +550,7 @@ fn draw_badge(bar: Id, item: Id, state: Id, beside: Rect) {
         wide,
         tall,
     );
-    let pill = part(bar, "UIView", frame);
+    let pill = part(parent, "UIView", frame);
     fill(pill, background);
     round(pill, tall / 2.0);
     if !text.is_empty() {

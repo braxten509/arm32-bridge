@@ -9,6 +9,10 @@ public struct ContainerBackgroundPlacement: Hashable, Sendable {
     private let kind: Int
     public static let navigation = Self(kind: 0)
     public static let navigationSplitView = Self(kind: 1)
+    /// The background of a widget, which WidgetKit names `.widget`.
+    public static var _gamebridgeWidget: Self { return Self(kind: 2) }
+    /// The background of an entity's card, which _AppIntents_SwiftUI names `.cardSnippet`.
+    public static var _gamebridgeCardSnippet: Self { return Self(kind: 3) }
 }
 
 @usableFromInline

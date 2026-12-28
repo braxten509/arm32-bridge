@@ -11,6 +11,7 @@ use super::access_logs::{self, AccessEventRecord, ErrorEventRecord};
 use super::http_source::HttpError;
 use super::segment_decode::UNREADABLE_ERROR;
 use super::session::{on_main, unix_seconds, Session};
+use crate::apple::core_data::system_version::newer_rules;
 
 /// How many recent speed samples the standard deviation is taken over.
 const KEPT_SPEED_SAMPLES: usize = 32;
@@ -18,6 +19,8 @@ const KEPT_SPEED_SAMPLES: usize = 32;
 const PLAYLIST_REFUSED: isize = -16044;
 /// The same for one file.
 const FILE_REFUSED: isize = -11828;
+/// What iOS 26 and later say instead: `AVErrorServerIncorrectlyConfigured`.
+const NEWER_FILE_REFUSED: isize = -11850;
 /// Weight of the newest transfer in the smoothed speed.
 const NEWEST_WEIGHT: f64 = 0.3;
 
@@ -171,7 +174,12 @@ pub(super) fn fail(session: &Arc<Session>, error: HttpError) {
         (error.domain, error.code) = if playlist {
             ("CoreMediaErrorDomain", PLAYLIST_REFUSED)
         } else {
-            ("AVFoundationErrorDomain", FILE_REFUSED)
+            let code = if newer_rules() {
+                NEWER_FILE_REFUSED
+            } else {
+                FILE_REFUSED
+            };
+            ("AVFoundationErrorDomain", code)
         };
     }
     on_main(session, move |session, item| super::item_failed(session, item, &error));

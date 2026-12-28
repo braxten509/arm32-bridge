@@ -1,10 +1,12 @@
-//! `NSPersistentCloudKitContainer` and `NSPersistentCloudKitContainerEvent` with honest offline errors.
+//! `NSPersistentCloudKitContainer` and `NSPersistentCloudKitContainerEvent`, a local Core Data container.
 //!
-//! Works as a local Core Data container and posts CloudKit setup failure events with `CKErrorNotAuthenticated`.
+//! With iCloud on this phone (`shared::cloud_switch`) setup, import and export end with success; there
+//! is no other device, so nothing comes in. Without it setup fails with `CKErrorNotAuthenticated`, and a
+//! store that does not load fails setup with its own error.
 //!
 //! Used by `super::{containers, fetching, register}`. Uses `super::{coordinators, errors}`,
-//! `core_data::{collections, foundation, string}`, `services::extras`, `shared::{counted,
-//! described, done_blocks, object, properties}` and `apple_objects::runtime`.
+//! `core_data::{collections, foundation, run_loop, string}`, `services::extras`, `shared::{cloud_switch,
+//! counted, described, done_blocks, object, properties}` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: constants and tables, `register`, event recording and notifications,
 //! event request execution, and `NSPersistentCloudKitContainer` method implementations.
@@ -12,24 +14,28 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::errors::give;
-use crate::apple::core_data::{collections, foundation, string};
+use crate::apple::core_data::{collections, foundation, run_loop, string};
 use crate::apple::services::extras;
-use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Fill;
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::done_blocks::DoneBlock;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::{cloud_switch, counted};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `CKErrorNotAuthenticated` in `CKErrorDomain`.
 const CLOUD_ERROR_DOMAIN: &str = "CKErrorDomain";
 const CLOUD_NOT_AUTHENTICATED: isize = 9;
 const CLOUD_ERROR_MESSAGE: &str = "This request requires an authenticated account";
+/// `CKErrorUnknownItem`, what sharing answers where nothing can be shared.
+const CLOUD_UNKNOWN_ITEM: isize = 11;
 
-/// `NSPersistentCloudKitContainerEventTypeSetup`.
+/// `NSPersistentCloudKitContainerEventType`: setup, then import and export.
 const EVENT_TYPE_SETUP: usize = 0;
+const EVENT_TYPE_IMPORT: usize = 1;
+const EVENT_TYPE_EXPORT: usize = 2;
 /// `NSPersistentCloudKitContainerEventResultTypeCount`.
 const EVENT_RESULT_COUNT: usize = 1;
 const EVENT_CHANGED_NOTIFICATION: &str = "NSPersistentCloudKitContainerEventChangedNotification";
@@ -136,11 +142,12 @@ fn text(words: &str) -> Id {
 }
 
 fn cloud_unavailable_error() -> Id {
-    counted::autorelease(extras::error(
-        CLOUD_ERROR_DOMAIN,
-        CLOUD_NOT_AUTHENTICATED,
-        CLOUD_ERROR_MESSAGE,
-    ))
+    let (code, words) = if cloud_switch::cloud_kit() {
+        (CLOUD_UNKNOWN_ITEM, "Sharing is not available on this device")
+    } else {
+        (CLOUD_NOT_AUTHENTICATED, CLOUD_ERROR_MESSAGE)
+    };
+    counted::autorelease(extras::error(CLOUD_ERROR_DOMAIN, code, words))
 }
 
 extern "C" fn copy_self(this: Id, _: Sel, _zone: usize) -> Id {
@@ -161,6 +168,9 @@ extern "C" fn empty_dictionary(_: Id, _: Sel, _argument: Id) -> Id {
 }
 
 extern "C" fn initialize_schema(_: Id, _: Sel, _options: usize, error: *mut Id) -> bool {
+    if cloud_switch::cloud_kit() {
+        return true;
+    }
     give(error, cloud_unavailable_error());
     false
 }
@@ -187,14 +197,19 @@ extern "C" fn fail_share_completion(_: Id, _: Sel, _objects: Id, _share: Id, com
     invoke(completion, 0, 0, 0, problem);
 }
 
-// ----- Loading stores and posting honest CloudKit setup failure events -----
+// ----- Loading stores and posting CloudKit's events -----
 
 extern "C" fn cloud_load_all(this: Id, _: Sel, block: usize) {
     let coordinator = runtime::send(this, "persistentStoreCoordinator", &[]);
     let descriptions = runtime::send(this, "persistentStoreDescriptions", &[]);
     for description in collections::array_items(descriptions) {
         let url = runtime::send(description, "URL", &[]);
-        super::containers::load(coordinator, description, block);
+        let failure = super::containers::load(coordinator, description, block);
+        if failure != 0 {
+            // Nothing was set up, so nothing comes in or goes out.
+            emit_setup_failed_event(this, "", failure);
+            continue;
+        }
         let store = if url != 0 {
             runtime::send(coordinator, "persistentStoreForURL:", &[url])
         } else {
@@ -212,25 +227,26 @@ extern "C" fn cloud_load_all(this: Id, _: Sel, block: usize) {
         };
         let has_cloud_options = runtime::send(description, "cloudKitContainerOptions", &[]) != 0;
         if has_cloud_options || store != 0 {
-            emit_setup_failed_event(this, &store_identifier);
+            if cloud_switch::cloud_kit() {
+                succeed_later(this, store_identifier);
+            } else {
+                emit_setup_failed_event(this, &store_identifier, cloud_unavailable_error());
+            }
         }
     }
 }
 
-fn emit_setup_failed_event(container: Id, store_identifier: &str) {
+/// A new event that began now.
+fn begun_event(store_identifier: &str, kind: usize) -> Id {
     let allocated = runtime::send(runtime::class_named("NSPersistentCloudKitContainerEvent"), "alloc", &[]);
     let event = runtime::send(allocated, "init", &[]);
     let uuid = runtime::send(runtime::class_named("NSUUID"), "UUID", &[]);
     let now = runtime::send(runtime::class_named("NSDate"), "date", &[]);
-    let start_timestamp = extras::date_value(now);
-    let problem = cloud_unavailable_error();
     runtime::send(event, "setIdentifier:", &[uuid]);
     runtime::send(event, "setStoreIdentifier:", &[text(store_identifier)]);
-    runtime::send(event, "setType:", &[EVENT_TYPE_SETUP]);
+    runtime::send(event, "setType:", &[kind]);
     runtime::send(event, "setStartDate:", &[now]);
-    runtime::send(event, "setEndDate:", &[now]);
-    runtime::send(event, "setSucceeded:", &[0]);
-    runtime::send(event, "setError:", &[problem]);
+    let start_timestamp = extras::date_value(now);
     {
         let mut table = EVENTS.lock().unwrap_or_else(PoisonError::into_inner);
         table.get_or_insert_with(Vec::new).push(StoredEvent {
@@ -239,8 +255,40 @@ fn emit_setup_failed_event(container: Id, store_identifier: &str) {
             event_object: event,
         });
     }
+    event
+}
+
+/// Ends an event, with its error or with success for none.
+fn end_event(event: Id, problem: Id) {
+    let now = runtime::send(runtime::class_named("NSDate"), "date", &[]);
+    runtime::send(event, "setEndDate:", &[now]);
+    runtime::send(event, "setSucceeded:", &[usize::from(problem == 0)]);
+    runtime::send(event, "setError:", &[problem]);
+}
+
+fn tell_of_event(container: Id, event: Id) {
     let info = counted::autorelease(collections::dictionary_from(&[(text("event"), event)]));
     foundation::post(EVENT_CHANGED_NOTIFICATION, container, info);
+}
+
+fn emit_setup_failed_event(container: Id, store_identifier: &str, problem: Id) {
+    let event = begun_event(store_identifier, EVENT_TYPE_SETUP);
+    end_event(event, problem);
+    tell_of_event(container, event);
+}
+
+/// Setup, import and export in turn, each told when it begins and when it has ended.
+fn succeed_later(container: Id, store_identifier: String) {
+    counted::keep(container);
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        for kind in [EVENT_TYPE_SETUP, EVENT_TYPE_IMPORT, EVENT_TYPE_EXPORT] {
+            let event = begun_event(&store_identifier, kind);
+            tell_of_event(container, event);
+            end_event(event, 0);
+            tell_of_event(container, event);
+        }
+        counted::release(container);
+    })));
 }
 
 // ----- Event requests -----

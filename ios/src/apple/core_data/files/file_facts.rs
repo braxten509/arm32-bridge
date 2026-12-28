@@ -109,6 +109,9 @@ fn folder_address(path: &str) -> Id {
 
 /// The fact `key` asks about the file at `path`, which the pool frees; nothing for a missing file or fact.
 pub(crate) fn fact(path: &str, key: &str) -> Option<Id> {
+    if let Some(answer) = super::ubiquity::fact(path, key) {
+        return Some(answer);
+    }
     let place = paths::host_path_string(path);
     let facts = match std::fs::symlink_metadata(&place) {
         Ok(facts) => facts,

@@ -1,40 +1,28 @@
-//! Offline-safe `NSUbiquitousKeyValueStore`, `NSFileVersion`, `NSMetadataQuery`, and `NSMetadataItem`.
+//! `NSFileVersion`, `NSMetadataQuery` and `NSMetadataItem`, and the registering of iCloud's local classes.
 //!
-//! Registered by `super::register` at startup. Persists `NSUbiquitousKeyValueStore` entries to a
-//! local property list inside the app's `Library/Preferences` folder so iCloud key-value saves
-//! work seamlessly offline, reports local current file versions with zero conflicts, and finishes
-//! `NSMetadataQuery` searches cleanly with empty results and standard notifications.
+//! Registered by `super::register` at startup. There is never another device, so a file has only its
+//! current version and no conflicts. A query of the iCloud scopes gets its files from
+//! `super::ubiquity_search`; other queries finish with no results.
 //!
-//! Uses `super::{bundle, notifications}`, `crate::apple::core_data::{collections, data, plist,
-//! run_loop, string}`, `crate::apple::services::extras`, `crate::apple::shared::{counted, object,
-//! properties, stubs}`, `crate::apple_objects::runtime`, `crate::apple_system::mach::BlockHeader`,
-//! and `crate::loader`.
+//! Uses `super::{key_value_store, notifications, ubiquity_search}`, `crate::apple::core_data::{collections,
+//! run_loop, string}`, `crate::apple::services::extras`, `crate::apple::shared::{counted,
+//! object, properties, stubs}`, `crate::apple_objects::runtime` and `crate::apple_system::mach::BlockHeader`.
 //!
-//! Main parts, in order: constants and global store state, `register`, key-value store helpers,
-//! `NSUbiquitousKeyValueStore` methods, `NSFileVersion` methods, and `NSMetadataQuery` methods.
+//! Main parts, in order: constants, `register`, `NSFileVersion` methods, and `NSMetadataQuery` and
+//! `NSMetadataItem` methods.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-
-use super::{bundle, notifications};
-use crate::apple::core_data::{collections, data, plist, run_loop, string};
+use super::{key_value_store, notifications, ubiquity_search};
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::services::extras;
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
-use crate::apple::shared::stubs;
+use crate::apple::shared::{counted, stubs};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
-use crate::loader;
 
 const FILE_ERROR_CODE: isize = 512;
 const GLOBAL_BLOCK_FLAG: i32 = 1 << 28;
 const NOT_FOUND: usize = usize::MAX;
-
-static DEFAULT_STORE: OnceLock<Id> = OnceLock::new();
-static STORE_VALUES: Mutex<Option<HashMap<String, plist::Value>>> = Mutex::new(None);
-static STORE_LOADED: OnceLock<()> = OnceLock::new();
 
 #[repr(C)]
 struct FinishQueryBlock {
@@ -44,38 +32,9 @@ struct FinishQueryBlock {
 
 /// Registers `NSUbiquitousKeyValueStore`, `NSFileVersion`, `NSMetadataQuery`, and `NSMetadataItem`.
 pub(super) fn register() {
-    register_key_value_store();
+    key_value_store::register();
     register_file_version();
     register_metadata_query();
-}
-
-fn register_key_value_store() {
-    let store = define_class("NSUbiquitousKeyValueStore", "NSObject", 8);
-    class_methods(store, &[("defaultStore", store_default_store as usize)]);
-    methods(
-        store,
-        &[
-            ("objectForKey:", store_object_for_key as usize),
-            ("setObject:forKey:", store_set_object as usize),
-            ("removeObjectForKey:", store_remove_object as usize),
-            ("stringForKey:", store_string_for_key as usize),
-            ("arrayForKey:", store_array_for_key as usize),
-            ("dictionaryForKey:", store_dictionary_for_key as usize),
-            ("dataForKey:", store_data_for_key as usize),
-            ("longLongForKey:", store_long_long_for_key as usize),
-            ("doubleForKey:", store_double_for_key as usize),
-            ("boolForKey:", store_bool_for_key as usize),
-            ("setString:forKey:", store_set_object as usize),
-            ("setArray:forKey:", store_set_object as usize),
-            ("setDictionary:forKey:", store_set_object as usize),
-            ("setData:forKey:", store_set_object as usize),
-            ("setLongLong:forKey:", store_set_long_long as usize),
-            ("setDouble:forKey:", store_set_double as usize),
-            ("setBool:forKey:", store_set_bool as usize),
-            ("dictionaryRepresentation", store_dictionary_representation as usize),
-            ("synchronize", store_synchronize as usize),
-        ],
-    );
 }
 
 fn register_file_version() {
@@ -145,8 +104,6 @@ fn register_metadata_query() {
             ("isStarted", query_is_started as usize),
             ("isGathering", query_is_gathering as usize),
             ("isStopped", query_is_stopped as usize),
-            ("disableUpdates", stubs::return_nothing as usize),
-            ("enableUpdates", stubs::return_nothing as usize),
             ("resultCount", query_result_count as usize),
             ("resultAtIndex:", query_result_at_index as usize),
             ("results", query_empty_array as usize),
@@ -166,187 +123,6 @@ fn register_metadata_query() {
             ("attributes", item_attributes as usize),
         ],
     );
-}
-
-fn store_file_path() -> Option<PathBuf> {
-    if std::env::var_os("IOS_HOME").is_none() && loader::try_loaded().is_none() {
-        return None;
-    }
-    Some(PathBuf::from(bundle::home()).join("Library/Preferences/ubiquitous-kvs.plist"))
-}
-
-fn ensure_store_loaded() {
-    STORE_LOADED.get_or_init(|| {
-        let Some(path) = store_file_path() else {
-            return;
-        };
-        let Some(plist::Value::Dict(entries)) = std::fs::read(&path).ok().and_then(|bytes| plist::parse(&bytes)) else {
-            return;
-        };
-        let mut guard = STORE_VALUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let map = guard.get_or_insert_with(HashMap::new);
-        for (key, value) in entries {
-            map.insert(key, value);
-        }
-    });
-}
-
-fn store_get(key: Id) -> Option<plist::Value> {
-    if key == 0 {
-        return None;
-    }
-    ensure_store_loaded();
-    let name = string::get(key);
-    STORE_VALUES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|map| map.get(&name).cloned())
-}
-
-fn store_put(key: Id, value: Option<plist::Value>) {
-    if key == 0 {
-        return;
-    }
-    ensure_store_loaded();
-    let name = string::get(key);
-    let mut guard = STORE_VALUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    match value {
-        Some(entry) => {
-            map.insert(name, entry);
-        }
-        None => {
-            map.remove(&name);
-        }
-    }
-}
-
-extern "C" fn store_default_store(class: Class, _: Sel) -> Id {
-    *DEFAULT_STORE.get_or_init(|| runtime::alloc_instance(class))
-}
-
-extern "C" fn store_object_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    store_get(key).map_or(0, |value| plist::to_immutable_object(&value))
-}
-
-extern "C" fn store_set_object(_this: Id, _: Sel, object: Id, key: Id) {
-    if object == 0 {
-        store_put(key, None);
-    } else if let Some(value) = plist::from_object(object) {
-        store_put(key, Some(value));
-    }
-}
-
-extern "C" fn store_remove_object(_this: Id, _: Sel, key: Id) {
-    store_put(key, None);
-}
-
-extern "C" fn store_string_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    match store_get(key) {
-        Some(plist::Value::String(text)) => string::make(&text),
-        _ => 0,
-    }
-}
-
-extern "C" fn store_array_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    match store_get(key) {
-        Some(value @ plist::Value::Array(_)) => plist::to_immutable_object(&value),
-        _ => 0,
-    }
-}
-
-extern "C" fn store_dictionary_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    match store_get(key) {
-        Some(value @ plist::Value::Dict(_)) => plist::to_immutable_object(&value),
-        _ => 0,
-    }
-}
-
-extern "C" fn store_data_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    match store_get(key) {
-        Some(plist::Value::Data(bytes)) => counted::autorelease(data::make(&bytes)),
-        _ => 0,
-    }
-}
-
-extern "C" fn store_long_long_for_key(_this: Id, _: Sel, key: Id) -> i64 {
-    match store_get(key) {
-        Some(plist::Value::Integer(number)) => number,
-        Some(plist::Value::Unsigned(number)) => number as i64,
-        Some(plist::Value::Real(real)) => real as i64,
-        Some(plist::Value::Bool(flag)) => i64::from(flag),
-        Some(plist::Value::String(text)) => text.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-extern "C" fn store_double_for_key(_this: Id, _: Sel, key: Id) -> f64 {
-    match store_get(key) {
-        Some(plist::Value::Real(real)) => real,
-        Some(plist::Value::Integer(number)) => number as f64,
-        Some(plist::Value::Unsigned(number)) => number as f64,
-        Some(plist::Value::Bool(flag)) => f64::from(u8::from(flag)),
-        Some(plist::Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
-    }
-}
-
-extern "C" fn store_bool_for_key(_this: Id, _: Sel, key: Id) -> bool {
-    match store_get(key) {
-        Some(plist::Value::Bool(flag)) => flag,
-        Some(plist::Value::Integer(number)) => number != 0,
-        Some(plist::Value::Unsigned(number)) => number != 0,
-        Some(plist::Value::Real(real)) => real != 0.0,
-        Some(plist::Value::String(text)) => matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
-        _ => false,
-    }
-}
-
-extern "C" fn store_set_long_long(_this: Id, _: Sel, value: i64, key: Id) {
-    store_put(key, Some(plist::Value::Integer(value)));
-}
-
-extern "C" fn store_set_double(_this: Id, _: Sel, value: f64, key: Id) {
-    store_put(key, Some(plist::Value::Real(value)));
-}
-
-extern "C" fn store_set_bool(_this: Id, _: Sel, value: u8, key: Id) {
-    store_put(key, Some(plist::Value::Bool(value != 0)));
-}
-
-extern "C" fn store_dictionary_representation(_this: Id, _: Sel) -> Id {
-    ensure_store_loaded();
-    let entries: Vec<(String, plist::Value)> = STORE_VALUES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .map(|map| map.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
-        .unwrap_or_default();
-    plist::to_immutable_object(&plist::Value::Dict(entries))
-}
-
-extern "C" fn store_synchronize(_this: Id, _: Sel) -> bool {
-    ensure_store_loaded();
-    let Some(path) = store_file_path() else {
-        return true;
-    };
-    static WRITE_LOCK: Mutex<()> = Mutex::new(());
-    let _write_guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entries: Vec<(String, plist::Value)> = STORE_VALUES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .map(|map| map.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
-        .unwrap_or_default();
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return false;
-    }
-    let bytes = plist::to_binary(&plist::Value::Dict(entries));
-    super::super::files::save_atomically(&path, &bytes).is_ok()
 }
 
 extern "C" fn version_current(class: Class, _: Sel, url: Id) -> Id {
@@ -562,13 +338,19 @@ extern "C" fn invoke_finish_query(block: *mut FinishQueryBlock) {
     let boxed = unsafe { Box::from_raw(block) };
     let query = boxed.query;
     if property_get(query, "mq.stopped").unwrap_or(0) == 0 {
+        ubiquity_search::gather(query);
         property_set(query, "mq.gathering", 0);
         notifications::post("NSMetadataQueryDidFinishGatheringNotification", query, 0);
     }
     counted::release(query);
 }
 
+/// A query already running does not start again, and one needs a predicate.
 extern "C" fn query_start(this: Id, _: Sel) -> bool {
+    let running = property_get(this, "mq.stopped").unwrap_or(1) == 0;
+    if running || query_predicate(this, 0) == 0 {
+        return false;
+    }
     property_set(this, "mq.started", 1);
     property_set(this, "mq.gathering", 1);
     property_set(this, "mq.stopped", 0);
@@ -589,6 +371,7 @@ extern "C" fn query_start(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn query_stop(this: Id, _: Sel) {
+    ubiquity_search::stop(this);
     property_set(this, "mq.gathering", 0);
     property_set(this, "mq.stopped", 1);
 }

@@ -1,12 +1,14 @@
 //! MapKit's and Core Location's C functions: places, map points, map rectangles, distances, and regions.
 //!
-//! Used by `crate::apple::register`. Uses `crate::apple::graphics::geometry` and `crate::loader::symbols`.
+//! Used by `crate::apple::register`. Uses `crate::apple::{core_data::system_version, graphics::geometry}` and
+//! `crate::loader::symbols`.
 //!
 //! Main parts, in order: C layouts, `register`, the shape of the Earth, points, distances, regions,
 //! rectangles, and road widths. The numbers follow what Apple's own functions gave when measured.
 
 use std::f64::consts::PI;
 
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::graphics::geometry::{Point, Rect, NULL_RECT};
 use crate::loader::symbols::Registry;
 
@@ -18,7 +20,8 @@ const NOWHERE: Point = Point { x: -1.0, y: -1.0 };
 /// Longest distance from the middle of the Earth (WGS 84), and how flat it is.
 const EQUATOR_RADIUS: f64 = 6_378_137.0;
 const FLATNESS: f64 = 1.0 / 298.257_223_563;
-/// Distances between map points are taken on a ball whose size goes by the first point's latitude.
+/// Distances between map points are taken on a ball whose size goes by the first point's latitude, which
+/// iOS 26 and later read the same in the south as in the north.
 const BALL_RADIUS: f64 = 6_378_160.0;
 const BALL_CHANGE: f64 = 21_000.0;
 /// How wide roads are drawn, from the closest zoom out, each half as close as the one before.
@@ -158,7 +161,11 @@ extern "C" fn meters_between(first: Point, second: Point) -> f64 {
     let half_around = (second.longitude - first.longitude).to_radians() / 2.0;
     let share =
         ((other_north - north) / 2.0).sin().powi(2) + north.cos() * other_north.cos() * half_around.sin().powi(2);
-    2.0 * share.sqrt().min(1.0).asin() * (BALL_RADIUS - BALL_CHANGE * north.sin())
+    let leaning = match newer_rules() {
+        true => north.sin().abs(),
+        false => north.sin(),
+    };
+    2.0 * share.sqrt().min(1.0).asin() * (BALL_RADIUS - BALL_CHANGE * leaning)
 }
 
 // ----- Regions -----

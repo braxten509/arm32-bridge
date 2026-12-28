@@ -53,6 +53,7 @@ pub(crate) use sizing::{cell_separator_inset, table_separator_inset};
 use super::controls;
 use super::controls::drag_and_drop::extra_rows;
 use super::views::{built_for_ios6, view_state};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::counted;
@@ -62,12 +63,23 @@ use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
 use crate::loader::symbols::Registry;
 
-pub(super) const DEFAULT_ROW_HEIGHT: f64 = 44.0;
+const OLDER_ROW_HEIGHT: f64 = 44.0;
+/// With the looks of iOS 26.
+const NEWER_ROW_HEIGHT: f64 = 52.0;
 const CELL_CLASS_INSTANCE_SIZE: usize = 8;
 /// SDK major version where automatic row/header/footer heights and estimates became defaults.
 const AUTO_HEIGHT_SDK: u32 = 11;
 /// Extra bottom padding Apple appends to grouped and inset-grouped tables.
 const GROUPED_BOTTOM_PADDING: f64 = 20.0;
+
+/// The height of a row nothing else is said about.
+pub(crate) fn usual_row_height() -> f64 {
+    if newer_looks() {
+        NEWER_ROW_HEIGHT
+    } else {
+        OLDER_ROW_HEIGHT
+    }
+}
 
 /// Cells currently displayed in each table, paired with their `(section, row)` coordinates top to bottom.
 static ROWS: Mutex<Option<HashMap<Id, Vec<(Id, (usize, usize))>>>> = Mutex::new(None);
@@ -135,7 +147,7 @@ pub(super) fn default_row_height_setting() -> f64 {
     if built_with_sdk_at_least(AUTO_HEIGHT_SDK) && !built_for_ios6() {
         -1.0
     } else {
-        DEFAULT_ROW_HEIGHT
+        usual_row_height()
     }
 }
 
@@ -189,7 +201,7 @@ fn default_row_estimate(table: Id) -> f64 {
     if setting.is_finite() && setting > 0.0 {
         setting
     } else {
-        DEFAULT_ROW_HEIGHT
+        usual_row_height()
     }
 }
 
@@ -210,7 +222,7 @@ pub(super) fn resolve_row_height(table: Id, cell: Id, place: (usize, usize), cel
             return if estimating_rows(table) {
                 measure_cell_height(cell, cell_width)
             } else {
-                DEFAULT_ROW_HEIGHT
+                usual_row_height()
             };
         }
     }
@@ -221,7 +233,7 @@ pub(super) fn resolve_row_height(table: Id, cell: Id, place: (usize, usize), cel
     if estimating_rows(table) {
         measure_cell_height(cell, cell_width)
     } else {
-        DEFAULT_ROW_HEIGHT
+        usual_row_height()
     }
 }
 
@@ -238,7 +250,7 @@ fn build_section_rows(table: Id, section: usize, count: usize, turn: u64) -> Sec
         return SectionRows::uniform(count, setting, true);
     }
     if !has_height_delegate && !has_extra && !estimating {
-        return SectionRows::uniform(count, DEFAULT_ROW_HEIGHT, true);
+        return SectionRows::uniform(count, usual_row_height(), true);
     }
     if !has_est_delegate && !has_extra && estimating {
         return SectionRows::uniform(count, default_row_estimate(table), false);
@@ -283,7 +295,7 @@ fn build_section_rows(table: Id, section: usize, count: usize, turn: u64) -> Sec
                 heights.push(default_row_estimate(table));
                 measured.push(false);
             } else {
-                heights.push(DEFAULT_ROW_HEIGHT);
+                heights.push(usual_row_height());
                 measured.push(true);
             }
             continue;
@@ -295,7 +307,7 @@ fn build_section_rows(table: Id, section: usize, count: usize, turn: u64) -> Sec
             heights.push(default_row_estimate(table));
             measured.push(false);
         } else {
-            heights.push(DEFAULT_ROW_HEIGHT);
+            heights.push(usual_row_height());
             measured.push(true);
         }
     }

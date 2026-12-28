@@ -33,6 +33,7 @@ pub(super) const MIGRATION_SOURCE_STORE: isize = 134_150;
 pub(super) const MIGRATION_DESTINATION_STORE: isize = 134_160;
 pub(super) const MIGRATION_POLICY_FAILED: isize = 134_170;
 pub(super) const INFERRED_MAPPING_FAILED: isize = 134_190;
+pub(super) const BACKWARD_MIGRATION: isize = 134_506;
 
 pub(super) fn failure(code: isize, sentence: &str, details: &[(&str, Id)]) -> Id {
     let key = |name: &str| counted::autorelease(string::make(name));

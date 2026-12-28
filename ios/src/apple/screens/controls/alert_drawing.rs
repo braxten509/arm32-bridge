@@ -1,7 +1,8 @@
 //! Visual view hierarchy builders for `UIAlertView` and `UIActionSheet` in iOS 7 and iOS 6 styles.
 //!
 //! Used by sibling `alerts` (`alert_draw`) when presenting an alert or action sheet over the key
-//! window, and by `alerts_tests` (`set_ios6_look`) to test legacy iOS 6 glossy rendering.
+//! window, and by `alerts_tests` (`set_ios6_look`) to test legacy iOS 6 glossy rendering. The iOS 26
+//! look is sibling `alert_looks`, which shares the box's parts from here.
 //!
 //! Uses `super::{alerts, control, fonts, helpers}`, `core_data::{collections, string}`,
 //! `graphics::{drawing, geometry}`, `screens::views`, `shared::properties`, and
@@ -11,15 +12,17 @@
 //! `keep_on_screen`,
 //! shared view/label builders, and iOS 6 glossy button and box rendering.
 
+use super::alert_looks;
 use super::alerts::{alert_update_first_other, with_buttons};
 use super::control::TOUCH_UP_INSIDE;
 use super::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
 use super::helpers::{colored, get_id, new_view_named, set_frame, text_of};
 use super::scroll::scroll_resize_content;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{glossy_image, Gloss};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::traits::{shade, shade_color, Look, Shade};
+use crate::apple::screens::traits::{shade, shade_color, tint_blue, Look, Shade};
 use crate::apple::screens::views::{built_for_ios6, key_window, place_upright, view_state};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id};
@@ -113,6 +116,10 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         ios6_alert_draw(this, sheet, window, area);
         return true;
     }
+    if newer_looks() {
+        alert_looks::draw(this, sheet, window, area);
+        return true;
+    }
     let width = if sheet {
         (area.width - ALERT_MARGIN).min(ALERT_MAX_SHEET_WIDTH)
     } else {
@@ -192,7 +199,7 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         let color = if signed_index == buttons.destructive {
             shade(DESTRUCTIVE)
         } else {
-            shade(TINT)
+            shade(tint_blue(TINT))
         };
         runtime::send(button, "setTitleColor:forState:", &[colored(color), 0]);
         runtime::send(button, "setTitleColor:forState:", &[colored(DISABLED_TITLE), 2]);
@@ -240,7 +247,13 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
 /// `parts` are where the buttons start and where they end. As Apple measures it: the text gets the room it
 /// needs, but the buttons keep at least `least_buttons`. A box that fits stays as it is. Gives where the
 /// buttons start and end now.
-fn keep_on_screen(panel: Id, width: f64, parts: [f64; 2], screen_height: f64, least_buttons: f64) -> [f64; 2] {
+pub(super) fn keep_on_screen(
+    panel: Id,
+    width: f64,
+    parts: [f64; 2],
+    screen_height: f64,
+    least_buttons: f64,
+) -> [f64; 2] {
     let [text_height, whole] = parts;
     let most = screen_height - 2.0 * ALERT_SCREEN_MARGIN;
     if whole <= most {
@@ -269,7 +282,7 @@ fn keep_on_screen(panel: Id, width: f64, parts: [f64; 2], screen_height: f64, le
     [text_shown, most]
 }
 
-fn wire_alert_field(this: Id, field: Id) {
+pub(super) fn wire_alert_field(this: Id, field: Id) {
     runtime::send(
         field,
         "addTarget:action:forControlEvents:",
@@ -282,7 +295,7 @@ fn wire_alert_field(this: Id, field: Id) {
     );
 }
 
-fn finish_alert_attach(this: Id, window: Id, sheet: bool, made: &[Id], fields: &[Id]) {
+pub(super) fn finish_alert_attach(this: Id, window: Id, sheet: bool, made: &[Id], fields: &[Id]) {
     property_set(this, "shownButtons", collections::array_from(made) as u64);
     runtime::send(window, "addSubview:", &[this]);
     if !sheet {
@@ -293,7 +306,7 @@ fn finish_alert_attach(this: Id, window: Id, sheet: bool, made: &[Id], fields: &
     }
 }
 
-fn add_view(parent: Id, class: &str, frame: Rect, background: Option<[f64; 4]>) -> Id {
+pub(super) fn add_view(parent: Id, class: &str, frame: Rect, background: Option<[f64; 4]>) -> Id {
     let view = new_view_named(class, frame);
     if let Some(rgba) = background {
         runtime::send(view, "setBackgroundColor:", &[colored(rgba)]);
@@ -303,7 +316,7 @@ fn add_view(parent: Id, class: &str, frame: Rect, background: Option<[f64; 4]>) 
 }
 
 /// Adds the view of the controller an app put into the box, as high as it prefers, and returns its height.
-fn add_content(this: Id, panel: Id, y: f64, width: f64) -> f64 {
+pub(super) fn add_content(this: Id, panel: Id, y: f64, width: f64) -> f64 {
     let controller = get_id(this, "contentController");
     if controller == 0 {
         return 0.0;

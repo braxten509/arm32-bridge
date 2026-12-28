@@ -3,7 +3,7 @@
 // Used by widget bundles and widget configuration builders.
 // Uses scene background tasks and the graph values passed to builders.
 //
-// Main parts, in order: protocols, bundle builder, and configuration storage.
+// Main parts, in order: protocols, bundle builder, and configuration storage; controls are in `control_widgets`.
 
 @MainActor @preconcurrency
 public protocol Widget {
@@ -99,6 +99,12 @@ public struct WidgetBundleBuilder {
     }
 }
 
+extension WidgetBundleBuilder {
+    public static func buildOptional(_ widget: (any Widget & _LimitedAvailabilityWidgetMarker)?) -> some Widget {
+        return onMain { (widget as? LimitedAvailabilityWidget) ?? LimitedAvailabilityWidget() }
+    }
+}
+
 @usableFromInline @MainActor @preconcurrency
 internal struct TupleWidget<T>: Widget {
     let value: T?
@@ -119,15 +125,20 @@ internal struct TupleWidgetConfiguration<T>: WidgetConfiguration {
             guard let value = widget.value.value else { return _WidgetOutputs() }
             var output = _WidgetOutputs()
             if let element = value as? any Widget {
-                output.configurations.append(element.body)
+                output.configurations += madeConfigurations(of: element)
             } else {
                 for case let (_, element as any Widget) in Mirror(reflecting: value).children {
-                    output.configurations.append(element.body)
+                    output.configurations += madeConfigurations(of: element)
                 }
             }
             return output
         }
     }
+}
+
+/// What one widget of a bundle describes.
+@MainActor private func madeConfigurations<Element: Widget>(of widget: Element) -> [Any] {
+    return _gamebridgeMakeWidget(widget.body).configurations
 }
 
 @usableFromInline internal class LimitedAvailabilityConfigurationBase {

@@ -15,6 +15,7 @@ use super::styles::FORM;
 use super::transition::room_in;
 use super::{hiding, sheet_look, sheet_pulling};
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::controls::helpers::{get_flag, get_float, get_id, tell};
 use crate::apple::screens::views::{animate_here, may_animate, view_state};
@@ -39,6 +40,8 @@ const SECONDS: f64 = 0.5;
 /// `UISheetPresentationControllerAutomaticDimension`.
 const AUTOMATIC: f64 = f64::MAX;
 const CORNER: f64 = 10.0;
+/// The round corners of a sheet in the newer looks.
+const NEWER_CORNER: f64 = 38.0;
 const COMPACT: usize = 1;
 
 pub(super) fn register() {
@@ -127,7 +130,12 @@ fn highest(this: Id) -> f64 {
 
 pub(super) fn top_of(this: Id) -> f64 {
     let insets: crate::apple::screens::controls::Insets = ask(container_of(this), "safeAreaInsets");
-    insets.top.max(BAR_HEIGHT) + BELOW_BAR
+    // Apple's newer sheets start right under a tall status bar, the older ones a little below it.
+    if newer_looks() && insets.top > BAR_HEIGHT {
+        insets.top
+    } else {
+        insets.top.max(BAR_HEIGHT) + BELOW_BAR
+    }
 }
 
 pub(super) fn all_heights(this: Id) -> Vec<(String, f64)> {
@@ -211,6 +219,7 @@ pub(super) fn corner_of(this: Id) -> f64 {
     let wanted = get_float(this, "preferredCornerRadius", AUTOMATIC);
     match kind_of(this) {
         Kind::Whole => 0.0,
+        _ if wanted == AUTOMATIC && newer_looks() => NEWER_CORNER,
         _ if wanted == AUTOMATIC => CORNER,
         _ => wanted,
     }

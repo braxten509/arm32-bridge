@@ -20,7 +20,7 @@ pub(in crate::apple::screens) use changes::{remember, tell_changes};
 pub(crate) use collection::wanted;
 pub use colors::make_dynamic;
 pub use colors::resolved_now;
-pub(in crate::apple::screens) use colors::{dynamic_pair, shade, shade_color, Shade};
+pub(in crate::apple::screens) use colors::{dynamic_pair, shade, shade_color, system_blue, tint_blue, Shade};
 pub use inherited::Look;
 pub(in crate::apple::screens) use inherited::{has_overrides, is_dark_for};
 

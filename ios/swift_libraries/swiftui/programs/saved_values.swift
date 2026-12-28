@@ -203,6 +203,14 @@ private final class SceneValueTransform<Value>: SceneStorageTransformBox {
 
 extension AppStorage: Sendable where Value: Sendable {}
 
+/// For libraries over SwiftUI that keep kinds of their own, as SwiftData keeps identifiers.
+extension AppStorage {
+    public init(
+        _keeping value: Value, _ key: String, store: UserDefaults?,
+        decode: @escaping (UserDefaults, String) -> Value?, encode: @escaping (UserDefaults, String, Value) -> Void
+    ) { self.init(key, value: value, store: store, decode: decode, encode: encode) }
+}
+
 @frozen
 @propertyWrapper
 public struct SceneStorage<Value>: DynamicProperty, ConnectedProperty {
@@ -389,6 +397,13 @@ extension AppStorage {
 }
 
 extension SceneStorage: @unchecked Sendable where Value: Sendable {}
+
+extension SceneStorage {
+    public init(
+        _keeping value: Value, _ key: String,
+        decode: @escaping (UserDefaults, String) -> Value?, encode: @escaping (UserDefaults, String, Value) -> Void
+    ) { self.init(key, value: value, decode: decode, encode: encode) }
+}
 
 extension SceneStorage {
     public init(wrappedValue: Value, _ key: String) where Value == Bool {

@@ -14,6 +14,7 @@ use super::button_looks::{
     PROMINENT_GLASS, TINTED,
 };
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::drawing::{color_rgba, make_color, symbol_picture};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -260,6 +261,8 @@ fn corner_radius(configuration: Id, background: Id, size: Size, glass: bool) -> 
         4 => height / 2.0,
         _ if glass => height / 2.0,
         _ if own > 0.0 => own,
+        // From iOS 26 on a button that asks for nothing else is a capsule.
+        _ if newer_looks() => height / 2.0,
         _ => 5.95,
     };
     radius.min(height / 2.0)

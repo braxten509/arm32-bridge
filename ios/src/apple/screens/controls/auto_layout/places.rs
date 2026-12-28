@@ -13,6 +13,7 @@
 use rustc_hash::FxHashMap;
 
 use super::super::helpers::class_is;
+use super::super::tabs::covered_below;
 use super::guides::{self, GuideKind};
 use super::holding::view_of;
 use super::own_sizes;
@@ -148,20 +149,25 @@ impl Places {
         match guides::kind(guide) {
             _ if owner == 0 => Place::known([0.0; 2], [0.0; 2]),
             GuideKind::Own => self.all_unknown(guide),
-            GuideKind::Whole => inside(self, [0.0; 2], [0.0; 2]),
+            GuideKind::Whole => inside(self, [0.0; 2], [0.0, covered_below(owner)]),
             GuideKind::Margins => {
                 let margins = super::margins::margins_of(owner);
                 inside(self, [margins.left, margins.top], [margins.right, margins.bottom])
             }
             GuideKind::Top | GuideKind::Bottom => {
                 let whole = self.of(owner);
+                // The bottom guide is as long as what a floating tab bar covers.
+                let covered = match guides::kind(guide) {
+                    GuideKind::Bottom => covered_below(owner),
+                    _ => 0.0,
+                };
                 let down = match guides::kind(guide) {
-                    GuideKind::Bottom => whole.length[1].clone(),
+                    GuideKind::Bottom => whole.length[1].clone().plus(&Sum::number(covered), -1.0),
                     _ => Sum::default(),
                 };
                 Place {
                     start: [Sum::default(), down],
-                    length: [whole.length[0].clone(), Sum::default()],
+                    length: [whole.length[0].clone(), Sum::number(covered)],
                 }
             }
             GuideKind::Keyboard => {

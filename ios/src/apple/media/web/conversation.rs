@@ -119,7 +119,7 @@ fn add_usual_headers(request: &mut Request) {
 /// `Game/12 CFNetwork/1410.0.3 Darwin/22.6.0`, with the numbers of the iPhone the game is told it runs on.
 fn game_and_system() -> String {
     /// The web part's version of each Darwin.
-    const WEB_VERSIONS: [(u32, &str); 13] = [
+    const WEB_VERSIONS: [(u32, &str); 15] = [
         (11, "548.1.4"),
         (13, "609.1.4"),
         (14, "711.3.18"),
@@ -133,6 +133,8 @@ fn game_and_system() -> String {
         (22, "1410.0.3"),
         (23, "1490.0.4"),
         (24, "1568.100.1"),
+        (25, "3860.100.1"),
+        (27, "3896.300.71"),
     ];
     let bundle = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
     let fact = |key: &str| {

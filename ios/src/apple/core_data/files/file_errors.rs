@@ -185,8 +185,18 @@ pub(crate) fn save_with_options(path: &str, bytes: &[u8], safely: bool, exclusiv
 }
 
 /// Writes a whole file: the old one stays until the new one is complete.
-pub(crate) fn save_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn save_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     stage_write(path, bytes, false, |_| Ok(()))
+}
+
+/// The same, and forced onto the disk before it takes the old one's place, so that a full disk is told.
+pub fn save_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage_write(path, bytes, false, |written| fs::File::open(written)?.sync_all())?;
+    // The new name too; not every folder can be synced, and the content is safe already.
+    if let Some(folder) = path.parent() {
+        let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
 }
 
 pub(super) fn stage_write(

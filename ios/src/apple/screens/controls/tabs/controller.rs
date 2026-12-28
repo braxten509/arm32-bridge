@@ -10,7 +10,7 @@
 //! Main parts, in order: `register`, settings, what is shown, layout, and view controllers and tabs.
 
 use super::selecting::{select_tab, selected_controller, selected_index, set_selected_controller, set_selected_index};
-use super::{accessory, bar, bar_drawing, minimizing, model, saved, sidebar};
+use super::{accessory, bar, bar_drawing, covered, minimizing, model, saved, sidebar};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::helpers::{
@@ -205,8 +205,8 @@ pub(super) fn tab_bar_of(this: Id) -> Id {
         return existing;
     }
     let (width, height, _) = screen_points();
-    let top = (height - bar::BAR_HEIGHT).max(0.0);
-    let made = new_view_named("UITabBar", Rect::new(0.0, top, width, bar::BAR_HEIGHT));
+    let top = (height - bar::bar_height()).max(0.0);
+    let made = new_view_named("UITabBar", Rect::new(0.0, top, width, bar::bar_height()));
     property_set(made, "owningTabBarController", this as u64);
     property_set_object(this, "tabBar", made);
     counted::release(made);
@@ -426,13 +426,15 @@ pub(super) fn layout(this: Id) {
         runtime::send(container, "addSubview:", &[bar]);
     }
     let minimized = get_flag(bar, "tabMinimized", false);
-    let height = bar::BAR_HEIGHT;
+    let height = bar::bar_height();
     let mut content = Rect::new(side, 0.0, (size.width - side).max(0.0), size.height);
     let accessory = get_id(this, "bottomAccessory");
+    // The newer looks' bar floats over the content, which runs on to the screen's lower edge.
+    let floating = place == Place::Bottom && !hidden && bar_drawing::floats(bar, size.width);
     match place {
         Place::Bottom if !hidden => {
             bar_drawing::place(bar, Rect::new(0.0, (size.height - height).max(0.0), size.width, height));
-            if !minimized {
+            if !minimized && !floating {
                 content.size.height = (size.height - height).max(0.0);
             }
         }
@@ -445,8 +447,12 @@ pub(super) fn layout(this: Id) {
     }
     let bottom_bar = place == Place::Bottom && !hidden;
     let taken = accessory::lay_out(accessory, container, content, bottom_bar, minimized);
-    content.size.height = (content.size.height - taken).max(0.0);
+    let covered = if floating { height + taken } else { 0.0 };
+    if !floating {
+        content.size.height = (content.size.height - taken).max(0.0);
+    }
     let hosted = get_id(this, "hostedView");
+    covered::say_covered(container, hosted, covered);
     if hosted != 0 && frame_of(hosted) != content {
         set_frame(hosted, content);
     }

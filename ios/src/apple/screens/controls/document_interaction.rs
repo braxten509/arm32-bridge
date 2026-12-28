@@ -20,7 +20,7 @@ use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::drawing::symbol_picture;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::traits::{shade_color, Shade};
+use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{key_window, place_upright};
 use crate::apple::services::phone_services::{self, News};
 use crate::apple::shared::counted;
@@ -295,7 +295,11 @@ extern "C" fn present_preview(this: Id, _: Sel, _animated: u8) -> bool {
         Rect::new(bounds.size.width - 76.0, 4.0, 68.0, HEADER_HEIGHT - 8.0),
     );
     runtime::send(done_button, "setTitle:forState:", &[string::hand_out("Done"), 0]);
-    runtime::send(done_button, "setTitleColor:forState:", &[shade_color(TINT_COLOR), 0]);
+    runtime::send(
+        done_button,
+        "setTitleColor:forState:",
+        &[shade_color(tint_blue(TINT_COLOR)), 0],
+    );
     runtime::send(
         done_button,
         "addTarget:action:forControlEvents:",
@@ -449,7 +453,11 @@ fn style_card(view: Id) {
 fn make_menu_button(frame: Rect, title: &str, bold: bool, target: Id, action: &str) -> Id {
     let button = new_view_named("UIButton", frame);
     runtime::send(button, "setTitle:forState:", &[string::hand_out(title), 0]);
-    runtime::send(button, "setTitleColor:forState:", &[shade_color(TINT_COLOR), 0]);
+    runtime::send(
+        button,
+        "setTitleColor:forState:",
+        &[shade_color(tint_blue(TINT_COLOR)), 0],
+    );
     let label = runtime::send(button, "titleLabel", &[]);
     if label != 0 {
         let weight = if bold { BOLD_FONT } else { SYSTEM_FONT };

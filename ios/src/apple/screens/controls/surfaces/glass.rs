@@ -157,6 +157,36 @@ pub(crate) fn is_container(effect: Id) -> bool {
 
 // ----- A view's glass -----
 
+/// Puts one lasting piece of the usual glass of our own bars and boxes behind what `parent` shows, kept under
+/// `key`: its place, its corners, and no touches of its own.
+pub(in crate::apple::screens::controls) fn keep_panel(parent: Id, key: &'static str, frame: Rect, radius: f64) -> Id {
+    let view = match get_id(parent, key) {
+        0 => {
+            let made = new_view_named("UIVisualEffectView", frame);
+            runtime::send(made, "setUserInteractionEnabled:", &[0]);
+            runtime::send(parent, "insertSubview:atIndex:", &[made, 0]);
+            property_set_object(parent, key, made);
+            counted::release(made);
+            made
+        }
+        view => view,
+    };
+    fit_panel(view, frame, radius);
+    view
+}
+
+/// Gives a lasting piece of glass its place and corners, and its glass the first time.
+pub(in crate::apple::screens::controls) fn fit_panel(view: Id, frame: Rect, radius: f64) {
+    send_struct(view, "setFrame:", frame);
+    send_struct(runtime::send(view, "layer", &[]), "setCornerRadius:", radius);
+    // The effect is copied when set, so it is set once and only the tint follows later changes of size.
+    if get_id(view, "effect") == 0 {
+        let class = runtime::class_named("UIGlassEffect");
+        runtime::send(view, "setEffect:", &[runtime::send(class, "effectWithStyle:", &[0])]);
+    }
+    size_tint(view);
+}
+
 /// The material glass makes of what is behind it, in the light or dark look.
 fn material(style: isize, dark: bool) -> (f64, Material) {
     let (radius, scale, lift) = match (style == CLEAR, dark) {

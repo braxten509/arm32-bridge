@@ -11,7 +11,7 @@
 //! Main parts, in order: `register`, sizes, the content being watched, scrolling, and drawing.
 
 use super::super::bar_appearances::{self, Part};
-use super::super::bar_layout::BAR_HEIGHT;
+use super::super::bar_layout::navigation_height;
 use super::super::fonts::{font, SYSTEM_FONT};
 use super::super::helpers::{
     class_is, frame_of, get_flag, get_float, get_id, new_view_named, set_float, set_frame, Insets,
@@ -184,7 +184,7 @@ pub(in crate::apple::screens::controls) fn extra(bar: Id) -> f64 {
     let sizes = Sizes::of(bar);
     if get_id(bar, "owningNavigationController") == 0 {
         // A bar the app placed itself shows what the app left room for.
-        return (frame_of(bar).size.height - BAR_HEIGHT).clamp(0.0, sizes.whole());
+        return (frame_of(bar).size.height - navigation_height()).clamp(0.0, sizes.whole());
     }
     let (large, search) = sizes.visible(collapsed(bar, &sizes));
     large + search
@@ -206,7 +206,7 @@ fn top_row(bar: Id) -> f64 {
     if hides_top_row(bar) {
         0.0
     } else {
-        BAR_HEIGHT
+        navigation_height()
     }
 }
 
@@ -342,7 +342,7 @@ pub(in crate::apple::screens::controls) fn scrolled(bar: Id, scroll: Id) {
     let item = items_of(bar).last().copied().unwrap_or(0);
     let behavior = property_get(item, "navigationBarMinimizeBehavior").unwrap_or(0);
     let was_minimized = get_flag(bar, "barMinimized", false);
-    let far = gone > sizes.collapsible() + BAR_HEIGHT;
+    let far = gone > sizes.collapsible() + navigation_height();
     let (down, up) = (gone > last + 1.0, gone < last - 1.0);
     let minimized = match behavior {
         ON_SCROLL_DOWN if down && far => true,

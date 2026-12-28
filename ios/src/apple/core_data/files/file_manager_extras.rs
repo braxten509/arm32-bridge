@@ -1,14 +1,14 @@
-//! Extended URL, symlink, attribute, traversal, and offline iCloud methods for `NSFileManager`.
+//! Extended URL, symlink, attribute, traversal, and publishing methods for `NSFileManager`.
 //!
 //! Companion module called by `super::file_manager::register` so `file_manager.rs` stays concise
 //! while exposing Apple's full iOS 6.1 `NSFileManager` selector surface.
 //!
 //! Uses `super::file_manager`, `crate::apple::core_data::{collections, string}`,
-//! `crate::apple::services::extras`, `crate::apple::shared::{object, properties, stubs}`, and
-//! `crate::apple_objects::runtime`.
+//! `crate::apple::services::extras`, `crate::apple::shared::{object, properties}`, and
+//! `crate::apple_objects::runtime`. The other iCloud calls are in `super::ubiquity`.
 //!
 //! Main parts, in order: enumeration flag constants, `register`, recursive copy/equality/walk
-//! helpers, URL-based file operations, legacy path operations, and offline iCloud stubs.
+//! helpers, URL-based file operations, legacy path operations, and publishing, which needs a server and so fails.
 
 use std::ffi::CString;
 use std::fs;
@@ -22,7 +22,6 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const APPLE_EPOCH_OFFSET_SECONDS: f64 = 978_307_200.0;
@@ -84,20 +83,6 @@ pub(super) fn register(manager: Class) {
             ("linkItemAtPath:toPath:error:", link_item_path as usize),
             ("delegate", manager_delegate as usize),
             ("setDelegate:", manager_set_delegate as usize),
-            ("isUbiquitousItemAtURL:", stubs::return_false as usize),
-            ("ubiquityIdentityToken", stubs::return_nil as usize),
-            (
-                "setUbiquitous:itemAtURL:destinationURL:error:",
-                ubiquitous_unavailable_bool as usize,
-            ),
-            (
-                "startDownloadingUbiquitousItemAtURL:error:",
-                ubiquitous_download_unavailable as usize,
-            ),
-            (
-                "evictUbiquitousItemAtURL:error:",
-                ubiquitous_download_unavailable as usize,
-            ),
             (
                 "URLForPublishingUbiquitousItemAtURL:expirationDate:error:",
                 ubiquitous_publish_unavailable as usize,
@@ -508,23 +493,6 @@ extern "C" fn manager_delegate(this: Id, _: Sel) -> Id {
 
 extern "C" fn manager_set_delegate(this: Id, _: Sel, delegate: Id) {
     property_set(this, "delegate", delegate as u64);
-}
-
-extern "C" fn ubiquitous_unavailable_bool(
-    _this: Id,
-    _: Sel,
-    _flag: u8,
-    _url: Id,
-    _destination: Id,
-    error: *mut Id,
-) -> bool {
-    set_error(error, "iCloud ubiquity storage is unavailable offline".into());
-    false
-}
-
-extern "C" fn ubiquitous_download_unavailable(_this: Id, _: Sel, _url: Id, error: *mut Id) -> bool {
-    set_error(error, "iCloud ubiquity storage is unavailable offline".into());
-    false
 }
 
 extern "C" fn ubiquitous_publish_unavailable(_this: Id, _: Sel, _url: Id, _expiration: *mut Id, error: *mut Id) -> Id {

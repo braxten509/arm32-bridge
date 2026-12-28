@@ -28,6 +28,7 @@ const CLOUD_SHARE_CLASSES: &[Described] = &[
         name: "CKShareParticipant",
         properties: &[
             ("userIdentity", Strong),
+            ("participantID", Copied),
             ("role", Whole(0)),
             ("type", Whole(0)),
             ("acceptanceStatus", Whole(0)),

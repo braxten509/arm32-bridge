@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::window::{key_window, windows};
 use crate::apple::core_data::plist::Value;
-use crate::apple::core_data::system_version::app_info;
+use crate::apple::core_data::system_version::{app_info, sdk_of_app};
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::storyboard::window_for;
@@ -32,6 +32,8 @@ const APPLICATION_ROLE: &str = "UIWindowSceneSessionRoleApplication";
 const SESSION_IDENTIFIER: &str = "5B1E6A40-7C2D-4F19-9E0B-3A8D2C51F6E4";
 const CONFIGURATION_METHOD: &str = "application:configurationForConnectingSceneSession:options:";
 const INSTANCE_SIZE: usize = 8;
+/// From this SDK on Apple stops an app that has no scenes.
+const FIRST_SDK_WITH_SCENES_ONLY: u32 = 27;
 /// Constants whose values are their own names.
 const NAMED_CONSTANTS: [&str; 9] = [
     "UIWindowSceneSessionRoleApplication",
@@ -255,6 +257,11 @@ fn launch_configuration(app: Id, app_delegate: Id, options: Id) -> Id {
 /// Connects a scene-based app's scene after `didFinishLaunching`, giving `false` for other apps.
 pub fn connect_launch_scene(app: Id, app_delegate: Id) -> bool {
     if !uses_scenes(app_delegate) {
+        if sdk_of_app().is_some_and(|sdk| sdk >= FIRST_SDK_WITH_SCENES_ONLY) {
+            crate::log!(
+                "no scenes, though built for iOS 27 or later: Apple would stop this app; it starts the classic way"
+            );
+        }
         return false;
     }
     let options = made(runtime::class_named("UISceneConnectionOptions"));

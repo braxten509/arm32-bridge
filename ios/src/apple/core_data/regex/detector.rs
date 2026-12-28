@@ -15,6 +15,7 @@ use fancy_regex::Regex;
 
 use crate::apple::core_data::dates::{civil_from_days, days_from_civil, unix_to_wall, wall_to_unix};
 use crate::apple::core_data::string::Range as Span;
+use crate::apple::core_data::system_version::newer_rules;
 
 // `NSTextCheckingType`
 pub const DATE: u64 = 1 << 3;
@@ -137,7 +138,9 @@ fn links(text: &str) -> Vec<Found> {
         let address = if group(&found, "mail").is_some() {
             format!("mailto:{shown}")
         } else if group(&found, "bare").is_some() {
-            format!("http://{shown}")
+            // iOS 26 and later take a bare web name as a secure one.
+            let scheme = if newer_rules() { "https" } else { "http" };
+            format!("{scheme}://{shown}")
         } else {
             shown.to_string()
         };

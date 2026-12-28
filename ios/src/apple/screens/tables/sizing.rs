@@ -10,7 +10,8 @@
 //! and standard cell measurement and layout (`layout_standard_parts`).
 
 use super::cells::{accessory_taken_width, table_of};
-use super::{editing, frame_of, get_id, set_frame};
+use super::{editing, frame_of, get_id, set_frame, usual_row_height};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::controls::{self, configurations, Insets};
 use crate::apple::screens::views::{
@@ -25,7 +26,6 @@ use crate::loader::linked_sdk::built_with_sdk_at_least;
 const CELL_STYLE_VALUE1: u64 = 1;
 const CELL_STYLE_VALUE2: u64 = 2;
 const CELL_STYLE_SUBTITLE: u64 = 3;
-const DEFAULT_ROW_HEIGHT: f64 = 44.0;
 /// Room offered to a cell whose rules give no height: when it grows with it, the rules leave the height open.
 const OPEN_HEIGHT_PROBE: f64 = 1000.0;
 const INDENTATION: f64 = 10.0;
@@ -35,6 +35,9 @@ const FITTING_PRIORITY: f32 = 50.0;
 const WIDE_TABLE_THRESHOLD: f64 = 320.0;
 const NARROW_SIDE_MARGIN: f64 = 16.0;
 const WIDE_SIDE_MARGIN: f64 = 20.0;
+/// With the looks of iOS 26 a row's words and line start at least this far in.
+const NEWER_LEAST_TEXT_INSET: f64 = 16.0;
+const NEWER_INSET_TEXT_INSET: f64 = 20.0;
 const PRE_SDK11_CELL_MARGIN: f64 = 15.0;
 const LEGACY_CELL_MARGIN: f64 = 10.0;
 /// Gap between a cell's image view and its text labels on modern iOS.
@@ -53,6 +56,8 @@ const VALUE2_VERTICAL_PADDING: f64 = 18.0;
 const SUBTITLE_TOP_INSET: f64 = 9.0;
 const SUBTITLE_LABEL_GAP: f64 = 3.0;
 const SUBTITLE_BOTTOM_INSET: f64 = 10.0;
+/// Above and below a row's two lines with the looks of iOS 26.
+const NEWER_SUBTITLE_INSET: f64 = 15.0;
 /// Minimum vertical padding added around standard single/multi-line default and value1 text.
 const STANDARD_VERTICAL_PADDING: f64 = 22.0;
 
@@ -149,6 +154,10 @@ pub(super) fn separator_height_for_sizing(table: Id) -> f64 {
     if table != 0 && property_get(table, "separatorStyle").unwrap_or(1) == 0 {
         return 0.0;
     }
+    // From iOS 26 on a row grows by a whole point for its line.
+    if newer_looks() {
+        return 1.0;
+    }
     1.0 / screen_points().2.max(1.0)
 }
 
@@ -167,7 +176,13 @@ pub(crate) fn table_separator_inset(table: Id) -> Insets {
     if !modern_table_margins() {
         return Insets::default();
     }
-    let left = if property_get(table, "ownLayoutMargins").unwrap_or(0) != 0 {
+    if newer_looks() && is_inset_grouped(table) {
+        return Insets {
+            left: NEWER_INSET_TEXT_INSET,
+            ..Insets::default()
+        };
+    }
+    let left = if property_get(table, "ownLayoutMargins").unwrap_or(0) != 0 || newer_looks() {
         controls::margins_of(table).left
     } else {
         default_side_margin(frame_of(table).size.width)
@@ -190,6 +205,16 @@ pub(crate) fn cell_separator_inset(cell: Id) -> Insets {
     }
     if !modern_table_margins() {
         return Insets::default();
+    }
+    if newer_looks() {
+        let margins = controls::margins_of(cell);
+        // A row outside a table starts its line at its margin.
+        let least = if table != 0 { NEWER_LEAST_TEXT_INSET } else { 0.0 };
+        return Insets {
+            left: margins.left.max(least),
+            right: margins.right,
+            ..Insets::default()
+        };
     }
     let inherits_explicit_table =
         table != 0 && !is_inset_grouped(table) && property_get(table, "ownLayoutMargins").unwrap_or(0) != 0;
@@ -225,6 +250,9 @@ fn cell_text_horizontal_insets(cell: Id, content_view: Id) -> (f64, f64) {
     if property_get(cell, "ownLayoutMargins").unwrap_or(0) != 0 {
         return (margins.left, margins.right);
     }
+    if newer_looks() {
+        return (margins.left.max(NEWER_LEAST_TEXT_INSET), margins.right);
+    }
     let table = table_of(cell);
     let outside_window_plain = table != 0
         && !is_inset_grouped(table)
@@ -242,7 +270,7 @@ fn cell_text_horizontal_insets(cell: Id, content_view: Id) -> (f64, f64) {
 pub(super) fn measure_cell_height(cell: Id, cell_width: f64) -> f64 {
     let selector = runtime::sel("systemLayoutSizeFittingSize:withHorizontalFittingPriority:verticalFittingPriority:");
     let Some(implementation) = runtime::imp_for(cell, selector) else {
-        return DEFAULT_ROW_HEIGHT;
+        return usual_row_height();
     };
     let function: extern "C" fn(Id, Sel, Size, f32, f32) -> Size = unsafe { std::mem::transmute(implementation) };
     let fitted = function(
@@ -258,7 +286,7 @@ pub(super) fn measure_cell_height(cell: Id, cell_width: f64) -> f64 {
     if fitted.height.is_finite() && fitted.height >= 0.0 {
         fitted.height
     } else {
-        DEFAULT_ROW_HEIGHT
+        usual_row_height()
     }
 }
 
@@ -376,7 +404,7 @@ extern "C" fn cell_fitting_with(this: Id, _: Sel, target: Size, across: f32, dow
         };
         let inner = fitted(target.height).unwrap_or(0.0);
         let height = if inner <= 0.0 && (separator <= 0.0 || fitted(OPEN_HEIGHT_PROBE) != Some(0.0)) {
-            DEFAULT_ROW_HEIGHT - separator
+            usual_row_height() - separator
         } else {
             round_pixel(inner + separator)
         };
@@ -508,7 +536,7 @@ fn standard_cell_height(cell: Id, content_view: Id, content_width: f64, separato
     let image_view = get_id(cell, "imageView");
     if image_view != 0 && get_id(image_view, "image") != 0 {
         let picture = image_points(image_view_shown(image_view));
-        let (width, _) = fit_cell_image(picture, DEFAULT_ROW_HEIGHT);
+        let (width, _) = fit_cell_image(picture, usual_row_height());
         left += width + IMAGE_TO_TEXT_GAP;
     }
     let room = (right - left).max(0.0);
@@ -520,11 +548,11 @@ fn standard_cell_height(cell: Id, content_view: Id, content_width: f64, separato
             let tallest = text_size.height.max(detail_size.height);
             let line = single_line_height(text).max(single_line_height(detail));
             if tallest <= 0.0 {
-                return DEFAULT_ROW_HEIGHT;
+                return usual_row_height();
             }
             (tallest + line.max(STANDARD_VERTICAL_PADDING))
                 .ceil()
-                .max(DEFAULT_ROW_HEIGHT)
+                .max(usual_row_height())
         }
         CELL_STYLE_VALUE2 => {
             let text_size = measure_label(text, VALUE2_TITLE_WIDTH);
@@ -532,9 +560,9 @@ fn standard_cell_height(cell: Id, content_view: Id, content_width: f64, separato
             let detail_size = measure_label(detail, detail_room);
             let tallest = text_size.height.max(detail_size.height);
             if tallest <= 0.0 {
-                return DEFAULT_ROW_HEIGHT;
+                return usual_row_height();
             }
-            (tallest + VALUE2_VERTICAL_PADDING).ceil().max(DEFAULT_ROW_HEIGHT)
+            (tallest + VALUE2_VERTICAL_PADDING).ceil().max(usual_row_height())
         }
         CELL_STYLE_SUBTITLE => {
             let text_size = measure_label(text, room);
@@ -546,20 +574,21 @@ fn standard_cell_height(cell: Id, content_view: Id, content_width: f64, separato
             };
             let total = text_size.height + gap + detail_size.height;
             if total <= 0.0 {
-                return DEFAULT_ROW_HEIGHT;
+                return usual_row_height();
             }
-            let height = SUBTITLE_TOP_INSET + total + SUBTITLE_BOTTOM_INSET + separator;
-            height.round().max(DEFAULT_ROW_HEIGHT)
+            let (above, below) = subtitle_insets();
+            let height = above + total + below + separator;
+            height.round().max(usual_row_height())
         }
         _ => {
             let text_size = measure_label(text, room);
             if text_size.height <= 0.0 {
-                return DEFAULT_ROW_HEIGHT;
+                return usual_row_height();
             }
             let line = single_line_height(text);
             (text_size.height + line.max(STANDARD_VERTICAL_PADDING))
                 .ceil()
-                .max(DEFAULT_ROW_HEIGHT)
+                .max(usual_row_height())
         }
     }
 }
@@ -632,7 +661,7 @@ fn layout_value2_labels(text: Id, detail: Id, left: f64, right: f64, height: f64
     let text_size = measure_label(text, VALUE2_TITLE_WIDTH);
     let detail_size = measure_label(detail, detail_room);
     let tallest = text_size.height.max(detail_size.height);
-    let top = if height <= DEFAULT_ROW_HEIGHT && tallest <= 20.0 {
+    let top = if height <= usual_row_height() && tallest <= 20.0 {
         VALUE2_SINGLE_TOP
     } else {
         VALUE2_MULTI_TOP
@@ -642,6 +671,15 @@ fn layout_value2_labels(text: Id, detail: Id, left: f64, right: f64, height: f64
         detail,
         Rect::new(detail_left, top, detail_size.width, detail_size.height),
     );
+}
+
+/// The room above and below a row's two lines.
+fn subtitle_insets() -> (f64, f64) {
+    if newer_looks() {
+        (NEWER_SUBTITLE_INSET, NEWER_SUBTITLE_INSET)
+    } else {
+        (SUBTITLE_TOP_INSET, SUBTITLE_BOTTOM_INSET)
+    }
 }
 
 fn layout_subtitle_labels(text: Id, detail: Id, left: f64, room: f64, height: f64) {
@@ -654,7 +692,7 @@ fn layout_subtitle_labels(text: Id, detail: Id, left: f64, room: f64, height: f6
     }
     let text_size = measure_label(text, room);
     let detail_size = measure_label(detail, room);
-    let top = SUBTITLE_TOP_INSET;
+    let (top, _) = subtitle_insets();
     set_frame(text, Rect::new(left, top, text_size.width, text_size.height));
     let detail_top = top + text_size.height + SUBTITLE_LABEL_GAP;
     set_frame(

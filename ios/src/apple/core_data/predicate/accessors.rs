@@ -18,6 +18,7 @@ use super::{
     NOT_EQUAL, OR, PLACE_TYPE, SETTING_TYPE, SUBQUERY_TYPE, TOKEN_MATCHES, UNION_TYPE, UTI_CONFORMS_TO, VARIABLE_TYPE,
 };
 use crate::apple::core_data::{collections, string};
+use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -172,17 +173,12 @@ pub(super) fn predicate_text(predicate_id: Id) -> String {
 
 fn expression_text(expression_id: Id) -> String {
     match expression_of(expression_id) {
-        Some(Expression::Constant(value)) if string::is_string(*value) => format!("{:?}", string::get(*value)),
         Some(Expression::Constant(0)) => "nil".into(),
         Some(Expression::Constant(value)) if runtime::is_kind_of(*value, runtime::class_named("NSArray")) => {
             let items = collections::array_items(*value).into_iter();
-            let written = |item: Id| match string::is_string(item) {
-                true => format!("{:?}", string::get(item)),
-                false => string::describe(item),
-            };
-            format!("{{{}}}", items.map(written).collect::<Vec<String>>().join(", "))
+            format!("{{{}}}", items.map(constant_text).collect::<Vec<String>>().join(", "))
         }
-        Some(Expression::Constant(value)) => string::describe(*value),
+        Some(Expression::Constant(value)) => constant_text(*value),
         Some(Expression::Evaluated) => "SELF".into(),
         Some(Expression::Variable(name)) => format!("${name}"),
         Some(Expression::KeyPath(path) | Expression::KeyPathPart(path)) => path.clone(),
@@ -257,6 +253,18 @@ fn expression_text(expression_id: Id) -> String {
             if *count_only { "YES" } else { "NO" }
         ),
         None => string::describe(expression_id),
+    }
+}
+
+/// One value in a predicate's words: a text in quotes, and a date by its seconds since 2001, so
+/// that the words can be read back.
+fn constant_text(value: Id) -> String {
+    if string::is_string(value) {
+        format!("{:?}", string::get(value))
+    } else if value != 0 && runtime::is_kind_of(value, runtime::class_named("NSDate")) {
+        format!("CAST({:.6}, \"NSDate\")", extras::date_value(value))
+    } else {
+        string::describe(value)
     }
 }
 

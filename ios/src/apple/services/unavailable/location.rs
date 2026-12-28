@@ -18,9 +18,10 @@ use std::time::Duration;
 use super::super::extras;
 use super::{delegate, get_id};
 use crate::apple::core_data::run_loop::{self, Loop, Work};
-use crate::apple::core_data::string;
+use crate::apple::core_data::{data, string};
 use crate::apple::screens::controls::{later, tell};
 use crate::apple::shared::counted;
+use crate::apple::shared::described::decode_part;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{
     define_property, property_get, property_set, property_set_held, property_set_object,
@@ -42,6 +43,19 @@ const FLATNESS: f64 = 1.0 / 298.257_223_563;
 const MOST_FLAT_DEGREES: f64 = 5.0;
 const MOST_DISTANCE_STEPS: usize = 100;
 const UNKNOWN_LOCATION_METRIC: f64 = -1.0;
+/// How a place's moment reads, with the narrow space the phone puts before `AM`.
+const MOMENT_PATTERN: &str = "M/d/yy, h:mm:ss\u{202f}a zzzz";
+/// A place's numbers, by the names they are kept under, with what each is when never set.
+const PLACE_NUMBERS: [(&str, f64); 5] = [
+    ("latitude", 0.0),
+    ("longitude", 0.0),
+    ("altitude", 0.0),
+    ("horizontalAccuracy", UNKNOWN_LOCATION_METRIC),
+    ("verticalAccuracy", UNKNOWN_LOCATION_METRIC),
+];
+/// The names a place's parts are archived under.
+const PLACE_KEY: &str = "place";
+const TIMESTAMP_KEY: &str = "timestamp";
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -71,6 +85,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("distanceFromLocation:", place_distance as usize),
             ("getDistanceFrom:", place_distance as usize),
             ("description", place_description as usize),
+            ("encodeWithCoder:", place_encode as usize),
+            ("initWithCoder:", place_decode as usize),
         ],
     );
 
@@ -462,12 +478,59 @@ extern "C" fn place_distance(this: Id, _: Sel, other: Id) -> f64 {
 
 extern "C" fn place_description(this: Id, _: Sel) -> Id {
     let at = place_coordinate(this, 0);
-    string::make(&format!(
+    let mut words = format!(
         "<{:+.8},{:+.8}> +/- {:.2}m (speed -1.00 mps / course -1.00)",
         at.latitude,
         at.longitude,
         place_horizontal_accuracy(this, 0)
-    ))
+    );
+    let timestamp = place_timestamp(this, 0);
+    if timestamp != 0 {
+        words = format!("{words} @ {}", moment_text(timestamp));
+    }
+    string::make(&words)
+}
+
+/// The day in short and the time with the zone's whole name, as the phone writes them.
+fn moment_text(date: Id) -> String {
+    let formatter = runtime::send(runtime::class_named("NSDateFormatter"), "new", &[]);
+    let pattern = string::make(MOMENT_PATTERN);
+    runtime::send(formatter, "setDateFormat:", &[pattern]);
+    let words = string::get(runtime::send(formatter, "stringFromDate:", &[date]));
+    counted::release(pattern);
+    counted::release(formatter);
+    words
+}
+
+/// A place is archived as its five numbers in a row, and when it was.
+extern "C" fn place_encode(this: Id, _: Sel, coder: Id) {
+    let numbers: Vec<u8> = PLACE_NUMBERS
+        .iter()
+        .flat_map(|&(key, usual)| location_value(this, key, usual).to_le_bytes())
+        .collect();
+    let packed = data::make(&numbers);
+    runtime::send(coder, "encodeObject:forKey:", &[packed, string::hand_out(PLACE_KEY)]);
+    counted::release(packed);
+    let timestamp = place_timestamp(this, 0);
+    runtime::send(
+        coder,
+        "encodeObject:forKey:",
+        &[timestamp, string::hand_out(TIMESTAMP_KEY)],
+    );
+}
+
+extern "C" fn place_decode(this: Id, _: Sel, coder: Id) -> Id {
+    let packed = runtime::send(coder, "decodeObjectForKey:", &[string::hand_out(PLACE_KEY)]);
+    let numbers = data::bytes(packed);
+    for (&(key, _), bytes) in PLACE_NUMBERS.iter().zip(numbers.chunks_exact(8)) {
+        let value = f64::from_le_bytes(bytes.try_into().unwrap_or_default());
+        property_set(this, key, value.to_bits());
+    }
+    let timestamp = decode_part(coder, string::hand_out(TIMESTAMP_KEY));
+    if timestamp != 0 {
+        property_set_held(this, "timestamp", timestamp);
+    }
+    this
 }
 
 // ----- CLRegion: a geographic region with identifier, center, and radius -----

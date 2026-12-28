@@ -12,6 +12,7 @@ mod accessory;
 mod bar;
 mod bar_drawing;
 mod controller;
+mod covered;
 mod customizing;
 mod minimizing;
 mod model;
@@ -24,6 +25,8 @@ mod sidebar_rows;
 use crate::apple_objects::runtime::Id;
 
 /// Registers the tab classes; after `navigation` and the table classes' parents.
+pub(super) use covered::covered_below;
+
 pub(super) fn register() {
     bar::register();
     customizing::register();

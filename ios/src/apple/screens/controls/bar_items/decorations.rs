@@ -10,6 +10,7 @@
 
 use super::badges;
 use super::item_settings::{self, offset_of};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::drawing::{color_rgba, make_color};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::send_struct;
@@ -24,7 +25,7 @@ use crate::apple_objects::runtime::{self, Id};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
 
 /// `UIBarButtonItemStyleProminent`, once called done.
-const PROMINENT: u64 = 2;
+pub(in crate::apple::screens::controls) const PROMINENT: u64 = 2;
 /// The system whose bars are glass.
 const GLASS_SYSTEM: u32 = 26;
 const CAPSULE_ROOM: f64 = 4.0;
@@ -43,7 +44,8 @@ pub(in crate::apple::screens::controls) fn is_shown(item: Id) -> bool {
 
 /// Draws what belongs to the items of one bar, after their views are in it.
 pub(in crate::apple::screens::controls) fn decorate(bar: Id, placed: &[Placed]) {
-    if built_with_sdk_at_least(GLASS_SYSTEM) {
+    // With the newer looks `bar_glass` puts real glass there instead.
+    if built_with_sdk_at_least(GLASS_SYSTEM) && !newer_looks() {
         shared_backgrounds(bar, placed);
     }
     let turned = reads_leftwards(bar);

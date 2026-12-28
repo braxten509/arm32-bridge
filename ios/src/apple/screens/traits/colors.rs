@@ -6,7 +6,8 @@
 //! Such a color holds the numbers it has on the plain device, as any other. Only while something is drawn for
 //! another look are they worked out anew.
 //!
-//! Main parts, in order: `Source`, `register`, making one, what it is now, Apple's system colors, and its messages.
+//! Main parts, in order: `Source`, `register`, making one, what it is now, Apple's system colors (with those
+//! iOS 26 changed, and the blue of our own drawing), and its messages.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -15,6 +16,7 @@ use super::collection::{
     current, device_collection, exchange_current, is_special, set_of, Set, DARK_STYLE, LEVEL, STYLE,
 };
 use super::inherited::current_set;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::screens::views::{color, is_gray, mark_gray, COLOR_INSTANCE_SIZE};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -294,6 +296,49 @@ const SYSTEM: &[Row] = &[
     ),
 ];
 
+/// Those iOS 26 changed, with the values of Apple's design guide (and of its answers for the lines).
+const NEWER: &[Row] = &[
+    same("systemRedColor", [255, 56, 60], [255, 66, 69]),
+    same("systemBlueColor", [0, 136, 255], [0, 145, 255]),
+    same("systemOrangeColor", [255, 141, 40], [255, 146, 48]),
+    same("systemYellowColor", [255, 204, 0], [255, 214, 0]),
+    same("systemPinkColor", [255, 45, 85], [255, 55, 95]),
+    same("systemPurpleColor", [203, 48, 224], [219, 52, 242]),
+    same("systemTealColor", [0, 195, 208], [0, 210, 224]),
+    same("systemIndigoColor", [97, 85, 245], [109, 124, 255]),
+    same("systemMintColor", [0, 200, 179], [0, 218, 195]),
+    same("systemCyanColor", [0, 192, 232], [60, 211, 254]),
+    same("systemBrownColor", [172, 127, 94], [183, 138, 102]),
+    same("tintColor", [0, 136, 255], [0, 145, 255]),
+    faint("separatorColor", (GRAY, 0.12), ([84, 84, 88], 0.5)),
+    same("opaqueSeparatorColor", [231, 231, 232], [42, 42, 44]),
+];
+
+/// The system blue of the looks the app has, in the light and in the dark, for our own drawing.
+pub(in crate::apple::screens) fn system_blue() -> Shade {
+    let of = |[red, green, blue]: [u8; 3]| {
+        let [red, green, blue] = [red, green, blue].map(|value| f64::from(value) / 255.0);
+        [red, green, blue, 1.0]
+    };
+    let (_, (light, _), (dark, _), _) = *row("tintColor").unwrap_or(&SYSTEM[0]);
+    (of(light), of(dark))
+}
+
+/// A blue of our own drawing: the newer system blue with the newer looks, else `older`, as it always was.
+pub(in crate::apple::screens) fn tint_blue(older: Shade) -> Shade {
+    if newer_looks() {
+        system_blue()
+    } else {
+        older
+    }
+}
+
+/// The row of a system color for the looks the app has.
+fn row(name: &str) -> Option<&'static Row> {
+    let newer = NEWER.iter().find(|row| newer_looks() && row.0 == name);
+    newer.or_else(|| SYSTEM.iter().find(|row| row.0 == name))
+}
+
 /// One object for each name, so that programs may compare them by address.
 extern "C" fn system_color(_: Class, selector: Sel) -> Id {
     static MADE: OnceLock<HashMap<Sel, Id>> = OnceLock::new();
@@ -309,7 +354,7 @@ extern "C" fn system_color(_: Class, selector: Sel) -> Id {
         };
         (runtime::sel(name), made(source))
     };
-    let made = MADE.get_or_init(|| SYSTEM.iter().map(make).collect());
+    let made = MADE.get_or_init(|| SYSTEM.iter().filter_map(|older| row(older.0)).map(make).collect());
     made.get(&selector).copied().unwrap_or(0)
 }
 

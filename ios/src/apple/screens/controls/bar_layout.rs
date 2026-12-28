@@ -10,6 +10,7 @@
 //! bar's own picture and edge, system items, the bar-button factory, and navigation/toolbar layout routines.
 
 use super::bar_appearances::{self, Button};
+use super::bar_glass;
 use super::bar_items::decorations::{self, is_shown, Placed};
 use super::bar_items::title::{lay_title, Room};
 use super::bar_items::{groups, large_titles};
@@ -20,10 +21,11 @@ use super::modern::symbols::{
     symbol_configuration_with_scale,
 };
 use super::tint::{chosen_tint, tint_of};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{symbol_picture, SIDE_PER_POINT};
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::traits::{is_dark_for, shade_color, Shade};
+use crate::apple::screens::traits::{is_dark_for, shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{
     built_for_ios6, image_changed, image_info, image_points, screen_points, view_state,
 };
@@ -32,6 +34,8 @@ use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 pub(super) const BAR_HEIGHT: f64 = 44.0;
+/// A navigation bar's row with the looks of iOS 26; a toolbar keeps `BAR_HEIGHT`.
+const NEWER_NAVIGATION_HEIGHT: f64 = 54.0;
 /// Where a bar keeps the pictures a game gave it, for itself and for the shadow at its edge.
 pub(super) const BAR_PICTURE: &str = "barPicture";
 pub(super) const BAR_SHADOW: &str = "barShadow";
@@ -72,10 +76,16 @@ pub(super) fn refresh_bar(bar: Id) {
     apply_bar_background(bar);
     remove_managed_subviews(bar);
     show_own_pictures(bar);
-    if class_is(bar, "UINavigationBar") {
-        layout_navigation_bar(bar);
+    let buttons = if class_is(bar, "UINavigationBar") {
+        layout_navigation_bar(bar)
     } else if class_is(bar, "UIToolbar") {
-        layout_toolbar(bar);
+        layout_toolbar(bar)
+    } else {
+        Vec::new()
+    };
+    // The newer looks: the buttons stand on capsules of glass.
+    if newer_looks() {
+        bar_glass::lay(bar, &buttons);
     }
 }
 
@@ -98,7 +108,10 @@ pub(super) fn apply_bar_background(bar: Id) {
         return;
     }
     if get_id(bar, "background") == 0 || get_flag(bar, "defaultBarFill", false) {
-        let rgba = if is_dark_bar(bar) {
+        // The newer toolbar is its buttons' glass alone.
+        let rgba = if newer_looks() && class_is(bar, "UIToolbar") {
+            [0.0; 4]
+        } else if is_dark_bar(bar) {
             DARK_BAR_RGBA
         } else {
             LIGHT_BAR_RGBA
@@ -150,7 +163,8 @@ fn show_own_pictures(bar: Id) {
         }
     } else if !built_for_ios6() {
         // An appearance says the edge's color, clear for none.
-        let color = bar_appearances::edge_color(bar).unwrap_or_else(|| colored(EDGE_RGBA));
+        let usual = || if newer_looks() { 0 } else { colored(EDGE_RGBA) };
+        let color = bar_appearances::edge_color(bar).unwrap_or_else(usual);
         if color != 0 {
             let line = new_view_named("UIView", place(1.0 / screen_points().2.max(1.0)));
             runtime::send(line, "setBackgroundColor:", &[color]);
@@ -214,7 +228,7 @@ fn button_tint(item: Id, bar: Id) -> Id {
     if is_dark_bar(bar) && built_for_ios6() {
         return colored(LIGHT_TEXT_RGBA);
     }
-    shade_color(TINT_BLUE_RGBA)
+    shade_color(tint_blue(TINT_BLUE_RGBA))
 }
 
 /// The font and color in a dictionary of text attributes, 0 for those it doesn't have.
@@ -329,25 +343,40 @@ fn button_font(is_strong: bool) -> Id {
     fonts::font(name, TITLE_FONT_SIZE)
 }
 
-fn layout_navigation_bar(bar: Id) {
+/// How high a navigation bar's row of buttons is.
+pub(super) fn navigation_height() -> f64 {
+    if newer_looks() {
+        NEWER_NAVIGATION_HEIGHT
+    } else {
+        BAR_HEIGHT
+    }
+}
+
+/// Lays the bar out and says which buttons it placed.
+fn layout_navigation_bar(bar: Id) -> Vec<Placed> {
     let items = collections::array_items(get_id(bar, "items"));
     let Some(&top_item) = items.last() else {
-        return;
+        return Vec::new();
     };
     property_set(top_item, "owningBar", bar as u64);
     if large_titles::hides_top_row(bar) {
         large_titles::lay_below(bar, top_item, 0.0);
-        return;
+        return Vec::new();
     }
     let back_item = items.len().checked_sub(2).map(|index| items[index]).unwrap_or(0);
     let size = frame_of(bar).size;
-    let whole = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
+    let whole = if size.height > 0.0 {
+        size.height
+    } else {
+        navigation_height()
+    };
     // A large title or a search bar below takes room of its own.
     let height = (whole - large_titles::extra(bar)).max(1.0);
     let button_y = ((height - BUTTON_HEIGHT) * 0.5).max(0.0);
 
     let mut placed = Vec::new();
-    let left = place_left_controls(bar, top_item, back_item, button_y, &mut placed);
+    let mut back_button = None;
+    let left = place_left_controls(bar, top_item, back_item, button_y, &mut placed, &mut back_button);
     let mut right_items = groups::right_of(top_item);
     let search = large_titles::search_button(top_item);
     if search != 0 && !right_items.contains(&search) {
@@ -370,6 +399,8 @@ fn layout_navigation_bar(bar: Id) {
     };
     lay_title(bar, top_item, room);
     large_titles::lay_below(bar, top_item, height);
+    placed.extend(back_button);
+    placed
 }
 
 /// Puts one side's items beside each other, from the edge inward, and says how much room they take.
@@ -395,7 +426,12 @@ pub(super) fn place_items(
         let is_own = get_id(item, "customView") != 0;
         let (top, height) = if is_own {
             let height = frame_of(view).size.height;
-            (((BAR_HEIGHT - height) / 2.0).round(), height)
+            let row = if class_is(bar, "UIToolbar") {
+                BAR_HEIGHT
+            } else {
+                navigation_height()
+            };
+            (((row - height) / 2.0).round(), height)
         } else {
             (button_y, BUTTON_HEIGHT)
         };
@@ -411,18 +447,27 @@ pub(super) fn place_items(
     room
 }
 
-fn place_left_controls(bar: Id, top_item: Id, back_item: Id, button_y: f64, placed: &mut Vec<Placed>) -> f64 {
+fn place_left_controls(
+    bar: Id,
+    top_item: Id,
+    back_item: Id,
+    button_y: f64,
+    placed: &mut Vec<Placed>,
+    back_button: &mut Option<Placed>,
+) -> f64 {
     let items = groups::left_of(top_item);
     let is_beside_back = get_flag(top_item, "leftItemsSupplementBackButton", false);
     let mut room = BAR_HORIZONTAL_PADDING;
     if back_item != 0 && !get_flag(top_item, "hidesBackButton", false) && (items.is_empty() || is_beside_back) {
-        room = place_back_button(bar, top_item, back_item, button_y);
+        let (button, taken) = place_back_button(bar, top_item, back_item, button_y);
+        *back_button = Some(Placed { item: 0, view: button });
+        room = taken;
     }
     place_items(bar, &items, room, button_y, None, placed)
 }
 
-/// The arrow and the title of the screen before; says how much room they take.
-fn place_back_button(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> f64 {
+/// The arrow and the title of the screen before; says the button and how much room it takes.
+fn place_back_button(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> (Id, f64) {
     let custom = get_id(back_item, "backBarButtonItem");
     let own_title = text_of(get_id(back_item, "backButtonTitle"));
     let title = [custom, back_item]
@@ -471,13 +516,13 @@ fn place_back_button(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> f64
     counted::autorelease(button);
     decorations::decorate(bar, &[Placed { item: 0, view: button }]);
     decorations::back_looks(bar, custom, button);
-    width + BAR_HORIZONTAL_PADDING
+    (button, width + BAR_HORIZONTAL_PADDING)
 }
 
-fn layout_toolbar(bar: Id) {
+fn layout_toolbar(bar: Id) -> Vec<Placed> {
     let items = collections::array_items(get_id(bar, "items"));
     if items.is_empty() {
-        return;
+        return Vec::new();
     }
     let size = frame_of(bar).size;
     let height = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
@@ -539,4 +584,5 @@ fn layout_toolbar(bar: Id) {
         }
     }
     decorations::decorate(bar, &placed);
+    placed
 }

@@ -11,6 +11,7 @@ use super::sizing::{
     self, cell_separator_inset, is_grouped, is_inset_grouped, layout_standard_parts, modern_table_margins, round_pixel,
 };
 use super::{editing, flag, frame_of, get_id, is_instance, new_view, path_of, rows_of, set_frame, tell};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -29,6 +30,8 @@ const INDENTATION: f64 = 10.0;
 const SWIPE: f64 = 30.0;
 /// Corner radius of inset grouped table sections on modern iOS.
 const INSET_CORNER_RADIUS: f64 = 10.0;
+/// With the looks of iOS 26.
+const NEWER_INSET_CORNER_RADIUS: f64 = 26.0;
 /// `CACornerMask` bits for top and bottom corner pairs.
 const TOP_CORNERS: usize = 0b0011;
 const BOTTOM_CORNERS: usize = 0b1100;
@@ -123,7 +126,11 @@ pub(super) fn apply_group_corners(cell: Id, table: Id, is_first: bool, is_last: 
         send_struct(
             layer,
             "setCornerRadius:",
-            if corners == 0 { 0.0 } else { INSET_CORNER_RADIUS },
+            match corners {
+                0 => 0.0,
+                _ if newer_looks() => NEWER_INSET_CORNER_RADIUS,
+                _ => INSET_CORNER_RADIUS,
+            },
         );
         runtime::send(layer, "setMaskedCorners:", &[corners]);
     }
@@ -387,7 +394,7 @@ fn lay_line(cell: Id, table: Id) {
     let inset = cell_separator_inset(cell);
     let (left, right) = (inset.left, inset.right);
     let size = frame_of(cell).size;
-    let thick = if built_for_ios6() {
+    let thick = if built_for_ios6() || newer_looks() {
         1.0
     } else {
         1.0 / screen_points().2.max(1.0)

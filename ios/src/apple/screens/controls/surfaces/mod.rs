@@ -11,6 +11,7 @@ mod extension_view;
 pub(crate) mod glass;
 pub(crate) mod motion;
 mod scroll_edges;
+pub(super) use scroll_edges::scrolled as scrolled_under_edges;
 
 pub(super) fn register() {
     corners::register();

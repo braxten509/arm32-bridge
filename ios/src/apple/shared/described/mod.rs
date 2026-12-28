@@ -16,7 +16,7 @@ pub mod coding;
 mod screens;
 pub mod types;
 
-pub use coding::add_coding;
+pub use coding::{add_coding, decode_part};
 pub use types::{encoding, wide_encoding};
 
 use std::collections::hash_map::Entry;

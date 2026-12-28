@@ -10,6 +10,7 @@ use super::conversion::{
     exclusive_data, message_words, EVENT_LIST_HEAD, EVENT_PACKET_HEAD, PACKET_HEAD, PACKET_LIST_HEAD, PACKET_STEP,
 };
 use crate::apple::core_data::data;
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
@@ -196,6 +197,10 @@ unsafe extern "C" fn add_packet(
     let place = current as usize;
     if list_size < PACKET_LIST_HEAD || place < list as usize + PACKET_LIST_HEAD || !inside(place, PACKET_HEAD) {
         return full;
+    }
+    // iOS 26 and later add nothing for no bytes: the list and the packet stay as they were.
+    if count == 0 && newer_rules() {
+        return current;
     }
     let packets = list.cast::<u32>().read_unaligned();
     // The first packet holds nothing yet: what lies there is not a length.

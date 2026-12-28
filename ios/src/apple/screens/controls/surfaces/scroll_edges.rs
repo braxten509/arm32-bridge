@@ -7,13 +7,17 @@
 //! and drawing the fade.
 //!
 //! A scroll view's own edge fades where its safe area covers content; an interaction fades behind its view.
+//! In the newer looks every scroll view fades so once it scrolls (`scrolled`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::super::helpers::{get_id, new_object};
+use super::super::scroll_bars;
 use super::glass::with_alpha;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::color_rgba;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::Insets;
@@ -40,6 +44,11 @@ const EDGES: [(usize, &str, &str); 4] = [
 const LINK: &str = "edgeEffectLink";
 const FADES: [&str; 4] = ["edgeFadeTop", "edgeFadeLeft", "edgeFadeBottom", "edgeFadeRight"];
 const INTERACTION_FADE: &str = "interactionFade";
+/// What a fade's layer remembers: the view it lies above, its place in depth, its colors and whether it shows.
+const SEATED: &str = "fadeAbove";
+const DEPTH: &str = "fadeDepth";
+const SHADE: &str = "fadeShade";
+const HIDDEN: &str = "fadeHidden";
 
 const CLASSES: &[Described] = &[
     Described {
@@ -226,7 +235,7 @@ fn behind_color(view: Id) -> Id {
         let color = runtime::send(current, "backgroundColor", &[]);
         if color != 0 {
             let cg_color = runtime::send(color, "CGColor", &[]);
-            if crate::apple::graphics::drawing::color_rgba(cg_color).is_some_and(|rgba| rgba[3] > 0.5) {
+            if color_rgba(cg_color).is_some_and(|rgba| rgba[3] > 0.5) {
                 return color;
             }
         }
@@ -236,6 +245,19 @@ fn behind_color(view: Id) -> Id {
 }
 
 extern "C" fn follow(this: Id, _: Sel, _link: Id) {
+    update(this);
+}
+
+/// The newer looks fade the covered edges of every scroll view, also one the app never asked about.
+///
+/// Told of each scroll, so that no display link has to keep such a view alive.
+pub(in crate::apple::screens::controls) fn scrolled(scroll: Id) {
+    if newer_looks() && get_id(scroll, LINK) == 0 {
+        update(scroll);
+    }
+}
+
+fn update(this: Id) {
     if window_of(this) == 0 {
         return;
     }
@@ -247,20 +269,20 @@ extern "C" fn follow(this: Id, _: Sel, _link: Id) {
     for (place, &fade_key) in FADES.iter().enumerate() {
         let effect = get_id(this, EDGES[place].2);
         let hidden = effect != 0 && property_get(effect, "hidden").unwrap_or(0) != 0;
-        let element = covered[place];
-        if hidden || element <= 0.0 || !under[place] {
-            drop_fade(this, fade_key);
+        // Only the covered strip is faded: past it an app lays out what it shows over its content.
+        let reach = covered[place];
+        if hidden || reach <= 0.0 || !under[place] {
+            hide_fade(get_id(this, fade_key));
             continue;
         }
         let hard = effect != 0 && style_kind(effect) == HARD;
-        let reach = if hard { element } else { element + FEATHER };
         let area = match place {
             0 => Rect::new(offset.x, offset.y, size.width, reach),
             1 => Rect::new(offset.x, offset.y, reach, size.height),
             2 => Rect::new(offset.x, offset.y + size.height - reach, size.width, reach),
             _ => Rect::new(offset.x + size.width - reach, offset.y, reach, size.height),
         };
-        show_fade(this, this, fade_key, area, place, hard, true);
+        show_own_fade(this, fade_key, area, place, hard);
     }
     let list = elements()
         .as_ref()
@@ -296,7 +318,7 @@ fn follow_element(scroll: Id, interaction: Id, under: [bool; 4]) {
         2 => Rect::new(0.0, -extra, size.width, size.height + extra),
         _ => Rect::new(-extra, 0.0, size.width + extra, size.height),
     };
-    show_fade(interaction, view, INTERACTION_FADE, area, place, hard, false);
+    show_element_fade(interaction, view, area, place, hard);
 }
 
 // ----- Drawing -----
@@ -309,25 +331,116 @@ fn drop_fade(owner: Id, key: &'static str) {
     }
 }
 
-/// The fade at one edge in `view`'s layer, over its content or behind it.
-fn show_fade(owner: Id, view: Id, key: &'static str, area: Rect, place: usize, hard: bool, over: bool) {
-    let layer = match get_id(owner, key) {
+/// The scroll view's own fade at one edge, over the content that scrolls and under what lies over it.
+///
+/// The layer is kept while nothing is under the edge, so that views added later stay above it.
+fn show_own_fade(scroll: Id, key: &'static str, area: Rect, place: usize, hard: bool) {
+    let mut layer = get_id(scroll, key);
+    if layer == 0 {
+        layer = gradient_layer(place);
+        property_set_object(scroll, key, layer);
+        let views = &view_state(scroll).subviews;
+        let top = views.iter().rev().find(|&&view| !scroll_bars::is_bar(scroll, view));
+        seat(scroll, layer, top.copied().unwrap_or(0));
+    }
+    // A table or a collection adds rows while it scrolls: the fade goes above the last of them.
+    let (content, depth) = rows_of(scroll);
+    let views = view_state(scroll).subviews.clone();
+    let at = |wanted: Id| views.iter().position(|&view| view == wanted);
+    let below = property_get(layer, SEATED).unwrap_or(0) as Id;
+    if content != 0 && at(content) > at(below) {
+        seat(scroll, layer, content);
+    }
+    if property_get(layer, DEPTH) != Some(depth.to_bits()) {
+        property_set(layer, DEPTH, depth.to_bits());
+        send_struct(layer, "setZPosition:", depth);
+    }
+    dress(layer, area, behind_color(scroll), hard);
+}
+
+/// Puts `layer` just above the subview `view` of `scroll`, or behind everything for none.
+fn seat(scroll: Id, layer: Id, view: Id) {
+    let parent = runtime::send(scroll, "layer", &[]);
+    runtime::send(layer, "removeFromSuperlayer", &[]);
+    if view == 0 {
+        runtime::send(parent, "insertSublayer:atIndex:", &[layer, 0]);
+    } else {
+        let below = runtime::send(view, "layer", &[]);
+        runtime::send(parent, "insertSublayer:above:", &[layer, below]);
+    }
+    property_set(layer, SEATED, view as u64);
+}
+
+/// The last of the rows a table or collection put into `scroll` (0 for none), and their highest place in depth.
+fn rows_of(scroll: Id) -> (Id, f64) {
+    let rows = get_id(scroll, "insetContainer");
+    let collected = runtime::class_named("UICollectionReusableView");
+    let mut last = 0;
+    let mut depth = 0.0_f64;
+    // A copy, since asking a view's layer is a message.
+    for view in view_state(scroll).subviews.clone() {
+        let is_collected = runtime::is_kind_of(view, collected);
+        if view == rows || is_collected {
+            last = view;
+        }
+        if is_collected {
+            depth = depth.max(ask::<f64>(runtime::send(view, "layer", &[]), "zPosition"));
+        }
+    }
+    (last, depth)
+}
+
+/// The fade behind the view of an interaction.
+fn show_element_fade(interaction: Id, view: Id, area: Rect, place: usize, hard: bool) {
+    let layer = match get_id(interaction, INTERACTION_FADE) {
         0 => {
-            let made = runtime::send(runtime::class_named("CAGradientLayer"), "layer", &[]);
+            let made = gradient_layer(place);
             let parent = runtime::send(view, "layer", &[]);
-            if over {
-                runtime::send(parent, "addSublayer:", &[made]);
-                send_struct(made, "setZPosition:", 900.0_f64);
-            } else {
-                runtime::send(parent, "insertSublayer:atIndex:", &[made, 0]);
-            }
-            property_set_object(owner, key, made);
+            runtime::send(parent, "insertSublayer:atIndex:", &[made, 0]);
+            property_set_object(interaction, INTERACTION_FADE, made);
             made
         }
         layer => layer,
     };
+    dress(layer, area, behind_color(view), hard);
+}
+
+/// A gradient running inward from the edge numbered `place`.
+fn gradient_layer(place: usize) -> Id {
+    let made = runtime::send(runtime::class_named("CAGradientLayer"), "layer", &[]);
+    let (start, end) = match place {
+        0 => ((0.5, 0.0), (0.5, 1.0)),
+        1 => ((0.0, 0.5), (1.0, 0.5)),
+        2 => ((0.5, 1.0), (0.5, 0.0)),
+        _ => ((1.0, 0.5), (0.0, 0.5)),
+    };
+    send_struct(made, "setStartPoint:", Point { x: start.0, y: start.1 });
+    send_struct(made, "setEndPoint:", Point { x: end.0, y: end.1 });
+    made
+}
+
+fn hide_fade(layer: Id) {
+    if layer != 0 && property_get(layer, HIDDEN) != Some(1) {
+        property_set(layer, HIDDEN, 1);
+        runtime::send(layer, "setHidden:", &[1]);
+    }
+}
+
+/// Puts the fade at `area`, and gives it new colors only when the ground behind or the style changed.
+fn dress(layer: Id, area: Rect, color: Id, hard: bool) {
+    if property_get(layer, HIDDEN) == Some(1) {
+        property_set(layer, HIDDEN, 0);
+        runtime::send(layer, "setHidden:", &[0]);
+    }
     send_struct(layer, "setFrame:", area);
-    let color = behind_color(view);
+    let rgba = color_rgba(runtime::send(color, "CGColor", &[])).unwrap_or_default();
+    let shade = rgba.iter().fold(u64::from(hard), |packed, part| {
+        (packed << 8) | (part.clamp(0.0, 1.0) * 255.0).round() as u64
+    });
+    if property_get(layer, SHADE) == Some(shade) {
+        return;
+    }
+    property_set(layer, SHADE, shade);
     let solid = if hard { 0.96 } else { 0.9 };
     let strong = runtime::send(with_alpha(color, solid), "CGColor", &[]);
     let gone = if hard {
@@ -337,14 +450,6 @@ fn show_fade(owner: Id, view: Id, key: &'static str, area: Rect, place: usize, h
     };
     let colors = collections::array_autoreleased(&[strong, gone]);
     runtime::send(layer, "setColors:", &[colors]);
-    let (start, end) = match place {
-        0 => ((0.5, 0.0), (0.5, 1.0)),
-        1 => ((0.0, 0.5), (1.0, 0.5)),
-        2 => ((0.5, 1.0), (0.5, 0.0)),
-        _ => ((1.0, 0.5), (0.0, 0.5)),
-    };
-    send_struct(layer, "setStartPoint:", Point { x: start.0, y: start.1 });
-    send_struct(layer, "setEndPoint:", Point { x: end.0, y: end.1 });
 }
 
 fn forget(object: Id) {

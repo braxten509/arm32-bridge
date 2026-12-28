@@ -461,6 +461,14 @@ fn run_staged_migration(
     }
     let mut current_checksum = store_checksum(metadata);
     let target_checksum = string::get(runtime::send(target_model, "versionChecksum", &[]));
+    // Refused before anything is copied or written.
+    if staged_migration::goes_backwards(&stages, &current_checksum, &target_checksum) {
+        return Err(failure(
+            errors::BACKWARD_MIGRATION,
+            "A store file cannot be migrated backwards with staged migration.",
+            &[],
+        ));
+    }
 
     let working_path = temp_path_beside(path);
     copy_store_files(path, &working_path)?;

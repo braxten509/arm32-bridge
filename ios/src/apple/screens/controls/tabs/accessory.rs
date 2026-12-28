@@ -23,7 +23,6 @@ const SIDE: f64 = 12.0;
 const GAP: f64 = 8.0;
 /// Where the capsule starts beside a minimized bar's circle.
 const BESIDE: f64 = 72.0;
-const BAR_HEIGHT: f64 = 49.0;
 /// `UITabAccessoryEnvironment`.
 const REGULAR: usize = 1;
 const INLINE: usize = 2;
@@ -96,12 +95,12 @@ pub(super) fn lay_out(accessory: Id, container: Id, content: Rect, bottom_bar: b
     let height = frame_of(container).size.height;
     let inline = bottom_bar && minimized;
     let frame = if inline {
-        let top = height - BAR_HEIGHT + (BAR_HEIGHT - HEIGHT) / 2.0;
+        let top = height - super::bar::bar_height() + (super::bar::bar_height() - HEIGHT) / 2.0;
         let wide = (frame_of(container).size.width - BESIDE - SIDE).max(0.0);
         Rect::new(BESIDE, top, wide, HEIGHT)
     } else {
         let bottom = if bottom_bar {
-            height - BAR_HEIGHT
+            height - super::bar::bar_height()
         } else {
             content.origin.y + content.size.height
         };

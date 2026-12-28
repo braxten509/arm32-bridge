@@ -22,6 +22,8 @@ use super::scroll_drag;
 use super::scroll_gestures;
 use super::scroll_motion;
 use super::scroll_zoom;
+use super::surfaces::scrolled_under_edges;
+use super::tabs::covered_below;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{screen_points, send_rect, view_state};
 use crate::apple::shared::object::{changing, methods, tells_itself};
@@ -31,6 +33,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// Bit flags for the axes a scroll view can scroll along.
 pub(super) const AXIS_HORIZONTAL: u8 = 1;
 pub(super) const AXIS_VERTICAL: u8 = 2;
+/// `UIScrollViewContentInsetAdjustmentNever`.
+const NEVER_ADJUSTS: usize = 2;
 const CONTENT_OFFSET: &str = "contentOffset";
 
 #[cfg(feature = "own_tests")]
@@ -174,7 +178,25 @@ pub fn insets_around(view: Id) -> Insets {
     };
     Insets {
         top: own.top + get_float(view, "barInsetTop", 0.0) + get_float(view, refresh_control::ROOM, 0.0),
+        bottom: own.bottom + bar_inset_below(view),
         ..own
+    }
+}
+
+/// The room a floating tab bar takes below, unless the game adjusts its insets itself or the view only
+/// scrolls sideways.
+fn bar_inset_below(view: Id) -> f64 {
+    let covered = covered_below(view);
+    if covered <= 0.0 || runtime::send(view, "contentInsetAdjustmentBehavior", &[]) == NEVER_ADJUSTS {
+        return 0.0;
+    }
+    let size = view_state(view).frame.size;
+    let sideways =
+        get_float(view, "contentSize.w", 0.0) > size.width && get_float(view, "contentSize.h", 0.0) <= size.height;
+    if sideways {
+        0.0
+    } else {
+        covered
     }
 }
 
@@ -328,6 +350,7 @@ extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
     changing(this, CONTENT_OFFSET, || send_rect(this, "setBounds:", bounds));
     scroll_bars::follow(this);
     refresh_control::scrolled(this);
+    scrolled_under_edges(this);
     runtime::send(this, "setNeedsLayout", &[]);
     let watcher = get_id(this, "barWatcher");
     if watcher != 0 {

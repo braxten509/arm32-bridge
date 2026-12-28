@@ -183,8 +183,8 @@ fn answer(block: usize, description: Id, problem: Id) {
     run(block, description, problem);
 }
 
-/// Opens the store a description is about, then calls the block.
-pub(super) fn load(coordinator: Id, description: Id, block: usize) {
+/// Opens the store a description is about, then calls the block; gives the error, 0 for none.
+pub(super) fn load(coordinator: Id, description: Id, block: usize) -> Id {
     let kind = string::get(runtime::send(description, "type", &[]));
     let configuration = runtime::send(description, "configuration", &[]);
     let url = runtime::send(description, "URL", &[]);
@@ -193,13 +193,14 @@ pub(super) fn load(coordinator: Id, description: Id, block: usize) {
         .err()
         .unwrap_or(0);
     if block == 0 {
-        return;
+        return problem;
     }
     if runtime::send(description, "shouldAddStoreAsynchronously", &[]) & 0xFF != 0 {
         call_block_later(block, [description, problem, 0]);
     } else {
         answer(block, description, problem);
     }
+    problem
 }
 
 // ----- Containers -----
@@ -310,6 +311,6 @@ extern "C" fn load_all(this: Id, _: Sel, block: usize) {
     let coordinator = runtime::send(this, "persistentStoreCoordinator", &[]);
     let list = runtime::send(this, "persistentStoreDescriptions", &[]);
     for description in collections::array_items(list) {
-        load(coordinator, description, block);
+        let _ = load(coordinator, description, block);
     }
 }

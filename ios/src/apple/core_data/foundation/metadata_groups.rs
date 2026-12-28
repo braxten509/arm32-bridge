@@ -253,7 +253,7 @@ extern "C" fn query_set_search_items(this: Id, _: Sel, items: Id) {
 }
 
 extern "C" fn query_results(this: Id, _: Sel) -> Id {
-    collections::array_from(&evaluated_results(this))
+    counted::autorelease(collections::array_from(&evaluated_results(this)))
 }
 
 extern "C" fn query_result_count(this: Id, _: Sel) -> usize {
@@ -303,7 +303,7 @@ extern "C" fn query_value_lists(this: Id, _: Sel) -> Id {
             .collect();
         pairs.push((attribute, collections::array_from(&tuples)));
     }
-    collections::dictionary_from(&pairs)
+    counted::autorelease(collections::dictionary_from(&pairs))
 }
 
 extern "C" fn query_grouped_results(this: Id, _: Sel) -> Id {
@@ -313,7 +313,7 @@ extern "C" fn query_grouped_results(this: Id, _: Sel) -> Id {
     }
     let attributes = collections::array_items(attributes_array);
     let items = evaluated_results(this);
-    collections::array_from(&build_groups(&items, &attributes))
+    counted::autorelease(collections::array_from(&build_groups(&items, &attributes)))
 }
 
 extern "C" fn query_enumerate_results(this: Id, _: Sel, block: usize) {

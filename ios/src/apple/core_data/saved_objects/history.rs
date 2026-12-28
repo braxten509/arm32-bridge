@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use super::errors::{self, failure, give};
-use super::state::{state, HistoryChangeRecord, HistoryTransactionRecord, Writer};
+use super::state::{state, HistoryChangeRecord, HistoryTransactionRecord, Store, Writer};
 use super::{contexts, history_storage, names};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, predicate, string};
@@ -152,6 +152,8 @@ pub(super) fn register() {
             ("deleteHistoryBeforeDate:", delete_before_date as usize),
             ("deleteHistoryBeforeToken:", delete_before_token as usize),
             ("deleteHistoryBeforeTransaction:", delete_before_transaction as usize),
+            // Ours, not Apple's: SwiftData forgets exactly the transactions its search finds.
+            ("gamebridgeDeleteHistoryTransactions:", delete_picked as usize),
         ],
     );
 
@@ -350,6 +352,12 @@ extern "C" fn delete_before_transaction(_: Class, _: Sel, transaction: Id) -> Id
     make_request(true, RESULT_STATUS_ONLY, 0, 0, transaction, 0)
 }
 
+extern "C" fn delete_picked(_: Class, _: Sel, transactions: Id) -> Id {
+    let request = make_request(true, RESULT_STATUS_ONLY, 0, 0, 0, 0);
+    property_set_object(request, "historyPicked", transactions);
+    request
+}
+
 /// Executes an `NSPersistentHistoryChangeRequest` on `context`.
 pub(super) fn execute(context: Id, request: Id, error: *mut Id) -> Id {
     let coordinator = contexts::coordinator_of(context);
@@ -386,7 +394,15 @@ pub(super) fn execute(context: Id, request: Id, error: *mut Id) -> Id {
     };
 
     if is_delete {
-        match execute_delete(&target_stores, cutoff_date, cutoff_tokens.as_ref(), result_type) {
+        let picked_object = property_get(request, "historyPicked").unwrap_or(0) as Id;
+        let picked = (picked_object != 0).then(|| history_storage::picked_numbers(picked_object));
+        match execute_delete(
+            &target_stores,
+            cutoff_date,
+            cutoff_tokens.as_ref(),
+            picked.as_ref(),
+            result_type,
+        ) {
             Ok(result) => result,
             Err(problem) => {
                 give(error, problem);
@@ -464,8 +480,21 @@ fn execute_delete(
     target_stores: &[Id],
     cutoff_date: Option<f64>,
     cutoff_tokens: Option<&BTreeMap<String, i64>>,
+    picked: Option<&BTreeMap<String, Vec<i64>>>,
     result_type: usize,
 ) -> Result<Id, Id> {
+    let matching = |store: &Store| history_storage::matching_numbers(store, picked, cutoff_date, cutoff_tokens);
+    // Every store that has something to lose is checked first, so that a refusal changes none of them.
+    for store_id in target_stores {
+        let table = state();
+        let refused = table
+            .stores
+            .get(store_id)
+            .is_some_and(|store| store.read_only && !matching(store).is_empty());
+        if refused {
+            return Err(failure(errors::CANNOT_SAVE, "The store can only be read.", &[]));
+        }
+    }
     let mut removed_records: Vec<(Id, HistoryTransactionRecord)> = Vec::new();
     for &store_id in target_stores {
         let turn = super::sharing::turn_of(store_id);
@@ -475,20 +504,7 @@ fn execute_delete(
             let Some(store) = table.stores.get(&store_id) else {
                 continue;
             };
-            if store.read_only {
-                return Err(failure(errors::CANNOT_SAVE, "The store can only be read.", &[]));
-            }
-            let max_number = cutoff_tokens.and_then(|map| map.get(&store.uuid).copied());
-            let deleted_numbers: Vec<i64> = store
-                .history
-                .iter()
-                .filter(|record| match (cutoff_date, cutoff_tokens) {
-                    (None, None) => true,
-                    (Some(before_time), _) => record.timestamp < before_time,
-                    (_, Some(_)) => max_number.is_some_and(|limit| record.transaction_number < limit),
-                })
-                .map(|record| record.transaction_number)
-                .collect();
+            let deleted_numbers = matching(store);
             (
                 store.writer.clone(),
                 store.path.clone(),

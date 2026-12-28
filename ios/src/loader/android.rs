@@ -86,6 +86,10 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     }
     // An Apple feature we do not have yet answers 0, as asking a missing object does on iOS.
     super::trap::KEEP_GOING.store(true, Ordering::Relaxed);
+    // On the phone an app has its own iCloud, kept on the phone (`apple::shared::cloud_switch`).
+    if std::env::var_os("ICLOUD").is_none() {
+        std::env::set_var("ICLOUD", "local");
+    }
     // Test switches for the game screen override the defaults above (each property holds 91 chars).
     for name in [c"debug.gamebridge.ios.env", c"debug.gamebridge.ios.env2"] {
         let mut extra = [0u8; 128];

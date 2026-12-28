@@ -9,6 +9,7 @@
 use super::helpers::get_id;
 use crate::apple::core_data::changes;
 use crate::apple::graphics::drawing::color_rgba;
+use crate::apple::screens::traits::{tint_blue, Shade};
 use crate::apple::screens::views::{color, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -23,8 +24,8 @@ const DIMMED: u64 = 2;
 /// How much of a color is seen when it is dimmed, and in the words of a disabled button.
 const DIMMED_ALPHA: f64 = 0.8;
 const DISABLED_ALPHA: f64 = 0.45;
-/// iOS system blue.
-const SYSTEM_BLUE: [f64; 3] = [0.0, 122.0 / 255.0, 1.0];
+/// iOS system blue, before iOS 26. The plain tint is the light one also in the dark.
+const SYSTEM_BLUE: Shade = ([0.0, 122.0 / 255.0, 1.0, 1.0], [0.0, 122.0 / 255.0, 1.0, 1.0]);
 /// How bright red, green and blue are for the eye under the light of print.
 const BRIGHTNESS: [f64; 3] = [0.2225, 0.7169, 0.0606];
 
@@ -51,8 +52,8 @@ extern "C" fn tint(this: Id, _: Sel) -> Id {
 pub(crate) fn tint_of(view: Id) -> Id {
     let chosen = match chosen_tint(view) {
         0 => {
-            let [red, green, blue] = SYSTEM_BLUE;
-            color(red, green, blue, 1.0)
+            let ([red, green, blue, alpha], _) = tint_blue(SYSTEM_BLUE);
+            color(red, green, blue, alpha)
         }
         chosen => chosen,
     };

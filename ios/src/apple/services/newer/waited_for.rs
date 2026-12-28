@@ -17,7 +17,6 @@ const NO: Told = Says(0);
 /// `CLAuthorizationStatusDenied` and `MPMediaLibraryAuthorizationStatusDenied`.
 const PLACE_DENIED: isize = 2;
 const MUSIC_DENIED: isize = 1;
-const CLOUD: Told = Failure("CKErrorDomain", 9, "This request requires an authenticated account");
 const SHOP: Told = Failure(
     "SKErrorDomain",
     6,
@@ -39,82 +38,10 @@ const NO_CLIP: Told = Failure(
 const NO_MUSIC: Told = Failure("MPErrorDomain", 1, "The music library may not be used");
 
 pub(super) fn register() {
-    for table in [CLOUD_CALLS, GAME_CALLS, MEDIA_CALLS, OTHER_CALLS] {
+    for table in [GAME_CALLS, MEDIA_CALLS, OTHER_CALLS] {
         extend(table);
     }
 }
-
-const CLOUD_CALLS: &[Described] = &[
-    Described {
-        name: "CKDatabase",
-        of_object: &[
-            (
-                "fetchAllRecordZonesWithCompletionHandler:",
-                TellElsewhere(0, &[NIL, CLOUD]),
-            ),
-            (
-                "fetchRecordZoneWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            ("saveRecordZone:completionHandler:", TellElsewhere(1, &[NIL, CLOUD])),
-            (
-                "deleteRecordZoneWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "fetchSubscriptionWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "deleteSubscriptionWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CKContainer",
-        of_object: &[
-            (
-                "statusForApplicationPermission:completionHandler:",
-                TellElsewhere(1, &[Says(0), CLOUD]),
-            ),
-            (
-                "discoverAllIdentitiesWithCompletionHandler:",
-                TellElsewhere(0, &[NIL, CLOUD]),
-            ),
-            (
-                "discoverUserIdentityWithUserRecordID:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "discoverUserIdentityWithEmailAddress:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "discoverUserIdentityWithPhoneNumber:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "fetchAllLongLivedOperationIDsWithCompletionHandler:",
-                TellElsewhere(0, &[EmptyList, NIL]),
-            ),
-            (
-                "fetchLongLivedOperationWithID:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "acceptShareMetadata:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-            (
-                "fetchShareMetadataWithURL:completionHandler:",
-                TellElsewhere(1, &[NIL, CLOUD]),
-            ),
-        ],
-        ..BARE
-    },
-];
 
 const GAME_CALLS: &[Described] = &[
     Described {

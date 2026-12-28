@@ -14,6 +14,7 @@ use super::control::{control_set_enabled, send_actions, state_get, state_set_kep
 use super::control_parts::{color_or, kept_part, paint, round, view_init, view_set_frame, write, VALUE_CHANGED};
 use super::fonts::{font, SYSTEM_FONT};
 use super::helpers::{get_flag, get_float, set_float, set_frame, view_class};
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -25,9 +26,11 @@ use crate::apple::shared::properties::{define_property, property_get, property_s
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const WIDTH: f64 = 94.0;
+/// With the looks of iOS 26 the control asks for one point less than it is.
+const NEWER_ASKED_WIDTH: f64 = 93.0;
 const HEIGHT: f64 = 32.0;
-const HALF: f64 = WIDTH / 2.0;
 const CORNER: f64 = 8.0;
+const HALF: f64 = WIDTH / 2.0;
 const DIVIDER_HEIGHT: f64 = 18.0;
 const SIGN_SIZE: f64 = 22.0;
 const DEFAULT_MAXIMUM: f64 = 100.0;
@@ -43,6 +46,15 @@ const SIGN_OFF: Shade = ([0.0, 0.0, 0.0, 0.25], [1.0, 1.0, 1.0, 0.25]);
 const SIDES: [isize; 2] = [-1, 1];
 /// `UIViewContentModeCenter`.
 const CONTENT_MODE_CENTER: usize = 4;
+
+/// The width the control says it wants with the looks the app has.
+fn asked_width() -> f64 {
+    if newer_looks() {
+        NEWER_ASKED_WIDTH
+    } else {
+        WIDTH
+    }
+}
 
 /// Registers `UIStepper`.
 pub(super) fn register() {
@@ -123,7 +135,7 @@ fn refresh(this: Id) {
     runtime::send(background, "setImage:", &[picture]);
     if picture == 0 {
         paint(background, shade(BACKGROUND));
-        round(background, CORNER);
+        round(background, if newer_looks() { HEIGHT / 2.0 } else { CORNER });
     } else {
         runtime::send(background, "setBackgroundColor:", &[0]);
     }
@@ -211,14 +223,14 @@ extern "C" fn set_stepper_frame(this: Id, _: Sel, frame: Rect) {
 
 extern "C" fn size_that_fits(_this: Id, _: Sel, _size: Size) -> Size {
     Size {
-        width: WIDTH,
+        width: asked_width(),
         height: HEIGHT,
     }
 }
 
 extern "C" fn intrinsic_size(_this: Id, _: Sel) -> Size {
     Size {
-        width: WIDTH,
+        width: asked_width(),
         height: HEIGHT,
     }
 }

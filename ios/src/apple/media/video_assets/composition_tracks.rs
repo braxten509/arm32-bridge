@@ -18,6 +18,7 @@ use super::segments::{
     segment_index_for_time, total_duration_seconds, validate_records, TrackSegmentRecord,
 };
 use super::tracks::track_of;
+use crate::apple::core_data::system_version::newer_rules;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{self, Size, Transform};
 use crate::apple::media::core_video::{
@@ -366,11 +367,16 @@ extern "C" fn track_set_preferred_volume(this: Id, _: Sel, volume: f32) {
 }
 
 extern "C" fn track_language_code(this: Id, _: Sel) -> Id {
-    COMPOSITION_TRACKS.value(this).map_or(0, |lock| {
+    let code = COMPOSITION_TRACKS.value(this).map_or(0, |lock| {
         lock.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .language_code
-    })
+    });
+    // iOS 26 and later call a track with no language undetermined.
+    if code == 0 && newer_rules() {
+        return string::hand_out("und");
+    }
+    code
 }
 
 extern "C" fn track_set_language_code(this: Id, _: Sel, code: Id) {

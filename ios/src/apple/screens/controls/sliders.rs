@@ -16,6 +16,7 @@ use super::control::{
 use super::control_parts::{center_of, color_or, kept_part, paint, round, shadow, slide, view_init, VALUE_CHANGED};
 use super::helpers::{get_flag, get_float, get_id, set_float, set_frame, view_class, Insets};
 use super::slider_tracks;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::drawing::color_rgba;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -38,6 +39,19 @@ const TRACK_MARGIN: f64 = 2.0;
 const THUMB_SIDE: f64 = 27.0;
 /// Size reported by the default thumb for layout and fitting metrics.
 const DEFAULT_THUMB_METRIC: f64 = 31.0;
+/// With the looks of iOS 26: a thicker track, a wide pill for a thumb, the size that thumb counts for
+/// (whatever picture the game gives it), and no alignment insets; unless the game gives the track pictures.
+const NEWER_TRACK_HEIGHT: f64 = 6.0;
+const NEWER_THUMB: Size = Size {
+    width: 37.0,
+    height: 24.0,
+};
+/// Of a narrow slider's track the usual thumb takes at most this much, so that a third is left to travel.
+const NEWER_THUMB_SHARE: f64 = 2.0 / 3.0;
+const NEWER_THUMB_METRIC: Size = Size {
+    width: 37.0,
+    height: HEIGHT,
+};
 const DEFAULT_WIDTH: f64 = 100.0;
 const HEIGHT: f64 = 34.0;
 /// Room between the pictures at the ends and the track.
@@ -320,7 +334,9 @@ fn metrics(this: Id) -> Metrics {
     // As Apple's: only the pictures of the normal state count, and the usual thumb only while no state has its own.
     let state = STATE_NORMAL;
     let thumb_id = state_get(this, THUMB_PICTURE, state);
-    let thumb = if thumb_id == 0 && has_any(this, THUMB_PICTURE) {
+    let thumb = if has_newer_look(this) {
+        NEWER_THUMB_METRIC
+    } else if thumb_id == 0 && has_any(this, THUMB_PICTURE) {
         Size::default()
     } else if thumb_id == 0 {
         Size {
@@ -392,8 +408,36 @@ fn without_insets(this: Id, measured: &Metrics, height: f64) -> Size {
     }
 }
 
-extern "C" fn alignment_insets(_this: Id, _: Sel) -> Insets {
-    ALIGNMENT_INSETS
+extern "C" fn alignment_insets(this: Id, _: Sel) -> Insets {
+    if has_newer_look(this) {
+        Insets::default()
+    } else {
+        ALIGNMENT_INSETS
+    }
+}
+
+/// Whether the slider is drawn and measured as iOS 26 does: a game's own track pictures keep the old way.
+fn has_newer_look(this: Id) -> bool {
+    newer_looks()
+        && [LEFT_PICTURE, RIGHT_PICTURE]
+            .iter()
+            .all(|key| state_get(this, key, STATE_NORMAL) == 0)
+}
+
+fn track_height(this: Id) -> f64 {
+    if has_newer_look(this) {
+        NEWER_TRACK_HEIGHT
+    } else {
+        TRACK_HEIGHT
+    }
+}
+
+fn track_margin(this: Id) -> f64 {
+    if has_newer_look(this) {
+        0.0
+    } else {
+        TRACK_MARGIN
+    }
 }
 
 extern "C" fn intrinsic_size(this: Id, _: Sel) -> Size {
@@ -427,21 +471,27 @@ fn picture_size(this: Id, key: &'static str) -> Size {
 extern "C" fn track_place(this: Id, _: Sel, bounds: Rect) -> Rect {
     let room = |key| match picture_size(this, key).width {
         width if width > 0.0 => width + PICTURE_GAP,
-        _ => TRACK_MARGIN,
+        _ => track_margin(this),
     };
     let (left, right) = (room("minimumValueImage"), room("maximumValueImage"));
     let below = slider_tracks::room_below(this);
     Rect::new(
         bounds.origin.x + left,
-        bounds.origin.y + (bounds.size.height - below - TRACK_HEIGHT) / 2.0,
+        bounds.origin.y + (bounds.size.height - below - track_height(this)) / 2.0,
         (bounds.size.width - left - right).max(0.0),
-        TRACK_HEIGHT,
+        track_height(this),
     )
 }
 
 /// The thumb reaches the ends of the track with its edge, not its middle.
 extern "C" fn thumb_place(this: Id, _: Sel, _bounds: Rect, track: Rect, value: f32) -> Rect {
+    // How far the thumb's outer edges can stand apart.
+    let length = track.size.width + track_margin(this) * 2.0;
     let size = match state_get(this, THUMB_PICTURE, control_state(this)) {
+        0 if has_newer_look(this) => Size {
+            width: NEWER_THUMB.width.min(length * NEWER_THUMB_SHARE),
+            height: NEWER_THUMB.height,
+        },
         0 => Size {
             width: THUMB_SIDE,
             height: THUMB_SIDE,
@@ -454,10 +504,7 @@ extern "C" fn thumb_place(this: Id, _: Sel, _bounds: Rect, track: Rect, value: f
     } else {
         0.0
     };
-    let (from, run) = (
-        track.origin.x - TRACK_MARGIN,
-        track.size.width + TRACK_MARGIN * 2.0 - size.width,
-    );
+    let (from, run) = (track.origin.x - track_margin(this), length - size.width);
     Rect::new(
         from + run * part,
         track.origin.y + (track.size.height - size.height) / 2.0,

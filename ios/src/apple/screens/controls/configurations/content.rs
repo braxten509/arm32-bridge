@@ -13,6 +13,7 @@ use super::color_changes::{alpha_thirty_block, changed};
 use super::states::Marks;
 use super::{same_values, system_color, text_style_font_weighted};
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::screens::controls::helpers::{get_id, Insets};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Part;
@@ -148,6 +149,11 @@ struct Style {
     state_mode: StateMode,
 }
 
+const NEWER_ABOVE: f64 = 15.0;
+const NEWER_TEXT_GAP: f64 = 4.0;
+const NEWER_SECOND_ROW_TEXT: Letters = SUBHEAD_SECONDARY;
+const NEWER_HEADER_ABOVE: f64 = 10.0;
+const NEWER_HEADER_TEXT: Letters = letters("UICTFontTextStyleHeadline", SEMIBOLD_WEIGHT, "secondaryLabelColor");
 const BODY_LABEL: Letters = letters("UICTFontTextStyleBody", REGULAR_WEIGHT, "labelColor");
 const BODY_MEDIUM_SECONDARY: Letters = letters("UICTFontTextStyleBody", MEDIUM_WEIGHT, "secondaryLabelColor");
 const BODY_SECONDARY: Letters = letters("UICTFontTextStyleBody", REGULAR_WEIGHT, "secondaryLabelColor");
@@ -295,6 +301,19 @@ const STYLES: &[Style] = &[
     },
 ];
 
+fn is_grouped_header(style: &Style) -> bool {
+    style.makers.contains(&"groupedHeaderConfiguration")
+}
+
+/// The configurations of a row's own contents.
+fn is_row(style: &Style) -> bool {
+    matches!(style.state_mode, StateMode::Cell | StateMode::ValueCell)
+}
+
+pub(super) fn is_row_content(configuration: Id) -> bool {
+    is_row(style_of(configuration))
+}
+
 fn style_of(object: Id) -> &'static Style {
     &STYLES[property_get(object, STYLE).unwrap_or(0) as usize % STYLES.len()]
 }
@@ -384,7 +403,20 @@ extern "C" fn ready_made(class: Class, selector: Sel) -> Id {
     property_set(made, "imageToTextPadding", style.gaps[0].to_bits());
     property_set(made, "textToSecondaryTextHorizontalPadding", style.gaps[1].to_bits());
     property_set(made, "textToSecondaryTextVerticalPadding", style.gaps[2].to_bits());
-    for (key, margin) in MARGINS.iter().zip(style.margins) {
+    let mut margins = style.margins;
+    if newer_looks() && is_row(style) {
+        // The newer rows: more room above and below, and the two texts a little apart.
+        margins[0] = NEWER_ABOVE;
+        margins[2] = NEWER_ABOVE;
+    }
+    if newer_looks() && is_grouped_header(style) {
+        margins[0] = NEWER_HEADER_ABOVE;
+        margins[2] = NEWER_HEADER_ABOVE;
+    }
+    if newer_looks() && (is_row(style) || is_grouped_header(style)) && style.gaps[2] > 0.0 {
+        property_set(made, "textToSecondaryTextVerticalPadding", NEWER_TEXT_GAP.to_bits());
+    }
+    for (key, margin) in MARGINS.iter().zip(margins) {
         property_set(made, key, margin.to_bits());
     }
     if style.compact_fit {
@@ -450,7 +482,15 @@ extern "C" fn set_second_attributed(this: Id, _: Sel, text: Id) {
 
 fn letters_of(this: Id) -> Letters {
     let second = property_get(this, IS_SECOND).unwrap_or(0) as usize;
-    style_of(this).texts[second.min(1)]
+    let style = style_of(this);
+    // The newer rows show their second text larger, the newer grouped header both.
+    if second > 0 && newer_looks() && is_row(style) && style.texts[1].font == CAPTION_LABEL.font {
+        return NEWER_SECOND_ROW_TEXT;
+    }
+    if newer_looks() && is_grouped_header(style) {
+        return NEWER_HEADER_TEXT;
+    }
+    style.texts[second.min(1)]
 }
 
 extern "C" fn font(this: Id, _: Sel) -> Id {
@@ -516,7 +556,9 @@ extern "C" fn resolved(this: Id, selector: Sel) -> Id {
 /// `UIListContentTextTransform`: 1 is upper case.
 extern "C" fn transform(this: Id, _: Sel) -> u64 {
     let is_first = property_get(this, IS_SECOND).unwrap_or(0) == 0;
-    let usual = u64::from(is_first && style_of(this).is_uppercase);
+    let style = style_of(this);
+    let is_kept = newer_looks() && is_grouped_header(style);
+    let usual = u64::from(is_first && style.is_uppercase && !is_kept);
     property_get(this, "transform").unwrap_or(usual)
 }
 

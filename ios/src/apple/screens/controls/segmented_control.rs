@@ -21,6 +21,7 @@ use super::fonts::{font, font_name_and_size, MEDIUM_FONT, SYSTEM_FONT};
 use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of, view_class, Insets};
 use super::segments::{self, Segment};
 use crate::apple::core_data::collections;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::drawing::{rich_box, Rich, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -49,6 +50,8 @@ const TAIL_TRUNCATION: isize = 4;
 /// Room beside a title or image when the control sizes itself.
 const SEGMENT_PADDING: f64 = 18.0;
 const DIVIDER_WIDTH: f64 = 1.0;
+/// With the looks of iOS 26 dividers take no room, and no segment is narrower than this.
+const NEWER_LEAST_WIDTH: f64 = 32.0;
 /// Rounding errors smaller than this do not count as another point.
 const WIDTH_ERROR: f64 = 1e-3;
 const DIVIDER_HEIGHT: f64 = 16.0;
@@ -178,12 +181,21 @@ fn divider_width(this: Id) -> f64 {
             return width;
         }
     }
-    DIVIDER_WIDTH
+    if newer_looks() {
+        0.0
+    } else {
+        DIVIDER_WIDTH
+    }
 }
 
 /// How wide a segment wants to be: its contents in whole points, and the room beside them.
 fn natural_width(this: Id, segment: &Segment) -> f64 {
-    (content_width(this, segment) - WIDTH_ERROR).ceil() + SEGMENT_PADDING
+    let width = (content_width(this, segment) - WIDTH_ERROR).ceil() + SEGMENT_PADDING;
+    if newer_looks() {
+        width.max(NEWER_LEAST_WIDTH)
+    } else {
+        width
+    }
 }
 
 /// Each segment's width in a control `total` points wide: set widths first, the rest shared evenly
@@ -318,7 +330,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
     if background == 0 {
         runtime::send(parts.background_image, "setHidden:", &[1]);
         paint(body, color_or(this, "segmentBackground", shade(FILL)));
-        round(body, CORNER);
+        round(body, if newer_looks() { size.height / 2.0 } else { CORNER });
     } else {
         set_frame(parts.background_image, full);
         runtime::send(parts.background_image, "setImage:", &[background]);
@@ -349,7 +361,14 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
             set_frame(parts.pill, inside);
             let color = color_or(this, "pillTintColor", color_or(this, "tintColor", shade(PILL)));
             paint(parts.pill, color);
-            round(parts.pill, PILL_CORNER);
+            round(
+                parts.pill,
+                if newer_looks() {
+                    inside.size.height / 2.0
+                } else {
+                    PILL_CORNER
+                },
+            );
             shadow(parts.pill, 0.12, 4.0, 2.0);
             runtime::send(parts.pill, "setHidden:", &[0]);
             if let Some(from) = from {

@@ -7,6 +7,7 @@
 
 use super::elements::{Entry, Kind, Section};
 use crate::apple::core_data::string;
+use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::graphics::drawing::text_box;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -21,6 +22,8 @@ use crate::apple_objects::runtime::{self, Id};
 
 pub(super) const WIDTH: f64 = 250.0;
 const CORNER: f64 = 13.0;
+/// The newer looks: a glass box with rounder corners.
+const NEWER_CORNER: f64 = 26.0;
 const ROW_HEIGHT: f64 = 44.0;
 const ABOVE_TITLE: f64 = 11.0;
 const EDGE: f64 = 16.0;
@@ -90,11 +93,16 @@ pub(super) fn make(menu: Id, heading: &Heading, mut sections: Vec<Section>, turn
             section.entries.reverse();
         }
     }
-    let blur = runtime::send(runtime::class_named("UIBlurEffect"), "effectWithStyle:", &[MATERIAL]);
+    let (class, style, corner) = if newer_looks() {
+        ("UIGlassEffect", 0, NEWER_CORNER)
+    } else {
+        ("UIBlurEffect", MATERIAL, CORNER)
+    };
+    let effect = runtime::send(runtime::class_named(class), "effectWithStyle:", &[style]);
     let view = runtime::send(runtime::class_named("UIVisualEffectView"), "alloc", &[]);
-    let view = runtime::send(view, "initWithEffect:", &[blur]);
+    let view = runtime::send(view, "initWithEffect:", &[effect]);
     let layer = runtime::send(view, "layer", &[]);
-    set_float_of(layer, "setCornerRadius:", CORNER);
+    set_float_of(layer, "setCornerRadius:", corner);
     runtime::send(view, "setClipsToBounds:", &[1]);
     let rows_view = new_view_named("UIScrollView", Rect::new(0.0, 0.0, WIDTH, ROW_HEIGHT));
     runtime::send(rows_view, "setUserInteractionEnabled:", &[0]);
