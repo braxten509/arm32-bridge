@@ -1,25 +1,32 @@
 //! How the particles of a 3D scene begin: where, which way, how fast, and in what color.
 //!
-//! Used by `super::particles`. Uses `super::{geometry, geometry_buffers, math, particle_settings, particles}`.
+//! Used by `super::particles`. Uses `super::{geometry, geometry_buffers, math, particle_blocks, particle_settings, particles}`
+//! and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: chance, `Nursery`, directions, and colors.
+//! Main parts, in order: chance, `Emitter` and `emit_from_all`, `Nursery`, directions, and colors.
 
 use std::sync::{Arc, Mutex};
 
 use super::geometry::{decoded_mesh, geometry_bounds};
 use super::geometry_buffers::DecodedMesh;
 use super::math::{
-    matrix4_transform_direction, matrix4_transform_point, vector3_add, vector3_cross, vector3_length,
+    matrix4_transform_direction, matrix4_transform_point, vector3_add, vector3_cross, vector3_length, vector3_lerp,
     vector3_normalize, vector3_scale, vector3_sub, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY, VECTOR3_ZERO,
 };
+use super::particle_blocks::{self, Moment};
 use super::particle_settings::Settings;
-use super::particles::Particle;
+use super::particles::{Particle, Place};
+use crate::apple_objects::runtime::Id;
 
 /// `SCNParticleBirthLocation` and `SCNParticleBirthDirection`.
 const IN_VOLUME: isize = 1;
 const AT_CORNER: isize = 2;
 const ALONG_SURFACE: isize = 1;
 const ANY_WAY: isize = 2;
+/// Shortest starting life a particle can have.
+const LEAST_LIFE: f32 = 1e-3;
+/// Most living particles of one system.
+pub(super) const MOST_PARTICLES: usize = 5000;
 
 /// Between 0 and 1.
 fn chance() -> f64 {
@@ -33,20 +40,207 @@ fn chance() -> f64 {
 
 /// A value and how far around it others may be.
 pub(super) fn varied((value, variation): (f64, f64)) -> f64 {
+    if variation == 0.0 {
+        return value;
+    }
     value + (chance() - 0.5) * variation
+}
+
+/// One active emission point inside a running particle system.
+pub(super) struct Emitter {
+    pub(super) place: Place,
+    last_matrix: Option<ScnMatrix4>,
+    elapsed: f32,
+    idling: bool,
+    /// Sampled `(emission, idle)` durations for the current cycle.
+    round: (f32, f32),
+    started: bool,
+    /// Fractional particles due that do not yet make a whole one.
+    due: f32,
+    pub(super) over: bool,
+}
+
+impl Emitter {
+    pub(super) fn new(place: Place) -> Self {
+        Emitter {
+            place,
+            last_matrix: None,
+            elapsed: 0.0,
+            idling: false,
+            round: (0.0, 0.0),
+            started: false,
+            due: 0.0,
+            over: false,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.last_matrix = None;
+        self.elapsed = 0.0;
+        self.idling = false;
+        self.round = (0.0, 0.0);
+        self.started = false;
+        self.due = 0.0;
+        self.over = false;
+    }
+
+    pub(super) fn sync_matrix(&mut self) {
+        self.last_matrix = Some(self.place.matrix());
+    }
+
+    fn begin_round(&mut self, settings: &Settings) {
+        self.started = true;
+        self.elapsed = 0.0;
+        self.idling = false;
+        let sampled_emission = varied(settings.emission);
+        let sampled_idle = varied(settings.idle);
+        let emits = if sampled_emission.is_finite() {
+            sampled_emission.max(0.0) as f32
+        } else {
+            0.0
+        };
+        let idle = if sampled_idle.is_finite() {
+            sampled_idle.max(0.0) as f32
+        } else {
+            0.0
+        };
+        self.round = (emits, idle);
+    }
+}
+
+/// Emits particles from every active emitter in `emitters`, running birth blocks and swap-removing finished spawned
+/// emitters.
+pub(super) fn emit_from_all(
+    emitters: &mut Vec<Emitter>,
+    settings: &Settings,
+    step_seconds: f32,
+    spawned: bool,
+    system: Id,
+    hears: bool,
+    particles: &mut Vec<Particle>,
+) {
+    let mut index = 0;
+    while index < emitters.len() {
+        let (born_start, born_end) = give_birth(&mut emitters[index], settings, step_seconds, spawned, particles);
+        if born_start < born_end && hears {
+            let born_indices: Vec<u32> = (born_start as u32..born_end as u32).collect();
+            particle_blocks::run_event(system, Moment::Birth, particles, &born_indices);
+        }
+        if spawned && emitters[index].over {
+            emitters.swap_remove(index);
+            continue;
+        }
+        index += 1;
+    }
+}
+
+fn safe_rate(settings: &Settings) -> f32 {
+    let sampled = varied(settings.rate);
+    if sampled.is_finite() {
+        sampled.max(0.0) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Emits particles for one substep from `emitter`, returning the born range in `particles`.
+fn give_birth(
+    emitter: &mut Emitter,
+    settings: &Settings,
+    step_seconds: f32,
+    spawned: bool,
+    particles: &mut Vec<Particle>,
+) -> (usize, usize) {
+    let start = particles.len();
+    if emitter.over || !step_seconds.is_finite() || step_seconds <= 0.0 {
+        return (start, start);
+    }
+    if !emitter.started {
+        emitter.begin_round(settings);
+    }
+    let (emits, idle) = emitter.round;
+    let mut count = 0usize;
+    if !emitter.idling {
+        let rate = safe_rate(settings);
+        if emits <= 0.0 {
+            if emitter.elapsed == 0.0 {
+                let room = MOST_PARTICLES.saturating_sub(particles.len());
+                count = (rate.floor() as usize).min(room);
+            }
+        } else {
+            let added = rate * (step_seconds / emits);
+            if added.is_finite() {
+                emitter.due += added;
+            }
+            if !emitter.due.is_finite() {
+                emitter.due = 0.0;
+            }
+            let whole = emitter.due.max(0.0).floor();
+            let room = MOST_PARTICLES.saturating_sub(particles.len());
+            count = (whole as usize).min(room);
+            emitter.due -= whole;
+        }
+        emitter.elapsed += step_seconds;
+        if emitter.elapsed > emits {
+            if settings.loops && !spawned {
+                if idle > 0.0 {
+                    emitter.idling = true;
+                    emitter.elapsed -= emits;
+                } else {
+                    emitter.begin_round(settings);
+                }
+            } else {
+                emitter.over = true;
+            }
+        }
+    } else {
+        emitter.elapsed += step_seconds;
+        if emitter.elapsed > idle {
+            emitter.begin_round(settings);
+        }
+    }
+    if count > 0 {
+        let current = emitter.place.matrix();
+        let previous = emitter.last_matrix.unwrap_or(current);
+        let nursery = Nursery::new(settings, previous, current);
+        nursery.bear_batch(settings, count, step_seconds, particles);
+    }
+    (start, particles.len())
 }
 
 /// Where new particles come from.
 pub(super) struct Nursery {
     place: ScnMatrix4,
+    previous_origin: ScnVector3,
+    current_origin: ScnVector3,
+    moves: bool,
     mesh: Option<Arc<DecodedMesh>>,
     /// The mesh's triangles, with the surface up to and with each.
     triangles: Vec<([usize; 3], f32)>,
 }
 
 impl Nursery {
-    pub(super) fn new(settings: &Settings, place: ScnMatrix4) -> Self {
-        let place = if settings.local { MATRIX4_IDENTITY } else { place };
+    pub(super) fn new(settings: &Settings, previous: ScnMatrix4, current: ScnMatrix4) -> Self {
+        let place = if settings.local { MATRIX4_IDENTITY } else { current };
+        let origin_of = |matrix: ScnMatrix4| ScnVector3 {
+            x: matrix.values[12],
+            y: matrix.values[13],
+            z: matrix.values[14],
+        };
+        let previous_origin = if settings.local {
+            VECTOR3_ZERO
+        } else {
+            origin_of(previous)
+        };
+        let current_origin = if settings.local {
+            VECTOR3_ZERO
+        } else {
+            origin_of(current)
+        };
+        let moves = !settings.local
+            && (previous_origin.x != current_origin.x
+                || previous_origin.y != current_origin.y
+                || previous_origin.z != current_origin.z);
         let mesh = (settings.shape != 0).then(|| decoded_mesh(settings.shape));
         let mut triangles = Vec::new();
         if let Some(mesh) = mesh.as_ref().filter(|_| settings.location != AT_CORNER) {
@@ -57,7 +251,49 @@ impl Nursery {
                 triangles.push((*corners, whole));
             }
         }
-        Nursery { place, mesh, triangles }
+        Nursery {
+            place,
+            previous_origin,
+            current_origin,
+            moves,
+            mesh,
+            triangles,
+        }
+    }
+
+    /// Creates `count` particles spread evenly across `step_seconds`, moving each forward for its birth share.
+    pub(super) fn bear_batch(&self, settings: &Settings, count: usize, step_seconds: f32, target: &mut Vec<Particle>) {
+        let fraction = if count > 1 {
+            step_seconds / (count - 1) as f32
+        } else {
+            0.0
+        };
+        let mut travel = step_seconds;
+        let mut remaining_life = if settings.life.0.is_finite() {
+            settings.life.0 as f32
+        } else {
+            0.0
+        };
+        for index in 0..count {
+            let matrix = if self.moves {
+                let blend = (index + 1) as f32 / count as f32;
+                let origin = vector3_lerp(self.previous_origin, self.current_origin, blend);
+                let mut values = self.place.values;
+                values[12] = origin.x;
+                values[13] = origin.y;
+                values[14] = origin.z;
+                ScnMatrix4 { values }
+            } else {
+                self.place
+            };
+            let mut particle = self.bear_one(settings, matrix, remaining_life);
+            particle.at = vector3_add(particle.at, vector3_scale(particle.velocity, travel));
+            particle.angle += particle.spin * travel;
+            particle.frame += particle.frame_rate * travel;
+            target.push(particle);
+            travel -= fraction;
+            remaining_life -= fraction;
+        }
     }
 
     /// A place on or in the shape, and which way is out there.
@@ -94,7 +330,7 @@ impl Nursery {
         (at, mix(corners.map(out_of)))
     }
 
-    pub(super) fn bear(&self, settings: &Settings) -> Particle {
+    fn bear_one(&self, settings: &Settings, place: ScnMatrix4, remaining_life: f32) -> Particle {
         let (at, out) = self.spot(settings);
         let shaped = self.mesh.is_some();
         let way = match settings.way {
@@ -103,24 +339,45 @@ impl Nursery {
             _ => settings.direction,
         };
         let way = spread(vector3_normalize(way), settings.spread);
-        let way = vector3_normalize(matrix4_transform_direction(self.place, way));
+        let way = vector3_normalize(matrix4_transform_direction(place, way));
+        let base_life = if settings.life.0.is_finite() {
+            settings.life.0 as f32
+        } else {
+            0.0
+        };
+        let life_shift = if settings.life.1 == 0.0 || !settings.life.1.is_finite() {
+            0.0
+        } else {
+            let sampled = varied(settings.life);
+            if sampled.is_finite() {
+                (sampled - settings.life.0) as f32
+            } else {
+                0.0
+            }
+        };
+        let initial_life = (base_life + life_shift).max(LEAST_LIFE);
+        let life = if remaining_life.is_finite() {
+            remaining_life + life_shift
+        } else {
+            0.0
+        };
         Particle {
-            at: matrix4_transform_point(self.place, at),
+            at: matrix4_transform_point(place, at),
             velocity: vector3_scale(way, varied(settings.velocity) as f32),
-            age: 0.0,
-            life: varied(settings.life).max(1e-3),
-            angle: varied(settings.angle).to_radians(),
-            spin: varied(settings.spin).to_radians(),
-            size: varied(settings.size).max(0.0),
+            life,
+            initial_life,
+            angle: varied(settings.angle).to_radians() as f32,
+            spin: varied(settings.spin).to_radians() as f32,
+            size: varied(settings.size).max(0.0) as f32,
             color: colored(settings),
             opacity: 1.0,
-            bounce: varied(settings.bounce).max(0.0),
-            friction: varied(settings.friction).clamp(0.0, 1.0),
-            mass: varied(settings.mass),
-            charge: varied(settings.charge),
+            bounce: varied(settings.bounce).max(0.0) as f32,
+            friction: varied(settings.friction).clamp(0.0, 1.0) as f32,
+            mass: varied(settings.mass) as f32,
+            charge: varied(settings.charge) as f32,
             touch: None,
-            frame: varied(settings.first_frame).max(0.0),
-            frame_rate: varied(settings.frame_rate),
+            frame: varied(settings.first_frame).max(0.0) as f32,
+            frame_rate: varied(settings.frame_rate) as f32,
         }
     }
 }

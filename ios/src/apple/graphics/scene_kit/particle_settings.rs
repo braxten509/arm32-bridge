@@ -184,6 +184,32 @@ pub(super) struct Settings {
     pub(super) along: Id,
 }
 
+/// Keeps referenced Objective-C objects from `Settings` alive for one frame step.
+pub(super) struct HeldSettings([Id; 5]);
+
+impl Drop for HeldSettings {
+    fn drop(&mut self) {
+        for object in self.0 {
+            if object != 0 {
+                counted::release(object);
+            }
+        }
+    }
+}
+
+impl Settings {
+    /// Retains all external Objective-C objects referenced by these settings until the returned guard is dropped.
+    pub(super) fn hold(&self) -> HeldSettings {
+        let objects = [self.shape, self.colliders, self.after, self.at_bumps, self.along];
+        for object in objects {
+            if object != 0 {
+                counted::retain(object);
+            }
+        }
+        HeldSettings(objects)
+    }
+}
+
 pub(super) fn real(system: Id, key: &'static str, usual: f64) -> f64 {
     property_get(system, key).map_or(usual, f64::from_bits)
 }

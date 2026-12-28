@@ -19,7 +19,7 @@ use super::math::{
 };
 use super::node::node_state_snapshot;
 use super::particle_settings::{self, courses_of, held, real, whole};
-use super::particles::{Particle, Place, Running};
+use super::particles::{Particle, Running};
 use crate::apple_objects::runtime::{self, Id};
 
 /// `SCNParticleOrientationMode`: standing upright.
@@ -56,16 +56,13 @@ fn opacity_of(node: Id) -> f64 {
 }
 
 pub(super) fn cloud_of(entry: &Running, view: View) -> Option<Cloud> {
-    let opacity = match entry.place {
-        Place::Node(node) => opacity_of(node),
-        Place::Fixed(..) => 1.0,
-    };
+    let opacity = entry.visibility(opacity_of);
     if opacity <= 0.001 {
         return None;
     }
     let system = entry.system;
     let local = held(system, "local") != 0;
-    let place = if local { entry.place.matrix() } else { MATRIX4_IDENTITY };
+    let place = if local { entry.place_matrix() } else { MATRIX4_IDENTITY };
     let blend = whole(system, "blendMode", 0);
     let mut order: Vec<(&Particle, ScnVector3)> = entry
         .particles
@@ -178,9 +175,9 @@ impl Squares {
     }
 
     fn add(&self, mesh: &mut DecodedMesh, particle: &Particle, at: ScnVector3, velocity: ScnVector3) {
-        let along = particle.age / particle.life;
+        let along = (1.0 - f64::from(particle.life) / f64::from(particle.initial_life).max(1e-6)).clamp(0.0, 1.0);
         let one = |course: &particle_settings::Course| course.at(along).map_or(1.0, |value| value[0]);
-        let half = (particle.size * one(&self.courses.size) * 0.5) as f32;
+        let half = (f64::from(particle.size) * one(&self.courses.size) * 0.5) as f32;
         let mut color = particle.color;
         if let Some(tint) = self.courses.color.at(along) {
             for (part, tint) in color.iter_mut().zip(tint) {
@@ -192,7 +189,7 @@ impl Squares {
             *part *= self.intensity as f32;
         }
         color[3] *= one(&self.courses.opacity) as f32 * particle.opacity;
-        let (sine, cosine) = (particle.angle.sin() as f32, particle.angle.cos() as f32);
+        let (sine, cosine) = (particle.angle.sin(), particle.angle.cos());
         let (right, up) = (self.view.right, self.view.up);
         let turned = |x: f32, y: f32| vector3_add(vector3_scale(right, x), vector3_scale(up, y));
         let (mut across, mut high) = (turned(cosine, sine), turned(-sine, cosine));
@@ -205,7 +202,7 @@ impl Squares {
             half_high += (f64::from(vector3_length(velocity)) * self.stretch * 0.5) as f32;
         }
         let (across, high) = (vector3_scale(across, half), vector3_scale(high, half_high));
-        let [left, top, width, height] = self.part(particle.frame);
+        let [left, top, width, height] = self.part(f64::from(particle.frame));
         let first = mesh.positions.len();
         for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let corner = vector3_add(vector3_scale(across, x), vector3_scale(high, y));

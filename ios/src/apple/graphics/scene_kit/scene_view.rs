@@ -43,6 +43,9 @@ pub(super) const AUTO_LIGHTING: &str = "scnViewAutoLighting";
 pub(super) const ANTIALIASING: &str = "scnViewAA";
 const FALLBACK_RENDER_SIZE: usize = 320;
 const VIEWPORT: [&str; 2] = ["scnViewport.w", "scnViewport.h"];
+const PARTICLE_LAST_TIME: &str = "scnParticleLastTime";
+const PARTICLE_IDLE_LIMIT: f64 = 1.0;
+const PARTICLE_FALLBACK_STEP: f64 = 1.0 / 60.0;
 
 /// Registers `SCNView` and `SCNRenderer` Objective-C classes and methods.
 pub(super) fn register() {
@@ -228,6 +231,7 @@ pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
         .unwrap_or(current_time);
     let delta = (current_time - last_time).clamp(0.0, longest);
     property_set(renderer, "scnLastTickTime", current_time.to_bits());
+    let particle_delta = particle_step_seconds(renderer, current_time);
 
     let (root_node, physics_world) = if scene != 0 {
         ensure_scene_children(scene)
@@ -248,7 +252,7 @@ pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
         step_physics_world(physics_world, root_node, delta);
     }
     if running {
-        particles::step(root_node, physics_world, delta);
+        particles::step(root_node, physics_world, particle_delta);
     }
     notify_delegate_time(delegate, "renderer:didSimulatePhysicsAtTime:", renderer, current_time);
     held_nodes::step(root_node, renderer_point_of_view(renderer, 0), delta);
@@ -321,6 +325,25 @@ fn stop_view_display_link(view: Id) {
     if existing != 0 {
         runtime::send(existing, "invalidate", &[]);
         property_set_object(view, "scnDisplayLink", 0);
+    }
+}
+
+/// Computes the renderer-owned particle step delta for `current_time`, updating the stored clock even when paused.
+fn particle_step_seconds(renderer: Id, current_time: f64) -> f64 {
+    let last_time = property_get(renderer, PARTICLE_LAST_TIME)
+        .map(f64::from_bits)
+        .unwrap_or(0.0);
+    property_set(renderer, PARTICLE_LAST_TIME, current_time.to_bits());
+    if last_time == 0.0 {
+        return 0.0;
+    }
+    let elapsed = current_time - last_time;
+    if elapsed <= 0.0 {
+        0.0
+    } else if elapsed > PARTICLE_IDLE_LIMIT {
+        PARTICLE_FALLBACK_STEP
+    } else {
+        elapsed
     }
 }
 
