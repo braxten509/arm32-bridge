@@ -2,32 +2,41 @@
 //!
 //! Used by `crate::apple::register` at startup so games can store and query passwords or keys
 //! (see `super::keychain_keys`) and inspect or retain/release toll-free bridged CF objects. The items
-//! are read and written by `super::keychain_file`.
+//! are read and written by `super::keychain_file`; those behind an access control are locked and opened
+//! by `super::keychain_sealed`, and `super::keychain_changes` adds, updates and deletes them.
 //!
-//! Uses `super::{collections, data, keychain_file, keychain_keys, plist, security, string}`,
+//! The keychain's lock is never held while the owner is being asked: a call opens what it needs, then
+//! looks at the items again.
+//!
+//! Uses `super::{collections, data, keychain_changes, keychain_file, keychain_keys, keychain_sealed, plist,
+//! security, string}`,
 //! `crate::apple::shared::counted`, `crate::apple_objects`, `crate::doors` (pictures and films), and `crate::loader::symbols`.
 //!
-//! Main parts, in order: status/key/type-ID constants, `register`, query helpers, `SecItem*` C entry
-//! points, CoreFoundation type-ID/memory functions, and tests.
+//! Main parts, in order: status/key/type-ID constants, `register`, query helpers, reading
+//! (`SecItemCopyMatching`), CoreFoundation type-ID/memory functions, and tests.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
+use super::keychain_changes::{add, delete, update};
 use super::keychain_file::{load, save, wipe_value, Item, Items};
 use super::security::access_control::{self, ACCESS_CONTROL_FLAGS_KEY};
-use super::{collections, data, keychain_keys, plist, string};
-use crate::apple::shared::counted;
+use super::{collections, data, keychain_keys, keychain_sealed, plist, string};
+use crate::apple::shared::{counted, user_check};
 use crate::apple_objects::runtime::{lock, Id};
 use crate::doors::base as doors;
 use crate::loader::symbols::{leak, Registry};
 
-const SUCCESS: i32 = 0;
-const NOT_FOUND: i32 = -25300;
-const DUPLICATE: i32 = -25299;
-const BAD_PARAMETER: i32 = -50;
+pub(super) const SUCCESS: i32 = 0;
+pub(super) const NOT_FOUND: i32 = -25300;
+pub(super) const DUPLICATE: i32 = -25299;
+pub(super) const BAD_PARAMETER: i32 = -50;
+pub(super) const AUTH_FAILED: i32 = -25293;
+/// How often a call starts over because an item changed while its owner was being asked.
+pub(super) const MOST_TRIES: usize = 3;
 
 /// Internal row identifier saved with each item so persistent references stay stable across updates.
-const ROW_KEY: &str = "gb_row";
+pub(super) const ROW_KEY: &str = "gb_row";
 
 const CONTROL_KEYS: &[&str] = &[
     "r_Data",
@@ -44,7 +53,7 @@ const CONTROL_KEYS: &[&str] = &[
 ///
 /// Every `kSecUse…` key starts with `u_`, such as the "show no password box" that a much used storage library
 /// adds before it saves.
-fn is_control(key: &str) -> bool {
+pub(super) fn is_control(key: &str) -> bool {
     CONTROL_KEYS.contains(&key) || key.starts_with("u_")
 }
 
@@ -56,7 +65,7 @@ const TYPE_DATA: usize = 20;
 const TYPE_BOOLEAN: usize = 21;
 const TYPE_NUMBER: usize = 22;
 
-static LOCK: Mutex<()> = Mutex::new(());
+pub(super) static LOCK: Mutex<()> = Mutex::new(());
 
 /// Registers `SecItem*` functions, `kSec*` string constants, and CoreFoundation type/memory calls.
 pub fn register(registry: &mut Registry) {
@@ -141,7 +150,7 @@ fn item_class(item: &Item) -> String {
     }
 }
 
-fn identity(item: &Item) -> Vec<(String, String)> {
+pub(super) fn identity(item: &Item) -> Vec<(String, String)> {
     let class = item_class(item);
     identity_keys(&class)
         .iter()
@@ -156,7 +165,7 @@ fn identity(item: &Item) -> Vec<(String, String)> {
         .collect()
 }
 
-fn query_pairs(query: Id) -> Vec<(String, Id)> {
+pub(super) fn query_pairs(query: Id) -> Vec<(String, Id)> {
     collections::dictionary_pairs(query)
         .into_iter()
         .map(|(key, value)| (string::get(key), value))
@@ -180,7 +189,7 @@ fn same_value(stored: &plist::Value, wanted: Id) -> bool {
     }
 }
 
-fn matches(item: &Item, query: &[(String, Id)]) -> bool {
+pub(super) fn matches(item: &Item, query: &[(String, Id)]) -> bool {
     let by_reference = query
         .iter()
         .filter(|(key, _)| key == "v_PersistentRef")
@@ -209,7 +218,8 @@ fn persistent_reference(item: &Item) -> Vec<u8> {
     match item.iter().find(|(key, _)| key == ROW_KEY) {
         Some((_, row)) => bytes.extend_from_slice(format!("{row:?}").as_bytes()),
         None => {
-            for (key, value) in item.iter().filter(|(key, _)| key != "v_Data") {
+            let secret = |key: &str| key == "v_Data" || key == keychain_sealed::SEALED_KEY;
+            for (key, value) in item.iter().filter(|(key, _)| !secret(key)) {
                 bytes.extend_from_slice(format!("{key}={value:?}\0").as_bytes());
             }
         }
@@ -221,7 +231,7 @@ fn persistent_reference(item: &Item) -> Vec<u8> {
 ///
 /// Advances past every saved row, every number issued in this process, and the microsecond clock
 /// so a deleted item's persistent reference never resolves to a later entry.
-fn next_row(items: &[Item]) -> i64 {
+pub(super) fn next_row(items: &[Item]) -> i64 {
     static LAST: AtomicI64 = AtomicI64::new(0);
     let rows = items
         .iter()
@@ -241,7 +251,7 @@ fn next_row(items: &[Item]) -> i64 {
     row
 }
 
-fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
+pub(super) fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
     let get = |name: &str| {
         query
             .iter()
@@ -267,7 +277,10 @@ fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
     if want_attributes || kinds > 1 {
         let mut entries: Vec<(String, plist::Value)> = if want_attributes {
             item.iter()
-                .filter(|(key, _)| key != "v_Data" && key != ROW_KEY && key != ACCESS_CONTROL_FLAGS_KEY)
+                .filter(|(key, _)| {
+                    let ours = [ROW_KEY, ACCESS_CONTROL_FLAGS_KEY, keychain_sealed::SEALED_KEY];
+                    key != "v_Data" && !ours.contains(&key.as_str())
+                })
                 .cloned()
                 .collect()
         } else {
@@ -302,196 +315,129 @@ fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
     0
 }
 
-/// Whether what a query asks back about an item can be given: its bytes and its key.
-fn may_answer(item: &Item, query: &[(String, Id)]) -> Result<(), i32> {
-    let asks = |name: &str| query.iter().any(|(key, value)| key == name && truthy(*value));
-    if asks("r_Data") {
+/// Whether what a query asks back about an opened item can be given: its bytes and its key.
+pub(super) fn may_answer(item: &Item, query: &[(String, Id)]) -> Result<(), i32> {
+    if asks(query, "r_Data") {
         keychain_keys::may_give_data(item)?;
     }
-    if asks("r_Ref") {
+    if asks(query, "r_Ref") {
         keychain_keys::may_give_reference(item)?;
     }
     Ok(())
 }
 
-extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
+fn asks(query: &[(String, Id)], name: &str) -> bool {
+    query.iter().any(|(key, value)| key == name && truthy(*value))
+}
+
+/// The items a query finds, at most `limit`, copied so that the lock is given up.
+pub(super) fn find(query: &[(String, Id)], limit: usize) -> Result<Items, i32> {
     let _guard = LOCK.lock().unwrap();
+    // `kSecUseAuthenticationUISkip` leaves out what would have to ask the owner.
+    let skips = query
+        .iter()
+        .any(|(key, value)| key == "u_AuthUI" && string::get(*value) == "u_AuthUIS");
+    let found = load()?
+        .iter()
+        .filter(|item| matches(item, query) && !(skips && keychain_keys::asks_owner(item)))
+        .take(limit)
+        .cloned()
+        .collect();
+    Ok(Items(found))
+}
+
+/// Whether every one of these items is still in the keychain as it was.
+fn are_unchanged(seen: &[Item], items: &[Item]) -> bool {
+    seen.iter()
+        .all(|seen| items.iter().any(|item| keychain_keys::is_same_item(item, seen)))
+}
+
+/// Seals the items that were saved before there was sealing, where the phone can.
+pub(super) fn seal_older(items: &mut [Item]) {
+    for item in items.iter_mut() {
+        // What can't be sealed now stays as it was: a saved item is not lost.
+        let _ = keychain_sealed::seal(item);
+    }
+}
+
+extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
     let query = query_pairs(query);
+    user_check::with_asking(keychain_keys::asking(&query), || {
+        (0..MOST_TRIES)
+            .find_map(|_| copy_once(&query, result))
+            .unwrap_or(AUTH_FAILED)
+    })
+}
+
+/// One look at what a query asks for; `None` when an item changed while the owner was being asked.
+fn copy_once(query: &[(String, Id)], result: *mut Id) -> Option<i32> {
     let all = query
         .iter()
         .any(|(key, value)| key == "m_Limit" && string::get(*value) == "m_LimitAll");
-    let items = match load() {
-        Ok(items) => items,
-        Err(code) => return code,
+    let found = match find(query, if all { usize::MAX } else { 1 }) {
+        Ok(found) => found,
+        Err(code) => return Some(code),
     };
-    let limit = if all { usize::MAX } else { 1 };
-    let found: Vec<&Item> = items.iter().filter(|item| matches(item, &query)).take(limit).collect();
     if found.is_empty() {
-        return NOT_FOUND;
+        return Some(NOT_FOUND);
     }
-    if !result.is_null() {
-        if let Err(code) = found.iter().try_for_each(|item| may_answer(item, &query)) {
-            return code;
-        }
-        let value = if all {
-            let list: Vec<Id> = found.iter().map(|item| result_for(item, &query)).collect();
-            let array = collections::array_from(&list);
-            // The array retains each element now; drop our temporary ownership.
-            list.iter().for_each(|&item| counted::release(item));
-            array
+    if result.is_null() {
+        return Some(SUCCESS);
+    }
+    let secret = asks(query, "r_Data") || asks(query, "r_Ref");
+    let mut opened = Items::default();
+    for item in found.iter() {
+        if secret && keychain_sealed::is_protected(item) {
+            match keychain_sealed::open(item) {
+                Ok(mut copy) => opened.0.append(&mut copy.0),
+                Err(code) => return Some(code),
+            }
         } else {
-            result_for(found[0], &query)
-        };
-        unsafe { *result = value };
+            opened.0.push(item.clone());
+        }
     }
-    SUCCESS
+    if let Err(code) = opened.iter().try_for_each(|item| may_answer(item, query)) {
+        return Some(code);
+    }
+    if secret && found.iter().any(keychain_sealed::is_protected) {
+        if let Err(code) = look_again(&found)? {
+            return Some(code);
+        }
+    }
+    let value = if all {
+        let list: Vec<Id> = opened.iter().map(|item| result_for(item, query)).collect();
+        let array = collections::array_from(&list);
+        // The array retains each element now; drop our temporary ownership.
+        list.iter().for_each(|&item| counted::release(item));
+        array
+    } else {
+        result_for(&opened[0], query)
+    };
+    // SAFETY: the game gave a place for the answer.
+    unsafe { *result = value };
+    Some(SUCCESS)
 }
 
-fn item_from(attributes: &[(String, Id)]) -> Result<Items, i32> {
-    let has_access_control = attributes.iter().any(|(key, _)| key == "accc");
-    let has_accessible = attributes.iter().any(|(key, _)| key == "pdmn");
-    if has_access_control && has_accessible {
-        return Err(BAD_PARAMETER);
-    }
-    let mut items = Items(vec![Vec::new()]);
-    let item = &mut items[0];
-    for (key, value) in attributes {
-        if (is_control(key) && key != "v_Data") || key == "v_Ref" {
-            continue;
-        }
-        if key == "accc" {
-            let Some((protection, flags)) = access_control::access_control_parts(*value) else {
-                return Err(BAD_PARAMETER);
-            };
-            item.push(("pdmn".into(), plist::Value::String(protection)));
-            item.push((ACCESS_CONTROL_FLAGS_KEY.into(), plist::Value::Integer(flags as i64)));
-            continue;
-        }
-        if let Some(converted) = plist::from_object(*value) {
-            item.push((key.clone(), converted));
-        }
-    }
-    Ok(items)
-}
-
-extern "C" fn add(attributes: Id, result: *mut Id) -> i32 {
+/// After the owner was asked: `None` when an item is no longer as it was seen. Older items are sealed now.
+fn look_again(seen: &[Item]) -> Option<Result<(), i32>> {
     let _guard = LOCK.lock().unwrap();
-    let attributes = query_pairs(attributes);
-    let reference = attributes
+    let mut items = match load() {
+        Ok(items) => items,
+        Err(code) => return Some(Err(code)),
+    };
+    if !are_unchanged(seen, &items) {
+        return None;
+    }
+    let before = Items(items.0.clone());
+    seal_older(&mut items);
+    let is_newly_sealed = before
         .iter()
-        .find(|(key, _)| key == "v_Ref")
-        .map(|(_, value)| *value);
-    let saved = item_from(&attributes).and_then(|mut new_items| {
-        keychain_keys::complete_item(&mut new_items[0], reference)?;
-        // Before saving: an item is not kept when what was asked back about it cannot be given.
-        if !result.is_null() {
-            may_answer(&new_items[0], &attributes)?;
-        }
-        insert(new_items)
-    });
-    match saved {
-        Ok(items) => {
-            if !result.is_null() {
-                // Return whichever representation was requested (key reference, persistent reference, etc.).
-                if let Some(saved) = items.last() {
-                    unsafe { *result = result_for(saved, &attributes) };
-                }
-            }
-            SUCCESS
-        }
-        Err(code) => code,
+        .zip(items.iter())
+        .any(|(before, after)| !keychain_keys::is_same_item(before, after));
+    if is_newly_sealed && !save(&items) {
+        crate::log!("keychain: items saved before sealing could not be written sealed");
     }
-}
-
-/// Saves new items, all or none, and gives the whole keychain with them last. Called under `LOCK`.
-///
-/// None is saved when one has the identity of an item that is there, or of another new one.
-fn insert(mut new_items: Items) -> Result<Items, i32> {
-    let mut items = load()?;
-    for mut new_item in std::mem::take(&mut new_items.0) {
-        let new_identity = identity(&new_item);
-        let is_there = items.iter().any(|item| identity(item) == new_identity);
-        // Added before the answer either way, so that it is wiped with the others.
-        new_item.push((ROW_KEY.into(), plist::Value::Integer(next_row(&items))));
-        items.push(new_item);
-        if is_there {
-            return Err(DUPLICATE);
-        }
-    }
-    if save(&items) {
-        Ok(items)
-    } else {
-        Err(BAD_PARAMETER)
-    }
-}
-
-/// Saves items the Security framework made itself, all or none, answering an `OSStatus`.
-pub(super) fn add_items(new_items: Vec<Item>) -> i32 {
-    let _guard = LOCK.lock().unwrap();
-    insert(Items(new_items)).map_or_else(|code| code, |_| SUCCESS)
-}
-
-extern "C" fn update(query: Id, changes: Id) -> i32 {
-    let _guard = LOCK.lock().unwrap();
-    let query = query_pairs(query);
-    let changes = match item_from(&query_pairs(changes)) {
-        Ok(items) => items,
-        Err(code) => return code,
-    };
-    let mut items = match load() {
-        Ok(items) => items,
-        Err(code) => return code,
-    };
-    let mut found = false;
-    for item in items.iter_mut().filter(|item| matches(item, &query)) {
-        found = true;
-        if let Err(code) = keychain_keys::check_update(item, &changes[0]) {
-            return code;
-        }
-        for (key, value) in &changes[0] {
-            match item.iter_mut().find(|(entry_key, _)| entry_key == key) {
-                Some(entry) => {
-                    wipe_value(&mut entry.1);
-                    entry.1 = value.clone();
-                }
-                None => item.push((key.clone(), value.clone())),
-            }
-        }
-    }
-    if !found {
-        return NOT_FOUND;
-    }
-    // An update may not make two items share the same primary identity.
-    let identities: Vec<_> = items.iter().map(identity).collect();
-    if (1..identities.len()).any(|i| identities[..i].contains(&identities[i])) {
-        return DUPLICATE;
-    }
-    if save(&items) {
-        SUCCESS
-    } else {
-        BAD_PARAMETER
-    }
-}
-
-extern "C" fn delete(query: Id) -> i32 {
-    let _guard = LOCK.lock().unwrap();
-    let query = query_pairs(query);
-    let mut items = match load() {
-        Ok(items) => items,
-        Err(code) => return code,
-    };
-    let (removed, kept): (Vec<Item>, Vec<Item>) = std::mem::take(&mut items.0)
-        .into_iter()
-        .partition(|item| matches(item, &query));
-    let (removed, kept) = (Items(removed), Items(kept));
-    if removed.is_empty() {
-        return NOT_FOUND;
-    }
-    if save(&kept) {
-        SUCCESS
-    } else {
-        BAD_PARAMETER
-    }
+    Some(Ok(()))
 }
 
 // ----- Core Foundation type functions -----

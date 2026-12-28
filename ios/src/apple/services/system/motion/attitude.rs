@@ -227,6 +227,43 @@ pub(super) fn heading_for_reference_frame(
     (-(attitude.yaw.to_degrees() + QUARTER_TURN_DEGREES)).rem_euclid(FULL_CIRCLE_DEGREES)
 }
 
+// A view turned a quarter turn at a time: its right and top are other edges of the phone. One turn is
+// the screen turned so that the phone's right edge is up, two is upside down, three the left edge up.
+
+/// `vector` of the phone, as a view turned by `turns` tells it.
+pub(super) fn turned(vector: Triple, turns: u8) -> Triple {
+    let (x, y) = match turns {
+        1 => (-vector.y, vector.x),
+        2 => (-vector.x, -vector.y),
+        3 => (vector.y, -vector.x),
+        _ => (vector.x, vector.y),
+    };
+    Triple { x, y, z: vector.z }
+}
+
+/// The attitude of the turned view's axes, where `state` is that of the phone's.
+pub(super) fn turned_attitude(state: AttitudeState, turns: u8) -> AttitudeState {
+    if turns == 0 {
+        return state;
+    }
+    let half = -(f64::from(turns) * QUARTER_TURN_DEGREES).to_radians() / 2.0;
+    let turn = Quaternion {
+        x: 0.0,
+        y: 0.0,
+        z: half.sin(),
+        w: half.cos(),
+    };
+    attitude_from_quaternion(multiply_quaternions(state.quaternion, turn))
+}
+
+/// The heading of the turned view's top, in degrees; a heading that is not known stays so.
+pub(super) fn turned_heading(heading: f64, turns: u8) -> f64 {
+    if heading < 0.0 {
+        return heading;
+    }
+    (heading + f64::from(turns) * QUARTER_TURN_DEGREES).rem_euclid(FULL_CIRCLE_DEGREES)
+}
+
 /// Registers the reference-counted `CMAttitude` Objective-C class and its methods.
 pub(super) fn register_attitude() {
     let attitude = define_class("CMAttitude", "NSObject", SAMPLE_INSTANCE_SIZE);

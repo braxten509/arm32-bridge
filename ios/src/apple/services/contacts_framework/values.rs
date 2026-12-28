@@ -44,7 +44,6 @@ const VALUES: &[Described] = &[
     Described {
         name: "CNPhoneNumber",
         properties: &[("stringValue", Kind::Copied)],
-        of_class: &[("phoneNumberWithStringValue:", Answer::Make(PHONE))],
         of_object: &[("initWithStringValue:", Answer::Fill(PHONE))],
         ..BARE
     },
@@ -98,6 +97,18 @@ const VALUES: &[Described] = &[
 
 pub(super) fn register() {
     describe(VALUES);
+    let number = runtime::class_named("CNPhoneNumber");
+    class_methods(number, &[("phoneNumberWithStringValue:", phone_number as usize)]);
+    methods(
+        number,
+        &[
+            ("description", phone_description as usize),
+            ("isEqual:", phones_equal as usize),
+            ("hash", phone_hash as usize),
+        ],
+    );
+    let address = runtime::class_named("CNPostalAddress");
+    methods(address, &[("description", address_description as usize)]);
     let labeled = runtime::class_named("CNLabeledValue");
     methods(
         labeled,
@@ -134,6 +145,49 @@ pub(super) fn register() {
     }
 }
 
+/// `+phoneNumberWithStringValue:`: nil of nil.
+extern "C" fn phone_number(this: Class, _: Sel, value: Id) -> Id {
+    if value == 0 {
+        return 0;
+    }
+    let made = runtime::alloc_instance(this);
+    keep_text(made, "stringValue", &string::get(value));
+    counted::autorelease(made)
+}
+
+extern "C" fn phone_description(this: Id, _: Sel) -> Id {
+    let class = string::describe_class_of(this);
+    let number = text_of(this, "stringValue");
+    string::hand_out(&format!(
+        "<{class}: {this:#x}: stringValue={number}, initialCountryCode=(nil)>"
+    ))
+}
+
+/// Numbers are equal when they are written alike.
+extern "C" fn phones_equal(this: Id, _: Sel, other: Id) -> bool {
+    let class = runtime::class_named("CNPhoneNumber");
+    other != 0
+        && runtime::send(other, "isKindOfClass:", &[class]) & 0xFF != 0
+        && text_of(this, "stringValue") == text_of(other, "stringValue")
+}
+
+extern "C" fn phone_hash(this: Id, _: Sel) -> usize {
+    let number = runtime::send(this, "stringValue", &[]);
+    runtime::send(number, "hash", &[])
+}
+
+extern "C" fn address_description(this: Id, _: Sel) -> Id {
+    let parts: Vec<String> = ADDRESS_KEYS
+        .iter()
+        .map(|&key| {
+            let shown = if key == "ISOCountryCode" { "countryCode" } else { key };
+            format!("{shown}={}", text_of(this, key))
+        })
+        .collect();
+    let class = string::describe_class_of(this);
+    string::hand_out(&format!("<{class}: {this:#x}: {}>", parts.join(", ")))
+}
+
 /// A new labeled value, owned by the caller.
 pub(super) fn labeled(label: Id, value: Id) -> Id {
     let made = runtime::alloc_instance(runtime::class_named("CNLabeledValue"));
@@ -142,7 +196,7 @@ pub(super) fn labeled(label: Id, value: Id) -> Id {
 }
 
 fn fill(object: Id, label: Id, value: Id) {
-    name_it(object);
+    name_it(object, "");
     property_set_object(object, "label", label);
     // The value is copied, as Apple's property says.
     let copy = match value {
@@ -188,7 +242,10 @@ extern "C" fn with_both(this: Id, _: Sel, label: Id, value: Id) -> Id {
 pub(super) fn readable_label(label: &str) -> String {
     match label.strip_prefix("_$!<").and_then(|rest| rest.strip_suffix(">!$_")) {
         Some("iCloud") => "iCloud".to_string(),
-        Some(inner) => inner.to_lowercase(),
+        Some(inner) => match inner.strip_suffix("FAX") {
+            Some(whose) => format!("{} fax", whose.to_lowercase()),
+            None => inner.to_lowercase(),
+        },
         None => label.to_string(),
     }
 }

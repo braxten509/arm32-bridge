@@ -71,6 +71,9 @@ pub(crate) enum MslAttribute {
     QuadgroupIndexInThreadgroup,
     QuadgroupsPerThreadgroup,
     Other(String),
+    /// An argument the variants above do not keep, as a `function_constant`'s name or a
+    /// `threadgroup`'s place. Only the lowering to AIR reads these.
+    Detail(&'static str, String),
 }
 
 /// Parsed MSL type reference (scalar, vector, matrix, texture, sampler, pointer, or struct).
@@ -171,6 +174,8 @@ pub(crate) struct MslProgram {
     pub(crate) constants: Vec<MslFunctionConstant>,
     pub(crate) samplers: Vec<MslSampler>,
     pub(crate) type_aliases: HashMap<String, MslType>,
+    /// Names given to a function's type, as for a table: the result, then the parameters.
+    pub(crate) function_types: HashMap<String, Vec<MslType>>,
     pub(crate) functions: Vec<MslFunction>,
     /// Those marked `[[visible]]` or `[[stitchable]]`, which function tables can hold.
     pub(crate) visible: Vec<String>,

@@ -1,12 +1,13 @@
 //! Keys as keychain items (`kSecClassKey`): what is stored for a `SecKeyRef`, and finding it again.
 //!
-//! Used by `super::keychain` and `super::security::key_management`. Uses `super::{collections, data,
-//! keychain, keychain_file, plist, string}`, `super::security::{keys, key_protection, access_control}`
+//! Used by `super::keychain`, `super::keychain_changes` and `super::security::key_management`. Uses `super::{collections, data,
+//! keychain_changes, keychain_file, plist, string}`, `super::security::{keys, key_protection, access_control}`
 //! and `crate::apple::shared::counted`.
 //!
 //! A stored key is its external form under `kSecValueData`, with the attributes `SecKeyCopyAttributes`
 //! would answer, so a search by tag, label, type, class or size finds it. Its protection is stored with
-//! it and asked before its bytes leave.
+//! it and asked before its bytes leave; where that asks for the owner, `super::keychain_sealed` keeps the
+//! bytes locked.
 //!
 //! Main parts, in order: names, completing a new item, storing, checking changes and answers, the key
 //! back, then reading entries.
@@ -16,8 +17,9 @@ use super::security::access_control::ACCESS_CONTROL_FLAGS_KEY;
 use super::security::key_protection::{Protection, NOT_EXPORTABLE};
 use super::security::keys::{key_item_of, make_key_item_object, Key, KeyItem};
 use super::security::keys::{CLASS_PUBLIC, TYPE_CURVE, TYPE_CURVE_OLD, TYPE_RSA};
-use super::{collections, data, keychain, plist, string};
-use crate::apple::shared::counted;
+use super::{collections, data, keychain_changes, keychain_sealed, plist, string};
+use crate::apple::shared::properties::property_get;
+use crate::apple::shared::{counted, user_check};
 use crate::apple_objects::runtime::Id;
 
 /// `kSecClassKey`.
@@ -64,7 +66,7 @@ pub(super) fn store(key_items: &[&KeyItem]) -> Result<(), i32> {
     if key_items.is_empty() {
         return Ok(());
     }
-    match keychain::add_items(key_items.iter().map(|key_item| stored_entries(key_item)).collect()) {
+    match keychain_changes::add_items(key_items.iter().map(|key_item| stored_entries(key_item)).collect()) {
         0 => Ok(()),
         status => Err(status),
     }
@@ -78,8 +80,8 @@ pub(super) fn check_update(item: &Item, changes: &Item) -> Result<(), i32> {
     if text(item, "class") != Some(CLASS_KEYS) {
         return Ok(());
     }
+    // The owner was checked by opening the item, before it comes here (`super::keychain_changes`).
     let old = Protection::from_entries(item);
-    old.check_owner()?;
     if entry(changes, "kcls").is_some() && text(changes, "kcls") != text(item, "kcls") {
         return Err(BAD_PARAMETER);
     }
@@ -90,11 +92,9 @@ pub(super) fn check_update(item: &Item, changes: &Item) -> Result<(), i32> {
         .filter(|(name, _)| name != "v_Data")
         .cloned()
         .collect();
-    let new = Protection::from_entries(&after);
-    if new.is_extractable && !old.is_extractable {
+    if Protection::from_entries(&after).is_extractable && !old.is_extractable {
         return Err(BAD_PARAMETER);
     }
-    new.check_owner()?;
     match bytes(changes, "v_Data") {
         Some(changed) if claims_key(&after) && read_key(&after, changed).is_none() => Err(DECODE_ERROR),
         _ => Ok(()),
@@ -117,6 +117,40 @@ pub(super) fn may_give_data(item: &Item) -> Result<(), i32> {
     })
 }
 
+/// Whether reading this item asks the owner something.
+pub(super) fn asks_owner(item: &Item) -> bool {
+    keychain_sealed::is_protected(item)
+}
+
+/// What a query says about asking the owner: its words, whether it may ask, and its checked `LAContext`.
+pub(super) fn asking(query: &[(String, Id)]) -> user_check::Asking {
+    let value = |name: &str| query.iter().find(|(key, _)| key == name).map_or(0, |&(_, value)| value);
+    let words = |object: Id| {
+        if object == 0 {
+            String::new()
+        } else {
+            string::get(object)
+        }
+    };
+    let context = value("u_AuthCtx");
+    let held = |key: &'static str| {
+        if context == 0 {
+            0
+        } else {
+            property_get(context, key).unwrap_or(0)
+        }
+    };
+    let mut reason = words(value("u_OpPrompt"));
+    if reason.is_empty() {
+        reason = words(held("localizedReason") as Id);
+    }
+    user_check::Asking {
+        reason,
+        silent: words(value("u_AuthUI")) == "u_AuthUIF" || held("interactionNotAllowed") != 0,
+        passed: user_check::passed(context).into_iter().collect(),
+    }
+}
+
 /// Whether a key item can be answered with a `SecKeyRef`: broken bytes are an error, not nothing.
 pub(super) fn may_give_reference(item: &Item) -> Result<(), i32> {
     let is_broken = text(item, "class") == Some(CLASS_KEYS)
@@ -133,7 +167,27 @@ pub(super) fn matches_reference(item: &Item, reference: Id) -> bool {
     let Some(key_item) = key_item_of(reference) else {
         return false;
     };
-    text(item, "class") == Some(CLASS_KEYS) && bytes(item, "v_Data") == Some(&*key_item.key.external())
+    if text(item, "class") != Some(CLASS_KEYS) {
+        return false;
+    }
+    if entry(item, keychain_sealed::SEALED_KEY).is_none() {
+        return bytes(item, "v_Data") == Some(&*key_item.key.external());
+    }
+    // Sealed bytes can't be compared: the public key's hash and the half say which key it is.
+    let named = key_item.attributes();
+    ["klbl", "kcls"].iter().all(|name| {
+        entry(item, name)
+            .zip(entry(&named, name))
+            .is_some_and(|(one, other)| is_same(one, other))
+    })
+}
+
+/// Whether two items hold the same entries with the same values.
+pub(super) fn is_same_item(one: &Item, other: &Item) -> bool {
+    one.len() == other.len()
+        && one
+            .iter()
+            .all(|(name, value)| entry(other, name).is_some_and(|kept| is_same(value, kept)))
 }
 
 /// A new `SecKeyRef` for a stored key item, or 0 when the item is none.

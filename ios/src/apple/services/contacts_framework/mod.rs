@@ -1,14 +1,23 @@
-//! Contacts: the value classes, formatting, vCards, and a contact store the player has not opened.
+//! Contacts: the value classes, formatting, vCards, and the contact store over the phone's contacts.
 //!
-//! Used by `super::register`. Uses `crate::apple::core_data`, `crate::apple::shared` and
-//! `screens::controls`. The phone's address book is not opened to iPhone games, so the store answers
-//! "denied"; contacts a game makes itself work fully.
+//! Used by `super::register`. Uses `crate::apple::core_data`,
+//! `crate::apple::shared`, `screens::controls` and `services::phone_services`. The phone's address book is
+//! opened only when the game asks and the player agrees; without a phone the store answers "denied", and
+//! contacts a game makes itself work fully.
 //!
 //! Main parts, in order: `register` and helpers the parts share.
 
+mod address_book;
+mod changes;
 mod contact;
+mod fetched;
 mod formatting;
+mod phone;
+mod phone_store;
+mod picker;
 mod predicates;
+mod record_values;
+mod saving;
 mod screen;
 mod store;
 mod values;
@@ -24,11 +33,19 @@ use crate::loader::symbols::Registry;
 pub fn register(registry: &mut Registry) {
     values::register();
     contact::register();
+    fetched::register();
     formatting::register();
     vcard::register();
     predicates::register();
     store::register(registry);
     screen::register();
+    address_book::register(registry);
+}
+
+/// Android's pickers for the two picker screens; after the tables that stand in for them without a phone.
+pub fn register_pickers() {
+    picker::register();
+    address_book::register_picker();
 }
 
 /// The text a method of an object answers, empty for none.
@@ -62,9 +79,10 @@ fn keep_text(object: Id, key: &'static str, value: &str) {
     counted::release(text);
 }
 
-/// Gives an object an identifier of its own, as each new record has.
-fn name_it(object: Id) {
+/// Gives an object an identifier of its own, as each new record has: a UUID, and for Apple's records the
+/// kind of record after it.
+fn name_it(object: Id, kind: &str) {
     let uuid = runtime::send(runtime::class_named("NSUUID"), "UUID", &[]);
-    let text = runtime::send(uuid, "UUIDString", &[]);
-    property_set_object(object, "identifier", text);
+    let text = string::get(runtime::send(uuid, "UUIDString", &[]));
+    keep_text(object, "identifier", &format!("{text}{kind}"));
 }

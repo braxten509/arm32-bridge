@@ -47,7 +47,7 @@ pub(super) fn register() {
 }
 
 extern "C" fn keys(_this: Class, _: Sel) -> Id {
-    super::autoreleased_text("CNContactVCardKeys")
+    super::fetched::descriptor("VCard", 0)
 }
 
 extern "C" fn write(_this: Class, _: Sel, contacts: Id, _error: *mut Id) -> Id {

@@ -86,8 +86,10 @@ pub mod apple {
         pub mod json;
         pub mod json_reader;
         pub mod keychain;
+        pub mod keychain_changes;
         pub mod keychain_file;
         pub mod keychain_keys;
+        pub mod keychain_sealed;
         pub mod language_data;
         pub mod locks;
         pub mod newer;

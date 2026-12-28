@@ -14,6 +14,16 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content> {
 }
 
 extension ForEach {
+    /// For the kits beside SwiftUI whose content can be repeated too.
+    @_spi(Kits) public init(
+        kitData data: Data, identifier: @escaping (Data.Element) -> ID,
+        content: @escaping (Data.Element) -> Content
+    ) {
+        self.init(data: data, content: content, identifier: identifier)
+    }
+
+    @_spi(Kits) public var kitIdentifier: (Data.Element) -> ID { return identifier }
+
     /// Apple moved this one between two of its libraries, which its full name still tells.
     @usableFromInline
     @_silgen_name("$s7SwiftUI7ForEachVAAE6create_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctFZ")

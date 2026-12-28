@@ -38,6 +38,7 @@ mod rsa_rejection;
 mod secure_transport;
 mod secure_transport_io;
 mod secure_transport_settings;
+pub mod throwaway_identity;
 pub mod trust;
 mod trust_chain;
 mod trust_extras;

@@ -21,7 +21,8 @@ use super::observations::{
 };
 use super::requests::{invoke_completion, is_supported_revision, is_unsupported_ml_request, targeted_ci_image};
 use super::{
-    write_vision_error, ERROR_INVALID_ARGUMENT, ERROR_INVALID_IMAGE, ERROR_UNSUPPORTED_REVISION, VISION_ERROR_DOMAIN,
+    write_vision_error, ERROR_INTERNAL, ERROR_INVALID_ARGUMENT, ERROR_INVALID_IMAGE, ERROR_UNSUPPORTED_REVISION,
+    VISION_ERROR_DOMAIN,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::core_image::barcodes::{descriptor_for, scan_barcodes_filtered};
@@ -108,10 +109,11 @@ fn run_requests_worker(sequence_owner: Id, request_list: &[Id], ci_image: Id) ->
             return Err(error);
         }
         if is_unsupported_ml_request(&class_name) {
+            // No neural model can be run here; Vision's own words and code for that.
             let error = extras::error(
                 VISION_ERROR_DOMAIN,
-                ERROR_UNSUPPORTED_REVISION,
-                "The requested Vision model revision is not supported on this device",
+                ERROR_INTERNAL,
+                "Could not create inference context",
             );
             property_set_object(request, "results", 0);
             invoke_completion(request, counted::autorelease(counted::retain(error)));
@@ -192,7 +194,7 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
             )
         }
         "VNDetectRectanglesRequest" => {
-            let min_size = property_get(request, "minimumSize").map_or(0.2, |bits| f32::from_bits(bits as u32) as f64);
+            let min_size = f64::from(single_setting(request, "minimumSize", 0.2));
             let max_count = property_get(request, "maximumObservations").unwrap_or(1) as usize;
             Ok(
                 detect_rectangles(&gray.pixels, gray.width, gray.height, min_size, max_count)
@@ -222,7 +224,7 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
         }
         "VNDetectContoursRequest" => {
             let dark_on_light = property_get(request, "detectsDarkOnLight").unwrap_or(1) != 0;
-            let contrast = property_get(request, "contrastAdjustment").map_or(2.0, |bits| f32::from_bits(bits as u32));
+            let contrast = single_setting(request, "contrastAdjustment", 2.0);
             let max_dimension = property_get(request, "maximumImageDimension").unwrap_or(512) as usize;
             let pivot_object = property_get(request, "contrastPivot").unwrap_or(0) as Id;
             let pivot = if pivot_object != 0 && collections::is_number(pivot_object) {
@@ -235,7 +237,7 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
             let top_level: Vec<Id> = trees
                 .into_iter()
                 .enumerate()
-                .map(|(index, tree)| instantiate_contour_tree(tree, &[index], &mut flat_all))
+                .map(|(index, tree)| instantiate_contour_tree(tree, &[index], width / height, &mut flat_all))
                 .collect();
             Ok(vec![make_contours_observation(top_level, flat_all)])
         }
@@ -291,7 +293,13 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
     }
 }
 
-fn instantiate_contour_tree(tree: ContourTree, path: &[usize], flat_all: &mut Vec<Id>) -> Id {
+// A `float` setting, which the property table keeps as the bits of a `double`.
+fn single_setting(request: Id, key: &'static str, usual: f32) -> f32 {
+    property_get(request, key).map_or(usual, |bits| f64::from_bits(bits) as f32)
+}
+
+// `shape` is the picture's width over its height.
+fn instantiate_contour_tree(tree: ContourTree, path: &[usize], shape: f64, flat_all: &mut Vec<Id>) -> Id {
     let mut children = Vec::with_capacity(tree.children.len());
     let index_path = make_index_path(path);
     let slot = flat_all.len();
@@ -299,9 +307,9 @@ fn instantiate_contour_tree(tree: ContourTree, path: &[usize], flat_all: &mut Ve
     for (child_index, child_tree) in tree.children.into_iter().enumerate() {
         let mut child_path = path.to_vec();
         child_path.push(child_index);
-        children.push(instantiate_contour_tree(child_tree, &child_path, flat_all));
+        children.push(instantiate_contour_tree(child_tree, &child_path, shape, flat_all));
     }
-    let contour = make_contour(tree.points, children, index_path);
+    let contour = make_contour(tree.points, children, index_path, shape);
     flat_all[slot] = contour;
     contour
 }

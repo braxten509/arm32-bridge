@@ -7,6 +7,7 @@
 //! Main parts, in order: `RootField` and the root table's block, `bind_resource` with each kind of
 //! resource, and the reflection of each.
 
+use super::described_buffers::describe_buffer;
 use super::entry_metadata::{argument_name, text_after};
 use super::memory::Place;
 use super::opcodes::{decoration, op, storage};
@@ -410,7 +411,7 @@ impl Translator<'_> {
             }
             _ => None,
         };
-        self.arguments.reflected.push(reflect_buffer(
+        let mut reflected = reflect_buffer(
             name.clone(),
             slot,
             shared,
@@ -418,7 +419,9 @@ impl Translator<'_> {
             shape.as_ref(),
             description.integer_after("air.arg_type_size"),
             description.integer_after("air.arg_type_align_size"),
-        ));
+        );
+        describe_buffer(self.module, description, &mut reflected);
+        self.arguments.reflected.push(reflected);
         if let Some(layout) = read_layout(description) {
             self.arguments.layouts.push((slot, layout));
         }

@@ -42,6 +42,7 @@ internal class IosPhotos(
     private val screen: PhoneScreen,
 ) : PhoneService {
     override val name = "photos"
+    override val open = setOf("access")
 
     override val permissions =
         buildList {

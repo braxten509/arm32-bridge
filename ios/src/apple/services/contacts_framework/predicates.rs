@@ -21,14 +21,24 @@ use crate::loader::symbols::{leak, lookup};
 const NAME: u64 = 1;
 const EMAIL: u64 = 2;
 const PHONE: u64 = 3;
-const IDENTIFIERS: u64 = 4;
+pub(super) const IDENTIFIERS: u64 = 4;
 const OTHER: u64 = 5;
+/// The contacts of a group, which only the store knows.
+pub(super) const GROUP: u64 = 6;
+/// What a container holds.
+pub(super) const CONTAINER: u64 = 7;
 
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 
 pub(super) fn register() {
     let predicate = define_class("GameBridgeContactPredicate", "NSPredicate", 8);
-    methods(predicate, &[("evaluateWithObject:", evaluate as usize)]);
+    methods(
+        predicate,
+        &[
+            ("evaluateWithObject:", evaluate as usize),
+            ("description", description as usize),
+        ],
+    );
     class_methods(
         runtime::class_named("CNContact"),
         &[
@@ -36,8 +46,8 @@ pub(super) fn register() {
             ("predicateForContactsMatchingEmailAddress:", by_email as usize),
             ("predicateForContactsMatchingPhoneNumber:", by_phone as usize),
             ("predicateForContactsWithIdentifiers:", by_identifiers as usize),
-            ("predicateForContactsInGroupWithIdentifier:", by_record as usize),
-            ("predicateForContactsInContainerWithIdentifier:", by_record as usize),
+            ("predicateForContactsInGroupWithIdentifier:", by_group as usize),
+            ("predicateForContactsInContainerWithIdentifier:", by_container as usize),
         ],
     );
 }
@@ -75,8 +85,54 @@ extern "C" fn by_identifiers(_this: Class, _: Sel, identifiers: Id) -> Id {
     predicate(IDENTIFIERS, identifiers)
 }
 
-extern "C" fn by_record(_this: Class, _: Sel, identifier: Id) -> Id {
-    predicate(OTHER, identifier)
+extern "C" fn by_group(_this: Class, _: Sel, identifier: Id) -> Id {
+    predicate(GROUP, identifier)
+}
+
+extern "C" fn by_container(_this: Class, _: Sel, identifier: Id) -> Id {
+    container_predicate(identifier)
+}
+
+pub(super) fn container_predicate(identifier: Id) -> Id {
+    predicate(CONTAINER, identifier)
+}
+
+/// Apple's words for the search by name; the other searches are named by their class method.
+extern "C" fn description(this: Id, _: Sel) -> Id {
+    let (kind, argument) = parts(this);
+    let selector = match kind {
+        NAME => "predicateForContactsMatchingName:",
+        EMAIL => "predicateForContactsMatchingEmailAddress:",
+        PHONE => "predicateForContactsMatchingPhoneNumber:",
+        IDENTIFIERS => "predicateForContactsWithIdentifiers:",
+        GROUP => "predicateForContactsInGroupWithIdentifier:",
+        CONTAINER => "predicateForContactsInContainerWithIdentifier:",
+        _ => "",
+    };
+    let text = match kind {
+        NAME => format!(
+            "<CNiOSABContactWithNamePredicate: {this:#x}: kind=-[CNContact {selector}], name={}, \
+             options=prefix,cd-insensitive>",
+            string::get(argument)
+        ),
+        _ => format!("<CNPredicate: {this:#x}: kind=-[CNContact {selector}]>"),
+    };
+    string::hand_out(&text)
+}
+
+/// What one of these predicates compares, and with what; `(0, 0)` for nil and `OTHER` for a game's own.
+pub(super) fn parts(predicate: Id) -> (u64, Id) {
+    if predicate == 0 {
+        return (0, 0);
+    }
+    let ours = runtime::class_named("GameBridgeContactPredicate");
+    if runtime::send(predicate, "isKindOfClass:", &[ours]) & 0xFF == 0 {
+        return (OTHER, 0);
+    }
+    (
+        property_get(predicate, "kind").unwrap_or(0),
+        property_get(predicate, "argument").unwrap_or(0) as Id,
+    )
 }
 
 /// The digits of a phone number, which is what two numbers are compared by.
@@ -121,6 +177,7 @@ extern "C" fn evaluate(this: Id, _: Sel, object: Id) -> bool {
                     digits(&text_of(number, "stringValue")) == wanted
                 })
         }
+        CONTAINER => string::get(argument) == "local",
         _ => false,
     }
 }

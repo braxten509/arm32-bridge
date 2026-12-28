@@ -7,7 +7,7 @@
 
 use super::formatting::{address_lines, full_name};
 use super::values::readable_label;
-use super::{autoreleased_text, list_of, text_of};
+use super::{list_of, text_of};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::color_of;
@@ -70,7 +70,7 @@ extern "C" fn for_contact(this: Class, _: Sel, contact: Id) -> Id {
 }
 
 extern "C" fn keys(_this: Class, _: Sel) -> Id {
-    autoreleased_text("CNContactViewControllerKeys")
+    super::fetched::descriptor("ContactViewController", 0)
 }
 
 // Every row is shown already, so there is nothing to scroll to or mark.

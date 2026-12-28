@@ -14,7 +14,7 @@
 //! `SecKeyCreateWithData`, and the calls that describe a key.
 
 use crate::apple::core_data::{collections, data, keychain_keys, string};
-use crate::apple::shared::counted;
+use crate::apple::shared::{counted, user_check};
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::key_engine;
 use crate::apple_system::secret_bytes::SecretBytes;
@@ -229,8 +229,13 @@ fn new_pair(parameters: Id) -> Result<(KeyItem, KeyItem), Refusal> {
             ));
         }
     }
-    let private_protection = protection_of(parameters, "private", in_enclave)?;
-    let public_protection = protection_of(parameters, "public", false)?;
+    // One call: both halves that ask the same are passed together.
+    let (private_protection, public_protection) = user_check::with_asking(Default::default(), || {
+        Ok((
+            protection_of(parameters, "private", in_enclave)?,
+            protection_of(parameters, "public", false)?,
+        ))
+    })?;
     let private = new_private_key(parameters)?;
     let public = private.public_key();
     let mut private = wished(parameters, "private", private);

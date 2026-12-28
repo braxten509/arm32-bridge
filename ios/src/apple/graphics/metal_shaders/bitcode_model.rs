@@ -89,6 +89,20 @@ pub(crate) enum AirConstant {
 }
 
 impl AirConstant {
+    /// The settings of a sampler written in a shader: one number in older libraries, the first of
+    /// two in newer ones.
+    pub(crate) fn sampler_settings<'a>(&self, find: impl Fn(usize) -> Option<&'a AirConstant>) -> Option<u64> {
+        match self {
+            Self::Integer { value, .. } => Some(*value as u64),
+            Self::Data { values, .. } => values.first().copied(),
+            Self::Aggregate { elements, .. } => match find(*elements.first()?) {
+                Some(Self::Integer { value, .. }) => Some(*value as u64),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Returns the LLVM type table index of this constant.
     pub(crate) fn type_index(&self) -> usize {
         match self {

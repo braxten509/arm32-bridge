@@ -61,6 +61,7 @@ mod palette_and_kmeans;
 mod patterns;
 mod pixels;
 mod processor;
+mod quad_corners;
 mod raster;
 mod raw_and_extras;
 mod recipe;

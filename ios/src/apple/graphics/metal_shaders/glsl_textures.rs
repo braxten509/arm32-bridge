@@ -5,8 +5,8 @@
 //!
 //! Main parts, in order: `TextureShape`, the second names a texture may need, and `CUBE_DIRECTION`.
 
-use super::glsl_shapes::{identifier, Scalar};
-use super::ResourceKind;
+use super::glsl_shapes::{identifier, stage_prefix, Scalar, PIXEL_SAMPLER};
+use super::{ResourceKind, SamplerChoice, ShaderStage, FIXED_SAMPLER_COUNTS_PIXELS};
 
 /// What a Metal texture type declares.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -141,6 +141,30 @@ impl TextureShape {
         match self.coordinate_lanes() + u32::from(self.has_slices()) {
             4 => format!("{coordinate}, {reference}"),
             lanes => format!("vec{}({coordinate}, {reference})", lanes + 1),
+        }
+    }
+
+    /// The coordinate as the lookup's sampler counts it. A sampler written in the shader says so
+    /// itself; of one the game binds, a uniform the drawing side sets says whether it counts
+    /// pixels, which Metal allows for two-dimensional textures.
+    pub(crate) fn coordinate_counted(
+        &self,
+        coordinate: String,
+        uniform: &str,
+        sampler: SamplerChoice,
+        stage: ShaderStage,
+    ) -> String {
+        match sampler {
+            SamplerChoice::Fixed(settings) if settings & FIXED_SAMPLER_COUNTS_PIXELS != 0 => {
+                self.coordinate_from_pixels(&coordinate, uniform)
+            }
+            SamplerChoice::Slot(slot)
+                if matches!(self.kind, ResourceKind::Texture2D | ResourceKind::Texture2DArray) =>
+            {
+                let flag = format!("{}{PIXEL_SAMPLER}{slot}", stage_prefix(stage));
+                format!("({coordinate}) / mix(vec2(1.0), vec2(textureSize({uniform}, 0).xy), {flag})")
+            }
+            _ => coordinate,
         }
     }
 

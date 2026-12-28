@@ -72,6 +72,7 @@ pub(super) struct Asked {
 fn options(features: &Features, asked: &Asked) -> SpirvOptions {
     SpirvOptions {
         float16: features.float16,
+        min_lod: features.min_lod,
         int8: features.int8,
         int16: features.int16,
         storage8: features.storage8,

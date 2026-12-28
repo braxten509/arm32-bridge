@@ -6,7 +6,8 @@
 //! Main parts, in order: `register`, the name of a contact, the lines of an address, and settings.
 
 use super::values::{address_part, ADDRESS_KEYS};
-use super::{autoreleased_text, text_of};
+use super::{autoreleased_text, fetched, text_of};
+use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::{describe, Answer, Described, Kind, BARE};
 use crate::apple::shared::object::{class_methods, methods};
@@ -15,8 +16,8 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `CNContactFormatterStylePhoneticFullName`.
 const PHONETIC: usize = 1;
-/// `CNContactSortOrderGivenName`.
-const GIVEN_NAME_ORDER: usize = 2;
+/// `CNContactSortOrderFamilyName`, the order a new iPhone has.
+const FAMILY_NAME_ORDER: usize = 3;
 
 const FORMATTERS: &[Described] = &[
     Described {
@@ -34,7 +35,7 @@ const FORMATTERS: &[Described] = &[
     Described {
         name: "CNContactsUserDefaults",
         of_class: &[("sharedDefaults", Answer::Shared)],
-        of_object: &[("sortOrder", Answer::Whole(GIVEN_NAME_ORDER as isize))],
+        of_object: &[("sortOrder", Answer::Whole(FAMILY_NAME_ORDER as isize))],
         ..BARE
     },
 ];
@@ -170,11 +171,11 @@ extern "C" fn delimiter(_this: Class, _: Sel, _contact: Id) -> Id {
 }
 
 extern "C" fn keys(_this: Class, _: Sel) -> Id {
-    autoreleased_text("CNContactFormatterKeys")
+    fetched::descriptor("Formatter", 0)
 }
 
-extern "C" fn name_keys(this: Class, selector: Sel, _style: usize) -> Id {
-    keys(this, selector)
+extern "C" fn name_keys(_this: Class, _: Sel, style: usize) -> Id {
+    fetched::descriptor("Formatter", style)
 }
 
 /// An address as it is written on a letter: street, then city, state and code, then country.
@@ -222,8 +223,10 @@ extern "C" fn attributed_address(this: Id, selector: Sel, address: Id, attribute
 extern "C" fn country(_this: Id, _: Sel) -> Id {
     let locale = runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[]);
     let code = runtime::send(locale, "countryCode", &[]);
-    if code != 0 {
-        return code;
-    }
-    autoreleased_text("US")
+    let code = if code == 0 {
+        "us".to_string()
+    } else {
+        string::get(code).to_lowercase()
+    };
+    autoreleased_text(&code)
 }

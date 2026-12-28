@@ -18,9 +18,9 @@ use super::{
 };
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::services::extras;
+use crate::apple::services::{core_location, extras};
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -509,5 +509,22 @@ pub(super) extern "C" fn point_ann_init_full(
 pub(super) extern "C" fn placemark_init(this: Id, _: Sel, coord: Coordinate) -> Id {
     property_set(this, "coordinate", coord.latitude.to_bits());
     property_set(this, "longitude", coord.longitude.to_bits());
+    let location = core_location::location_at(coord.latitude, coord.longitude);
+    property_set_new(this, "location", location);
+    // Nothing is known of the address: every part of it is empty.
+    let address = runtime::send(runtime::class_named("CNPostalAddress"), "alloc", &[]);
+    property_set_new(this, "postalAddress", runtime::send(address, "init", &[]));
+    this
+}
+
+pub(super) extern "C" fn placemark_with_dictionary(this: Id, selector: Sel, coord: Coordinate, words: Id) -> Id {
+    placemark_init(this, selector, coord);
+    property_set_object(this, "addressDictionary", words);
+    this
+}
+
+pub(super) extern "C" fn placemark_with_address(this: Id, selector: Sel, coord: Coordinate, address: Id) -> Id {
+    placemark_init(this, selector, coord);
+    property_set_object(this, "postalAddress", address);
     this
 }

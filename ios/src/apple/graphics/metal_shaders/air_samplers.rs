@@ -10,9 +10,9 @@
 
 use super::air_intrinsics::{assign_color, texture_of};
 use super::air_values::{Emitter, Operand};
-use super::bitcode_model::{AirConstant, AirGlobalValue};
+use super::bitcode_model::AirGlobalValue;
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
-use super::{ResourceKind, SamplerChoice, ShaderStage, FIXED_SAMPLER_COUNTS_PIXELS};
+use super::{ResourceKind, SamplerChoice, ShaderStage};
 
 /// One GLSL texture uniform: a Metal texture looked at in one way.
 #[derive(Clone, Debug)]
@@ -41,9 +41,9 @@ fn sampler_of(emitter: &Emitter<'_>, value_id: usize) -> Result<SamplerChoice, S
     let packed = emitter.module.globals[*index]
         .initializer
         .and_then(|initializer| emitter.find_constant(initializer));
-    match packed {
-        Some(AirConstant::Integer { value, .. }) => Ok(SamplerChoice::Fixed(*value as u64)),
-        _ => Err("a sampler written in the shader has no settings".to_string()),
+    match packed.and_then(|packed| packed.sampler_settings(|id| emitter.find_constant(id))) {
+        Some(bits) => Ok(SamplerChoice::Fixed(bits)),
+        None => Err("a sampler written in the shader has no settings".to_string()),
     }
 }
 
@@ -130,9 +130,7 @@ fn lookup(emitter: &mut Emitter<'_>, name: &str, arguments: &[usize]) -> Result<
     let mut next = if texture.depth { 3 } else { 2 };
     let mut coordinate = texture.point(&emitter.value(argument(next)?)?);
     next += 1;
-    if matches!(sampler, SamplerChoice::Fixed(bits) if bits & FIXED_SAMPLER_COUNTS_PIXELS != 0) {
-        coordinate = texture.coordinate_from_pixels(&coordinate, &uniform);
-    }
+    coordinate = texture.coordinate_counted(coordinate, &uniform, sampler, emitter.stage);
     if texture.has_slices() {
         let slice = emitter.value(argument(next)?)?;
         coordinate = texture.with_slice(&coordinate, &format!("float({slice})"));

@@ -10,6 +10,7 @@ use crate::apple::screens::controls::call_block_later_releasing;
 use crate::apple::services::extras;
 use crate::apple::shared::described::{add_coding, describe, Answer, Described, Kind, BARE};
 use crate::apple::shared::object::methods;
+use crate::apple::shared::sweeper;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `CMErrorNotAvailable`.
@@ -46,7 +47,11 @@ const RECORDS: &[Described] = &[
     Described {
         name: "CMAltitudeData",
         parent: "CMLogItem",
-        properties: &[("relativeAltitude", Kind::Strong), ("pressure", Kind::Strong)],
+        properties: &[
+            ("relativeAltitude", Kind::Strong),
+            ("pressure", Kind::Strong),
+            ("timestamp", Kind::Real(0.0)),
+        ],
         ..BARE
     },
     Described {
@@ -111,6 +116,7 @@ const RECORDS: &[Described] = &[
         name: "CMMotionActivity",
         parent: "CMLogItem",
         properties: &[
+            ("timestamp", Kind::Real(0.0)),
             ("confidence", Kind::Whole(0)),
             STARTS,
             ("unknown", Kind::Flag(false)),
@@ -293,6 +299,19 @@ pub(super) fn register() {
     for record in RECORDS {
         add_coding(record.name);
     }
+    // Made again and again while updates run.
+    for name in [
+        "CMAltitudeData",
+        "CMMotionActivity",
+        "CMPedometerData",
+        "CMPedometerEvent",
+    ] {
+        sweeper::sweep_releasing_class(runtime::class_named(name), |_| {});
+    }
+    methods(
+        runtime::class_named("CMMotionActivity"),
+        &[("init", unknown_activity as usize)],
+    );
     methods(
         runtime::class_named("CMHeadphoneMotionManager"),
         &[("startDeviceMotionUpdatesToQueue:withHandler:", refused as usize)],
@@ -318,4 +337,11 @@ extern "C" fn refused(_this: Id, _: Sel, _queue: Id, handler: usize) {
 
 extern "C" fn ask_falls(_this: Id, _: Sel, handler: usize) {
     call_block_later_releasing(handler, [DENIED as usize, 0, 0], Vec::new());
+}
+
+/// An activity nobody has filled: unknown, since the start of 2001.
+extern "C" fn unknown_activity(this: Id, _: Sel) -> Id {
+    super::answers::flag(this, "unknown", true);
+    super::answers::date(this, "startDate", 0.0);
+    this
 }

@@ -1,4 +1,6 @@
-//! Lookups whose offset is chosen as the shader runs, which Vulkan itself takes for gathers only.
+//! Lookups with a run-time offset, and the levels a shader works out for itself.
+//!
+//! Vulkan itself takes an offset chosen as the shader runs for gathers only.
 //!
 //! Used by `sampling`. Uses `sampling`'s `Lookup`, `textures` and `texture_access`.
 //!
@@ -10,7 +12,7 @@
 
 use super::opcodes::{capability, glsl, op};
 use super::sampling::{Lookup, OPERAND_LOD};
-use super::textures::Component;
+use super::textures::{Component, DIM_CUBE};
 use super::translator::{Kind, Translator};
 
 /// A lookup to be made with its offset in the coordinate.
@@ -53,12 +55,12 @@ impl Translator<'_> {
         let float = self.builder.type_f32();
         let zero = self.builder.constant_f32(0.0);
         let mut level = if let Some((across, down)) = lookup.gradients {
-            self.gradient_level(lookup, across, down)?
+            self.gradient_level(lookup, across, down, moved.coordinate)?
         } else if moved.given_level {
             let given = self.given_float(lookup.level, f32::MIN)?;
             given.ok_or("a level is missing")?
         } else if self.kind == Kind::Fragment {
-            let chosen = self.chosen_level(lookup, moved.coordinate)?;
+            let chosen = self.chosen_level(lookup, moved.coordinate, 0)?;
             match self.given_float(lookup.level, 0.0)? {
                 Some(bias) => self.builder.value(op::FLOAT_ADD, float, &[chosen, bias]),
                 None => chosen,
@@ -79,8 +81,9 @@ impl Translator<'_> {
         Ok(self.builder.glsl(glsl::NUMBER_CLAMP, float, &[level, zero, last]))
     }
 
-    /// The level the chip would choose here, rounded as the sampler rounds it.
-    fn chosen_level(&mut self, lookup: &Lookup, coordinate: u32) -> Result<u32, String> {
+    /// The level the chip would choose here: rounded as the sampler rounds it (`which` 0), or
+    /// as worked out before that (`which` 1).
+    pub(super) fn chosen_level(&mut self, lookup: &Lookup, coordinate: u32, which: u32) -> Result<u32, String> {
         self.builder.capability(capability::IMAGE_QUERY);
         let float = self.builder.type_f32();
         let pair = self.builder.type_vector(float, 2);
@@ -97,11 +100,17 @@ impl Translator<'_> {
         };
         let (image, _) = self.sampled_image(lookup.shape, lookup.texture, lookup.sampler, false)?;
         let both = self.builder.value(op::IMAGE_QUERY_LOD, pair, &[image, place]);
-        Ok(self.extract(float, both, 0))
+        Ok(self.extract(float, both, which))
     }
 
     /// The level that gradients given by the shader ask for.
-    fn gradient_level(&mut self, lookup: &Lookup, across: usize, down: usize) -> Result<u32, String> {
+    pub(super) fn gradient_level(
+        &mut self,
+        lookup: &Lookup,
+        across: usize,
+        down: usize,
+        coordinate: u32,
+    ) -> Result<u32, String> {
         let float = self.builder.type_f32();
         let word = self.builder.type_u32();
         let lanes = lookup.shape.place_lanes();
@@ -119,6 +128,8 @@ impl Translator<'_> {
                 let one = self.as_f32(one);
                 let extent = match self.builder.lanes_of(self.builder.type_of(size)) {
                     1 => size,
+                    // A cube's sides are all as wide as its first.
+                    _ if lookup.shape.dimension == DIM_CUBE => self.extract(word, size, 0),
                     _ => self.extract(word, size, lane),
                 };
                 let extent = self.builder.value(op::CONVERT_UNSIGNED_TO_FLOAT, float, &[extent]);
@@ -131,7 +142,22 @@ impl Translator<'_> {
         // Half the logarithm of the square is the logarithm of the length.
         let logarithm = self.builder.glsl(glsl::LOG2, float, &[longest]);
         let half = self.builder.constant_f32(0.5);
-        Ok(self.builder.value(op::FLOAT_MUL, float, &[logarithm, half]))
+        let level = self.builder.value(op::FLOAT_MUL, float, &[logarithm, half]);
+        if lookup.shape.dimension != DIM_CUBE {
+            return Ok(level);
+        }
+        // A step along the direction moves a face's texels by half the face's width over the
+        // direction's largest number.
+        let mut largest = self.builder.constant_f32(0.0);
+        for lane in 0..lanes {
+            let one = self.extract(float, coordinate, lane);
+            let size = self.builder.glsl(glsl::FLOAT_ABS, float, &[one]);
+            largest = self.builder.glsl(glsl::NUMBER_MAX, float, &[largest, size]);
+        }
+        let two = self.builder.constant_f32(2.0);
+        let across_face = self.builder.value(op::FLOAT_MUL, float, &[largest, two]);
+        let shrink = self.builder.glsl(glsl::LOG2, float, &[across_face]);
+        Ok(self.builder.value(op::FLOAT_SUB, float, &[level, shrink]))
     }
 
     /// One sample of a whole level, the coordinate moved by the offset in that level's texels.

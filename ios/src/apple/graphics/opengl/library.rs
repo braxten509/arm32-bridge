@@ -221,6 +221,7 @@ system! {
     glUseProgram(program: u32);
     glGetUniformLocation(program: u32, name: *const libc::c_char) -> i32;
     glUniform1i(location: i32, value: i32);
+    glUniform1f(location: i32, value: f32);
     glUniform4fv(location: i32, count: i32, values: *const f32);
     glDrawArrays(mode: Enum, first: i32, count: i32);
     glGenTextures(count: i32, out: *mut u32);

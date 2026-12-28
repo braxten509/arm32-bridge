@@ -3,7 +3,9 @@
 // Used by IosGameActivity.kt, which passes on the game's commands and the screen's life. The game's side is
 // ios/src/apple/services/phone_services, joined by ios/src/loader/android_services.rs. Uses one file for each
 // service (IosNotifications.kt, IosLinks.kt, IosSharing.kt, IosMicrophone.kt, IosPhotos.kt,
-// IosScreenRecording.kt).
+// IosScreenRecording.kt) and IosGameAnswers.kt.
+//
+// This is where a service that needs an Android permission is closed to a game whose player didn't say yes.
 //
 // To add a service, write a class that is a PhoneService and add it to the list in IosPhoneServices.start.
 // Main parts: IosServiceNatives, PhoneService, PhoneScreen (what a service gets), and IosPhoneServices.
@@ -41,6 +43,9 @@ internal interface PhoneService {
 
     /** The Android permissions it needs, asked only when the game asks to use it. */
     val permissions: List<String> get() = emptyList()
+
+    /** The commands that need no answer of the player, of a service that has permissions. */
+    val open: Set<String> get() = emptySet()
 
     /** Whether Android lets Game Bridge use it now. */
     fun allowed(screen: PhoneScreen): Boolean =
@@ -88,6 +93,9 @@ internal class PhoneScreen(
     val app: File,
     val home: File,
 ) {
+    /** What this game's player said about each service. */
+    val answers = IosGameAnswers(activity, gameId)
+
     /** The requests still owed an answer, by service. */
     private val owed = mutableSetOf<Pair<String, Long>>()
 
@@ -200,6 +208,17 @@ internal class IosPhoneServices(
                 IosPhotos(screen),
                 IosPhotosAdd(),
                 IosScreenRecording(screen),
+                IosLocation(screen),
+                IosPreciseLocation(screen),
+                IosAuthentication(screen),
+                IosContacts(screen),
+                IosContactSaving(),
+                IosCalendar(screen),
+                IosCalendarAdding(),
+                IosReminders(),
+                IosBluetooth(screen),
+                IosMotion(screen),
+                IosNearby(screen),
             )
         services = list.associateBy { it.name }
         list.forEach { it.start() }
@@ -225,10 +244,13 @@ internal class IosPhoneServices(
             return
         }
         screen.owe(name, request)
+        val given = words.split(BETWEEN_WORDS)
         if (command == "permission") {
             ask(screen, service, request)
-        } else {
-            service.command(request, command, words.split(BETWEEN_WORDS), bytes)
+        } else if (may(screen, service, command)) {
+            service.command(request, command, given, bytes)
+        } else if (request != 0L) {
+            screen.news(name, request, "cancelled")
         }
     }
 
@@ -240,8 +262,51 @@ internal class IosPhoneServices(
     ): String? {
         val screen = screen ?: return null
         val service = services[name] ?: return null
-        if (command == "allowed") return if (service.allowed(screen)) "1" else "0"
-        return service.now(command, words.split(BETWEEN_WORDS))
+        val given = words.split(BETWEEN_WORDS)
+        return when {
+            command == "allowed" -> {
+                if (service.allowed(screen)) "1" else "0"
+            }
+
+            command == "answer" -> {
+                screen.answers.of(name)
+            }
+
+            command == "keep" -> {
+                given.firstOrNull()?.takeIf { it in ANSWERS }?.let { screen.answers.keep(name, it) }
+                ""
+            }
+
+            may(screen, service, command) -> {
+                service.now(command, given)
+            }
+
+            else -> {
+                null
+            }
+        }
+    }
+
+    /** Whether this game may give this command. */
+    private fun may(
+        screen: PhoneScreen,
+        service: PhoneService,
+        command: String,
+    ): Boolean {
+        if (service.permissions.isEmpty() || command in service.open) return true
+        val said = screen.answers::allowed
+        return when {
+            // Saving contacts is asked apart from reading them.
+            service.name == "contacts" && command == "save" -> said("contacts") && said("contacts_save")
+
+            // A game that may only add to the calendar may still save; the calendar service holds it to that.
+            service.name == "calendar" && command == "save" -> said("calendar") || said("calendar_write")
+
+            // A game that may only add pictures may still save them.
+            service.name == "photos" && command == "save" -> said("photos") || said("photosadd")
+
+            else -> said(service.name)
+        }
     }
 
     private fun ask(
@@ -323,5 +388,6 @@ internal class IosPhoneServices(
     private companion object {
         const val FIRST_QUESTION = 0x5400
         const val MOST_QUESTIONS = 0x100
+        val ANSWERS = setOf(SAID_YES, "no", "never")
     }
 }

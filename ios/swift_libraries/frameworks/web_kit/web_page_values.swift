@@ -106,6 +106,9 @@ extension WebPage {
     @MainActor public struct NavigationAction {
         let wrapped: WKNavigationAction
 
+        /// The action as Objective-C has it, for the kits beside this one.
+        @_spi(Kits) public var kitAction: WKNavigationAction { wrapped }
+
         public var source: WebPage.FrameInfo {
             WebPage.FrameInfo(wrapped: wrapped.sourceFrame)
         }

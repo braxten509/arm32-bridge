@@ -2,7 +2,7 @@
 //!
 //! Used by `calls`. Uses `operators`, `memory` and `translator`. A minimum or maximum takes the
 //! number when one side is not a number, halves round away from zero, and `pow` and `atan2` answer
-//! where the SPIR-V functions say nothing.
+//! where the SPIR-V functions say nothing. Fast math's `atan2` of two zeros is no number.
 //!
 //! Main parts, in order: `float_math`, the functions that store a second answer, then each function
 //! whose answer is built here.
@@ -171,6 +171,7 @@ impl Translator<'_> {
             "pow" => self.power(first, value(1)?, false),
             "powr" => self.power(first, value(1)?, true),
             "atan2" => self.angle(first, value(1)?),
+            "fast_atan2" => self.fast_angle(first, value(1)?),
             "fmod" => self.builder.value(op::FLOAT_REM, type_id, &[first, value(1)?]),
             "fdim" => {
                 let second = value(1)?;
@@ -402,15 +403,30 @@ impl Translator<'_> {
         self.builder.value(op::SELECT, type_id, &[flat, one, answer])
     }
 
-    /// `atan2(y, x)`, with the answers for two zeros.
-    fn angle(&mut self, y: u32, x: u32) -> u32 {
+    /// Whether both of `atan2`'s numbers are zeros.
+    fn two_zeros(&mut self, y: u32, x: u32) -> u32 {
         let type_id = self.builder.type_of(y);
         let truth = self.truth_type(y);
-        let answer = self.builder.glsl(glsl::ATAN2, type_id, &[y, x]);
         let zero = self.every_float(type_id, 0.0);
         let first = self.builder.value(op::FLOAT_ORDERED_EQUAL, truth, &[y, zero]);
         let second = self.builder.value(op::FLOAT_ORDERED_EQUAL, truth, &[x, zero]);
-        let both = self.builder.value(op::LOGICAL_AND, truth, &[first, second]);
+        self.builder.value(op::LOGICAL_AND, truth, &[first, second])
+    }
+
+    /// `atan2(y, x)` as fast math has it, which is no number for two zeros.
+    fn fast_angle(&mut self, y: u32, x: u32) -> u32 {
+        let type_id = self.builder.type_of(y);
+        let answer = self.builder.glsl(glsl::ATAN2, type_id, &[y, x]);
+        let both = self.two_zeros(y, x);
+        let none = self.every_float(type_id, f64::NAN);
+        self.builder.value(op::SELECT, type_id, &[both, none, answer])
+    }
+
+    /// `atan2(y, x)`, with the answers for two zeros.
+    fn angle(&mut self, y: u32, x: u32) -> u32 {
+        let type_id = self.builder.type_of(y);
+        let answer = self.builder.glsl(glsl::ATAN2, type_id, &[y, x]);
+        let both = self.two_zeros(y, x);
         let number = match self.builder.width_of(type_id) {
             16 => Number::Half,
             _ => Number::Float,

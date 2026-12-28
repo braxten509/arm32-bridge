@@ -16,14 +16,15 @@ use std::ffi::CString;
 use super::backend::RenderPipelineSpec;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, CompiledRenderPipeline};
 use super::gles_images::{declared_image_binding, min_image_units, RenderImages};
+use super::gles_samplers::PixelFlag;
 use super::gles_symbols::{
     glDeleteProgram, glGetUniformBlockIndex, glUniformBlockBinding, target_for_resource_kind, GL_COMPUTE_SHADER,
     GL_INVALID_INDEX,
 };
 use super::gles_varyings::{align_varying_interpolation, straighten_values};
 use crate::apple::graphics::metal_shaders::{
-    ResourceKind, ShaderStage, TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX, SAMPLE_POSITIONS, STORAGE_START,
-    TARGET_LAYER, TARGET_VIEWPORT,
+    stage_prefix, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX,
+    PIXEL_SAMPLER, SAMPLE_POSITIONS, STORAGE_START, TARGET_LAYER, TARGET_VIEWPORT,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -468,6 +469,13 @@ pub(super) fn find_textures(
             sampler: binding.sampler,
             compares: binding.compares,
             levels_location: uniform_location(program, &format!("{}_levels", binding.name)),
+            pixels: match binding.sampler {
+                SamplerChoice::Slot(slot) => {
+                    let name = format!("{}{PIXEL_SAMPLER}{slot}", stage_prefix(stage));
+                    PixelFlag::of(uniform_location(program, &name), &textures)
+                }
+                _ => None,
+            },
             image_unit: None,
         };
         // A written picture's unit is fixed by its `binding` in the compiled source.

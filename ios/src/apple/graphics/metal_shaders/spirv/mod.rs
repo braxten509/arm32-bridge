@@ -15,8 +15,8 @@ use super::argument_layouts::ArgumentLayout;
 use super::bitcode_model::AirModule;
 use super::reflection::ReflectedArgument;
 use super::{
-    bitcode, metallib, ConstantEntry, ConstantValues, Origin, ResourceBinding, ShaderLibrary, ShaderStage,
-    VertexAttribute,
+    bitcode, metallib, msl_lexer, msl_parser, msl_to_air, ConstantEntry, ConstantValues, Origin, ResourceBinding,
+    ShaderLibrary, ShaderStage, VertexAttribute,
 };
 
 mod arguments;
@@ -26,6 +26,7 @@ mod constants;
 mod control_emit;
 mod control_tree;
 mod convert;
+mod described_buffers;
 mod entry;
 mod entry_metadata;
 mod function_tables;
@@ -133,6 +134,8 @@ pub struct LinkedFunction {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SpirvOptions {
     pub float16: bool,
+    /// `shaderResourceMinLod`. Without it a lookup's least level is worked out in the shader.
+    pub min_lod: bool,
     pub int8: bool,
     pub int16: bool,
     pub storage8: bool,
@@ -248,8 +251,8 @@ impl ShaderLibrary {
         constants: &ConstantValues,
         options: &SpirvOptions,
     ) -> Result<Arc<SpirvShader>, String> {
-        let Some(Origin::Archive(bytes)) = &self.origin else {
-            return Err("SPIR-V is made from compiled libraries only".to_string());
+        let Some(origin) = &self.origin else {
+            return Err("the library keeps nothing to make SPIR-V from".to_string());
         };
         let key = (name.to_string(), constants_key(constants), options.clone());
         // The lock is not held while the module is made.
@@ -258,7 +261,10 @@ impl ShaderLibrary {
             known.entry(key).or_default().clone()
         };
         cell.get_or_init(|| {
-            let made = translate(bytes, name, constants, options);
+            let made = match origin {
+                Origin::Archive(bytes) => translate(bytes, name, constants, options),
+                Origin::Source(tokens) => translate_text(tokens, name, constants, options),
+            };
             match &made {
                 Ok(shader) => keep(name, &shader.words),
                 Err(reason) => crate::log!("Metal shader {name}: no SPIR-V: {reason}"),
@@ -268,15 +274,65 @@ impl ShaderLibrary {
         .clone()
     }
 
-    /// A function's bitcode, to link into another pipeline's function tables.
+    /// What another pipeline links into its function tables: a function's bitcode, or for a library
+    /// made from text, the text and the function's name.
     pub fn function_bitcode(&self, name: &str) -> Option<Arc<[u8]>> {
-        let Some(Origin::Archive(bytes)) = &self.origin else {
-            return None;
-        };
-        let archive = metallib::parse_metallib(bytes).ok()?;
-        let found = find_bitcode(&archive, name)?;
-        Some(found.into())
+        match &self.origin {
+            Some(Origin::Archive(bytes)) => {
+                let archive = metallib::parse_metallib(bytes).ok()?;
+                let found = find_bitcode(&archive, name)?;
+                Some(found.into())
+            }
+            Some(Origin::Source(_)) => {
+                let source = self
+                    .source
+                    .as_ref()
+                    .filter(|_| self.visible.iter().any(|known| known == name))?;
+                Some(
+                    [TEXT_FUNCTION, name.as_bytes(), &[0], source.as_bytes()]
+                        .concat()
+                        .into(),
+                )
+            }
+            None => None,
+        }
     }
+}
+
+/// What a linked function taken from text begins with, where bitcode has its own magic number.
+const TEXT_FUNCTION: &[u8] = b"MSL\0";
+
+/// The module of a function a function table may hold.
+fn linked_module(bytes: &[u8]) -> Result<AirModule, String> {
+    let Some(text) = bytes.strip_prefix(TEXT_FUNCTION) else {
+        return metallib::unwrap_bitcode(bytes).and_then(bitcode::decode_bitcode);
+    };
+    let split = text
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or("a linked function has no name")?;
+    let (name, source) = (&text[..split], &text[split + 1..]);
+    let name = std::str::from_utf8(name).map_err(|_| "a linked function's name is not text")?;
+    let source = std::str::from_utf8(source).map_err(|_| "a linked function's text is damaged")?;
+    let tokens = msl_lexer::tokenize(source)?;
+    let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
+    msl_to_air::lower_visible(&program, name)
+}
+
+/// As `translate`, for a library made from text.
+fn translate_text(
+    tokens: &[msl_lexer::Token],
+    name: &str,
+    constants: &ConstantValues,
+    options: &SpirvOptions,
+) -> Result<SpirvShader, String> {
+    let program = msl_parser::parse_program(tokens, constants)?;
+    let module = msl_to_air::lower(&program, name)?;
+    let mut linked = Vec::new();
+    for function in &options.linked {
+        linked.push((function.name.clone(), linked_module(&function.bitcode)?));
+    }
+    entry::translate(&module, &linked, name, options, constants)
 }
 
 fn find_bitcode<'a>(archive: &metallib::MetallibArchive<'a>, name: &str) -> Option<&'a [u8]> {
@@ -304,7 +360,7 @@ fn translate(
     let mut linked = Vec::new();
     let mut seen = Vec::new();
     for function in &options.linked {
-        let found = decode(&function.bitcode)?;
+        let found = linked_module(&function.bitcode)?;
         add_referred(&archive, &found, &mut linked, &mut seen)?;
         linked.push((function.name.clone(), found));
     }

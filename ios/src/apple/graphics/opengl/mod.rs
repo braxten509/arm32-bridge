@@ -58,8 +58,8 @@ pub use library::{
     glGetProgramiv, glGetShaderInfoLog, glGetShaderiv, glGetString, glGetTexLevelParameteriv, glGetUniformLocation,
     glInvalidateFramebuffer, glIsEnabled, glLinkProgram, glMapBufferRange, glPixelStorei, glReadPixels,
     glRenderbufferStorageMultisample, glScissor, glShaderSource, glTexImage2D, glTexParameterf, glTexParameterfv,
-    glTexParameteri, glTexParameteriv, glTexSubImage2D, glUniform1i, glUniform4fv, glUnmapBuffer, glUseProgram,
-    glViewport, gles1_library, gles_library, required, Enum,
+    glTexParameteri, glTexParameteriv, glTexSubImage2D, glUniform1f, glUniform1i, glUniform4fv, glUnmapBuffer,
+    glUseProgram, glViewport, gles1_library, gles_library, required, Enum,
 };
 pub use shaders::move_global_initializers;
 pub(crate) use textures::upload_compressed;

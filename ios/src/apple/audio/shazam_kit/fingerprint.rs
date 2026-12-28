@@ -101,6 +101,29 @@ pub(super) fn encode_signature(peaks: &[SpectralPeak], duration: f64, frame_dura
     bytes
 }
 
+/// The part of a signature from `start` seconds on that lasts `duration`, with its own length;
+/// `None` where the signature cannot be read or the part is empty or starts past its end.
+pub(super) fn slice_signature(bytes: &[u8], start: f64, duration: f64) -> Option<(Vec<u8>, f64)> {
+    let whole = decode_signature(bytes)?;
+    if !(start >= 0.0 && duration > 0.0 && start < whole.duration) {
+        return None;
+    }
+    let step = f64::from(whole.frame_duration);
+    let first = (start / step).ceil();
+    let past = ((start + duration) / step).ceil();
+    let peaks: Vec<SpectralPeak> = whole
+        .peaks
+        .iter()
+        .filter(|peak| f64::from(peak.frame) >= first && f64::from(peak.frame) < past)
+        .map(|peak| SpectralPeak {
+            frame: peak.frame - first as u16,
+            ..*peak
+        })
+        .collect();
+    let length = duration.min(whole.duration - start);
+    Some((encode_signature(&peaks, length, whole.frame_duration), length))
+}
+
 /// Validates and decodes an `SHSIG2` signature payload; returns `None` on invalid or truncated data.
 pub(super) fn decode_signature(bytes: &[u8]) -> Option<SignatureData> {
     if bytes.len() < 24 || &bytes[0..8] != MAGIC {

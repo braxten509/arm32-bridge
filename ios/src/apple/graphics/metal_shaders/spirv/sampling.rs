@@ -170,24 +170,61 @@ impl Translator<'_> {
         let Some(offset) = lookup.offset else {
             return Ok(Offset::Unused);
         };
+        if let Some(known) = self.known_offset(offset) {
+            return Ok(match known.iter().all(|&lane| lane == 0) {
+                true => Offset::Unused,
+                false => Offset::Operand(OPERAND_CONSTANT_OFFSET, self.signed_constants(&known)),
+            });
+        }
         let value = self.value(offset)?;
-        let constant = self.find_constant(offset);
-        let zero = match constant {
-            Some(AirConstant::Zero { .. }) => true,
-            Some(AirConstant::Data { values, .. }) => values.iter().all(|&value| value == 0),
-            Some(AirConstant::Integer { value, .. }) => *value == 0,
-            _ => false,
-        };
-        Ok(if zero {
-            Offset::Unused
-        } else if constant.is_some() {
-            Offset::Operand(OPERAND_CONSTANT_OFFSET, value)
-        } else if gathers {
+        Ok(if gathers {
             self.builder.capability(capability::IMAGE_GATHER_EXTENDED);
-            Offset::Operand(OPERAND_OFFSET, value)
+            Offset::Operand(OPERAND_OFFSET, self.as_signed(value))
         } else {
             Offset::Moving(value)
         })
+    }
+
+    /// The lanes of an offset the shader writes out, as the bits they have.
+    fn known_offset(&self, value_id: usize) -> Option<Vec<u32>> {
+        Some(match self.find_constant(value_id)? {
+            AirConstant::Zero { .. } => vec![0],
+            AirConstant::Integer { value, .. } => vec![*value as u32],
+            AirConstant::Data { values, .. } => values.iter().map(|&value| value as u32).collect(),
+            AirConstant::Aggregate { elements, .. } => elements
+                .iter()
+                .map(|&element| self.constant_integer(element).map(|value| value as u32))
+                .collect::<Option<_>>()?,
+            _ => return None,
+        })
+    }
+
+    /// Offsets are read as signed numbers, so the module has to say that they are.
+    fn signed_constants(&mut self, lanes: &[u32]) -> u32 {
+        let signed = self.builder.type_int(32, true);
+        let parts: Vec<u32> = lanes
+            .iter()
+            .map(|&bits| self.builder.constant_number(signed, u64::from(bits)))
+            .collect();
+        match parts.len() {
+            1 => parts[0],
+            count => {
+                let type_id = self.builder.type_vector(signed, count as u32);
+                self.builder.constant_composite(type_id, &parts)
+            }
+        }
+    }
+
+    /// An offset chosen as the shader runs, as signed numbers of the same size.
+    fn as_signed(&mut self, value: u32) -> u32 {
+        let kind = self.builder.type_of(value);
+        let scalar = self.builder.scalar_of(kind);
+        let signed = self.builder.type_int(self.builder.width_of(scalar), true);
+        let type_id = match self.builder.lanes_of(kind) {
+            1 => signed,
+            lanes => self.builder.type_vector(signed, lanes),
+        };
+        self.bitcast(type_id, value)
     }
 
     /// A float argument, when it is not the constant `unused`.
@@ -240,7 +277,13 @@ impl Translator<'_> {
         }
         let implicit_allowed = self.kind == Kind::Fragment;
         let mut uses_implicit = false;
-        if let Some((across, down)) = lookup.gradients {
+        let least = self.given_float(lookup.least, 0.0)?;
+        // A chip that takes no least level gets a level worked out here, which is then held to it.
+        let worked_out = least.is_some() && !self.options.min_lod;
+        if let (Some((across, down)), true) = (lookup.gradients, worked_out) {
+            mask |= OPERAND_LOD;
+            operands.push(self.gradient_level(&lookup, across, down, coordinate)?);
+        } else if let Some((across, down)) = lookup.gradients {
             let (across, down) = (self.value(across)?, self.value(down)?);
             let (across, down) = (self.as_f32(across), self.as_f32(down));
             mask |= OPERAND_GRADIENT;
@@ -249,6 +292,14 @@ impl Translator<'_> {
             let level = self.given_float(lookup.level, f32::MIN)?;
             mask |= OPERAND_LOD;
             operands.push(level.ok_or("a level is missing")?);
+        } else if implicit_allowed && worked_out {
+            // The second number is the level before the sampler holds it to any limit.
+            let mut level = self.chosen_level(&lookup, coordinate, 1)?;
+            if let Some(bias) = self.given_float(lookup.level, 0.0)? {
+                level = self.builder.value(op::FLOAT_ADD, float, &[level, bias]);
+            }
+            mask |= OPERAND_LOD;
+            operands.push(level);
         } else if implicit_allowed {
             uses_implicit = true;
             if let Some(bias) = self.given_float(lookup.level, 0.0)? {
@@ -264,7 +315,7 @@ impl Translator<'_> {
             mask |= bit;
             operands.push(value);
         }
-        if let Some(least) = self.given_float(lookup.least, 0.0)? {
+        if let Some(least) = least {
             if uses_implicit || mask & OPERAND_GRADIENT != 0 {
                 self.builder.capability(capability::MIN_LOD);
                 self.needs.insert(SpirvNeeds::MIN_LOD);
@@ -275,8 +326,7 @@ impl Translator<'_> {
                 operands[0] = self.builder.glsl(glsl::NUMBER_MAX, float, &[operands[0], least]);
             }
         }
-        let compares = lookup.reference.is_some();
-        let (image, _) = self.sampled_image(shape, lookup.texture, lookup.sampler, compares)?;
+        let (image, _) = self.sampled_image(shape, lookup.texture, lookup.sampler, reference.is_some())?;
         let code = match (reference.is_some(), uses_implicit) {
             (false, true) => op::IMAGE_SAMPLE_IMPLICIT_LOD,
             (false, false) => op::IMAGE_SAMPLE_EXPLICIT_LOD,

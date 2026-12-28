@@ -292,6 +292,18 @@ private final class DrawnTextView: UIView {
     }
 }
 
+private struct TextMarkerKey: EnvironmentKey {
+    static var defaultValue: ((NSAttributedString) -> NSAttributedString)? { return nil }
+}
+
+extension EnvironmentValues {
+    /// What a kit beside SwiftUI does to the words of every text below, for instance marking links.
+    @_spi(Kits) public var kitTextMarker: ((NSAttributedString) -> NSAttributedString)? {
+        get { return self[TextMarkerKey.self] }
+        set { self[TextMarkerKey.self] = newValue }
+    }
+}
+
 extension Text: View {
     public typealias Body = Never
 
@@ -301,7 +313,12 @@ extension Text: View {
             let environment = inputs.environment
             let now = Date()
             let style = TextRunStyle(environment)
-            let attributed = text.runs(environment, style, now)
+            let marker = environment.kitTextMarker
+            func shown(_ words: NSAttributedString) -> NSAttributedString {
+                if let marker { return marker(words) }
+                return words
+            }
+            let attributed = shown(text.runs(environment, style, now))
             let node = inputs.node
             let surface = node.kept["text surface"] as? DrawnTextView ?? DrawnTextView()
             node.kept["text surface"] = surface
@@ -333,7 +350,15 @@ extension Text: View {
             }
             surface.environment = environment
             let selectable: UITextView?
-            if environment.allowsTextSelection && environment.redactionReasons.isEmpty {
+            // Marked links are tapped in the same text view that selection uses.
+            var hasMarkedLink = false
+            if marker != nil {
+                let whole = NSRange(location: 0, length: attributed.length)
+                attributed.enumerateAttribute(.link, in: whole) { link, _, _ in
+                    if link != nil { hasMarkedLink = true }
+                }
+            }
+            if (environment.allowsTextSelection || hasMarkedLink) && environment.redactionReasons.isEmpty {
                 let view = node.kept["selectable text"] as? UITextView ?? UITextView()
                 node.kept["selectable text"] = view
                 view.isEditable = false
@@ -380,7 +405,7 @@ extension Text: View {
                 }
                 var settings = environment
                 settings.textVariantWidth = Int(max(0, min(width, CGFloat(Int32.max))))
-                return text.runs(settings, style, now)
+                return shown(text.runs(settings, style, now))
             }
             func layout(_ offer: ProposedViewSize) -> DrawnText {
                 DrawnText(words(for: offer), style, environment, offer)

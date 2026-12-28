@@ -124,6 +124,10 @@ pub(super) struct Textures {
     arrays: HashMap<(u32, u32), u32>,
 }
 
+/// Where a written sampler says how it compares depths, and what it says when it compares none.
+const COMPARE_SHIFT: u32 = 16;
+const COMPARE_NONE: u64 = 8;
+
 /// The global a constant pointer leads to.
 fn global_behind(module: &AirModule, find: impl Fn(usize) -> Option<AirConstant>, value: usize) -> Option<usize> {
     let mut current = value;
@@ -188,32 +192,38 @@ impl Translator<'_> {
             };
             let bits = module.globals[*index]
                 .initializer
-                .and_then(|initializer| module.constant(initializer));
-            // The settings are one word, or newer libraries' `[2 x i64]` whose first word they are.
-            let word = |constant: &AirConstant| match constant {
-                AirConstant::Integer { value, .. } => Some(*value as u64),
-                AirConstant::Data { values, .. } => values.first().copied(),
-                _ => None,
-            };
-            let bits = match bits {
-                Some(AirConstant::Aggregate { elements, .. }) => elements
-                    .first()
-                    .and_then(|&element| module.constant(element))
-                    .and_then(word),
-                other => other.and_then(word),
-            };
+                .and_then(|initializer| module.constant(initializer))
+                .and_then(|packed| packed.sampler_settings(|id| module.constant(id)));
             let Some(bits) = bits else {
                 continue;
             };
-            let number = match self.textures.fixed_samplers.iter().position(|&known| known == bits) {
-                Some(place) => place,
-                None => {
-                    self.textures.fixed_samplers.push(bits);
-                    self.textures.fixed_samplers.len() - 1
-                }
-            };
-            self.textures.fixed_sampler_of.insert(global, number as u32);
+            let number = self.fixed_sampler_number(bits);
+            self.textures.fixed_sampler_of.insert(global, number);
         }
+    }
+
+    /// The place of a written sampler among those the module asks the pipeline to make.
+    fn fixed_sampler_number(&mut self, bits: u64) -> u32 {
+        let known = self.textures.fixed_samplers.iter().position(|&known| known == bits);
+        known.unwrap_or_else(|| {
+            self.textures.fixed_samplers.push(bits);
+            self.textures.fixed_samplers.len() - 1
+        }) as u32
+    }
+
+    /// The handle a lookup takes its sampler from. Metal lets a sampler that compares depths also
+    /// read them as they are, which Vulkan does not, so a lookup that compares nothing gets the
+    /// same sampler without the comparison.
+    fn lookup_sampler(&mut self, sampler: usize, compares: bool) -> Result<u32, String> {
+        if let SamplerChoice::Fixed(bits) = self.sampler_choice(sampler) {
+            let function = bits >> COMPARE_SHIFT & 0xF;
+            if !compares && (1..COMPARE_NONE).contains(&function) {
+                let plain = bits & !(0xF << COMPARE_SHIFT) | COMPARE_NONE << COMPARE_SHIFT;
+                let number = self.fixed_sampler_number(plain);
+                return Ok(self.fixed_sampler_handle(number));
+            }
+        }
+        self.value(sampler)
     }
 
     /// The handle of the sampler written in the shader with this number.
@@ -434,7 +444,7 @@ impl Translator<'_> {
         let image = self.image(shape, false, FORMAT_UNKNOWN, texture)?;
         let image_type = self.builder.type_of(image);
         let kind = self.builder.type_sampler();
-        let handle = self.value(sampler)?;
+        let handle = self.lookup_sampler(sampler, compares)?;
         let constant = self.sampler_choice(sampler) != SamplerChoice::Unsampled;
         let uniform = constant || self.textures.uniform.contains(&sampler);
         let pointer = self.sampler_pointer(kind, handle, uniform, compares);

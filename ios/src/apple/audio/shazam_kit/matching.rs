@@ -67,6 +67,8 @@ pub(super) fn wire_session_and_uttype() {
             ("initWithCatalog:", session_init_catalog as usize),
             ("matchSignature:", session_match_signature as usize),
             ("matchStreamingBuffer:atTime:", session_match_buffer as usize),
+            // For the Swift layer's `results`, which must not take the program's delegate's place.
+            ("gamebridgeSetWatcher:", session_set_watcher as usize),
         ],
     );
     let uttype = runtime::class_named("UTType");
@@ -298,8 +300,19 @@ extern "C" fn session_init_catalog(this: Id, _: Sel, catalog: Id) -> Id {
     this
 }
 
+extern "C" fn session_set_watcher(this: Id, _: Sel, watcher: Id) {
+    property_set_object(this, "watcher", watcher);
+}
+
+/// Those of the program's delegate and the Swift layer's watcher that answer to `selector`.
+fn listeners(session: Id, selector: &'static str) -> impl Iterator<Item = Id> {
+    ["delegate", "watcher"]
+        .into_iter()
+        .map(move |key| property_get(session, key).unwrap_or(0) as Id)
+        .filter(move |&listener| listener != 0 && runtime::responds(listener, selector))
+}
+
 fn match_signature_against_session(session: Id, signature: Id) {
-    let delegate = property_get(session, "delegate").unwrap_or(0) as Id;
     let catalog = property_get(session, "catalog").unwrap_or(0) as Id;
     let query_data = if signature != 0 {
         property_get(signature, "dataRepresentation").unwrap_or(0) as Id
@@ -340,20 +353,22 @@ fn match_signature_against_session(session: Id, signature: Id) {
             counted::autorelease(collections::array_from(&matched)),
         );
         property_set_object(match_object, "querySignature", signature);
-        if delegate != 0 && runtime::responds(delegate, "session:didFindMatch:") {
-            runtime::send(delegate, "session:didFindMatch:", &[session, match_object]);
+        for listener in listeners(session, "session:didFindMatch:") {
+            runtime::send(listener, "session:didFindMatch:", &[session, match_object]);
         }
-    } else if delegate != 0 && runtime::responds(delegate, "session:didNotFindMatchForSignature:error:") {
+    } else {
         let error = counted::autorelease(extras::error(
             SHAZAM_ERROR_DOMAIN,
             ERROR_MATCH_FAILED,
             "No matching signature found",
         ));
-        runtime::send(
-            delegate,
-            "session:didNotFindMatchForSignature:error:",
-            &[session, signature, error],
-        );
+        for listener in listeners(session, "session:didNotFindMatchForSignature:error:") {
+            runtime::send(
+                listener,
+                "session:didNotFindMatchForSignature:error:",
+                &[session, signature, error],
+            );
+        }
     }
 }
 

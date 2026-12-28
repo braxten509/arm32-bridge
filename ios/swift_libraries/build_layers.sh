@@ -26,11 +26,13 @@ ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch System XPC Foundation C
     AVFAudio VideoToolbox AVFoundation AVKit CoreMIDI CoreLocation CloudKit CoreData _CoreData_CloudKit
     SwiftData _SwiftData_CoreData GameplayKit MapKit MediaPlayer
     Photos ARKit Network CallKit CoreMotion Contacts StoreKit DataDetection PassKit AuthenticationServices
-    GameController GameKit PhotosUI WebKit
+    GameController GameKit PhotosUI WebKit MusicKit WeatherKit ShazamKit Vision BackgroundAssets GroupActivities
     SwiftUI TouchController GameSave _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI _SwiftData_SwiftUI
     ActivityKit AppIntents _AppIntents_SwiftUI _AppIntents_UIKit WidgetKit AlarmKit DeclaredAgeRange
     PermissionKit _PermissionKit_UIKit _PermissionKit_SwiftUI ImagePlayground Translation _Translation_SwiftUI
-    FoundationModels TipKit Charts)
+    FoundationModels TipKit Charts _StoreKit_SwiftUI _AVKit_SwiftUI _PhotosUI_SwiftUI _CoreLocation_SwiftUI
+    _MapKit_SwiftUI _WebKit_SwiftUI _AuthenticationServices_SwiftUI _GameController_SwiftUI _PassKit_SwiftUI
+    _CoreLocationUI_SwiftUI _CoreMotion_SwiftUI _DataDetection_SwiftUI _MusicKit_SwiftUI _GroupActivities_UIKit)
 
 # Our own files for a framework: a whole layer of ours, or what we add to one of Swift's.
 own_folder() {
@@ -68,7 +70,7 @@ prepare_darwin_parts() {
 list_swift() {
     local layer=$1 folder=$2
     if [ "$layer" = SwiftUI ]; then
-        find "$folder" -mindepth 2 -name '*.swift' ! -path '*_swiftui/*' | sort
+        find "$folder" -mindepth 2 -name '*.swift' ! -path '*_swiftui/*' ! -path '*_uikit/*' | sort
     elif [ "$layer" = System ]; then
         # swift-system's ring of waiting file calls is for Linux alone.
         find "$folder" -name '*.swift' ! -path '*/IORing/*' | sort
@@ -139,7 +141,7 @@ link_imports() {
     while read -r needed; do
         [ "$needed" != "$layer" ] && [ -e "$OUT/libraries/libswift$needed.dylib" ] || continue
         case " ${LINKS[*]} " in *"-needed-lswift$needed "*) ;; *) LINKS+=(-Xlinker "-needed-lswift$needed") ;; esac
-    done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^import \([A-Za-z_]*\)$/\1/p' | sort -u)
+    done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^\(@[A-Za-z_()]* \)*import \([A-Za-z_]*\)$/\2/p' | sort -u)
 }
 
 # Fills LINKS with the layers this one needs, by its own list. Every other name is found when
@@ -235,6 +237,8 @@ build_layer() {
             done ;;
         # The keys of encrypted archives are CryptoKit's, so CryptoKit must come first in ORDER.
         AppleArchive) [ ! -e "$OUT/modules/CryptoKit.swiftmodule" ] || own+=(-D HAS_CRYPTO_KIT) ;;
+        # These kits have no C side of their own.
+        MusicKit | WeatherKit | GroupActivities) folder=$(own_folder "$layer") own=() ;;
         # XPC's RawSpan values need lifetime rules that are still being tried out.
         XPC) folder=$(own_folder "$layer") own+=(-enable-experimental-feature Lifetimes) ;;
         # What Swift adds where a program imports both.

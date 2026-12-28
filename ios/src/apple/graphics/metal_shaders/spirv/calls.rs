@@ -152,10 +152,14 @@ impl Translator<'_> {
             "get_sample_position" => self.sample_position(result, arguments),
             "any" | "all" => self.all_or_any(result, head == "all", arguments),
             _ => {
-                let head = head
-                    .strip_prefix("fast_")
-                    .or_else(|| head.strip_prefix("precise_"))
-                    .unwrap_or(head);
+                // Fast and precise `atan2` answer differently, so the fast one keeps its name.
+                let head = match head {
+                    "fast_atan2" => head,
+                    _ => head
+                        .strip_prefix("fast_")
+                        .or_else(|| head.strip_prefix("precise_"))
+                        .unwrap_or(head),
+                };
                 let number = arguments
                     .first()
                     .and_then(|&first| self.argument_number(first))

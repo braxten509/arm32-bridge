@@ -1,4 +1,4 @@
-//! Apple services this phone lacks, as tables: nearby players, search, wallet, and places.
+//! Apple services this phone lacks, as tables: search, players nearby the old way, wallet, augmented reality and speech.
 //!
 //! Used by `super::register`. Uses `crate::apple::shared::described`, which makes the classes.
 //!
@@ -17,154 +17,11 @@ use crate::apple::shared::described::{describe, Described, Kind, BARE};
 
 const NO: isize = 0;
 const NIL: Told = Told::Whole(0);
-/// What most of these frameworks count as "the player said no".
-const DENIED: isize = 2;
-const NO_PLACES: Told = Failure("kCLErrorDomain", 2, "The network is unavailable");
-
 pub(super) fn register() {
-    for table in [NEARBY, SEARCH, OLD_NEARBY, WALLET, PLACES] {
+    for table in [SEARCH, OLD_NEARBY, WALLET, REALITY_AND_SPEECH] {
         describe(table);
     }
 }
-
-/// Players nearby: nobody is ever found.
-const NEARBY: &[Described] = &[
-    Described {
-        name: "MCPeerID",
-        properties: &[("displayName", Copied)],
-        of_object: &[("initWithDisplayName:", Fill(&["displayName"]))],
-        ..BARE
-    },
-    Described {
-        name: "MCSession",
-        properties: &[
-            ("delegate", Weak),
-            ("myPeerID", Strong),
-            ("securityIdentity", Copied),
-            ("encryptionPreference", Kind::Whole(1)),
-        ],
-        of_object: &[
-            ("initWithPeer:", Fill(&["myPeerID"])),
-            (
-                "initWithPeer:securityIdentity:encryptionPreference:",
-                Fill(&["myPeerID", "securityIdentity", "encryptionPreference"]),
-            ),
-            ("connectedPeers", EmptyList),
-            ("sendData:toPeers:withMode:error:", Whole(NO)),
-            ("disconnect", Nothing),
-            ("cancelConnectPeer:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "MCNearbyServiceAdvertiser",
-        properties: &[
-            ("delegate", Weak),
-            ("myPeerID", Strong),
-            ("discoveryInfo", Copied),
-            ("serviceType", Copied),
-        ],
-        of_object: &[
-            (
-                "initWithPeer:discoveryInfo:serviceType:",
-                Fill(&["myPeerID", "discoveryInfo", "serviceType"]),
-            ),
-            ("startAdvertisingPeer", Nothing),
-            ("stopAdvertisingPeer", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "MCNearbyServiceBrowser",
-        properties: &[("delegate", Weak), ("myPeerID", Strong), ("serviceType", Copied)],
-        of_object: &[
-            ("initWithPeer:serviceType:", Fill(&["myPeerID", "serviceType"])),
-            ("startBrowsingForPeers", Nothing),
-            ("stopBrowsingForPeers", Nothing),
-            ("invitePeer:toSession:withContext:timeout:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "MCAdvertiserAssistant",
-        properties: &[
-            ("delegate", Weak),
-            ("serviceType", Copied),
-            ("discoveryInfo", Copied),
-            ("session", Strong),
-        ],
-        of_object: &[
-            (
-                "initWithServiceType:discoveryInfo:session:",
-                Fill(&["serviceType", "discoveryInfo", "session"]),
-            ),
-            ("start", Nothing),
-            ("stop", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "MCBrowserViewController",
-        parent: "UIViewController",
-        properties: &[
-            ("delegate", Weak),
-            ("browser", Strong),
-            ("serviceType", Copied),
-            ("session", Strong),
-            ("minimumNumberOfPeers", Kind::Whole(2)),
-            ("maximumNumberOfPeers", Kind::Whole(8)),
-        ],
-        of_object: &[
-            ("initWithServiceType:session:", Fill(&["serviceType", "session"])),
-            ("initWithBrowser:session:", Fill(&["browser", "session"])),
-            (
-                "gamebridgeAnswerShown",
-                Close("delegate", "browserViewControllerWasCancelled:", NIL),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CBManager",
-        // Unsupported.
-        of_object: &[("state", Whole(2)), ("authorization", Whole(DENIED))],
-        of_class: &[("authorization", Whole(DENIED))],
-        ..BARE
-    },
-    Described {
-        name: "CBCentralManager",
-        parent: "CBManager",
-        properties: &[("delegate", Weak)],
-        of_class: &[("supportsFeatures:", Whole(NO))],
-        of_object: &[
-            ("initWithDelegate:queue:", Fill(&["delegate"])),
-            ("initWithDelegate:queue:options:", Fill(&["delegate"])),
-            ("isScanning", Whole(NO)),
-            ("scanForPeripheralsWithServices:options:", Nothing),
-            ("stopScan", Nothing),
-            ("connectPeripheral:options:", Nothing),
-            ("cancelPeripheralConnection:", Nothing),
-            ("retrievePeripheralsWithIdentifiers:", EmptyList),
-            ("retrieveConnectedPeripheralsWithServices:", EmptyList),
-        ],
-    },
-    Described {
-        name: "CBPeripheralManager",
-        parent: "CBManager",
-        properties: &[("delegate", Weak)],
-        of_class: &[("authorizationStatus", Whole(DENIED))],
-        of_object: &[
-            ("initWithDelegate:queue:", Fill(&["delegate"])),
-            ("initWithDelegate:queue:options:", Fill(&["delegate"])),
-            ("isAdvertising", Whole(NO)),
-            ("startAdvertising:", Nothing),
-            ("stopAdvertising", Nothing),
-            ("addService:", Nothing),
-            ("removeService:", Nothing),
-            ("removeAllServices", Nothing),
-        ],
-    },
-];
 
 const SEARCH: &[Described] = &[
     Described {
@@ -342,21 +199,7 @@ const WALLET: &[Described] = &[
     },
 ];
 
-const PLACES: &[Described] = &[
-    Described {
-        name: "CLGeocoder",
-        of_object: &[
-            ("isGeocoding", Whole(NO)),
-            ("cancelGeocode", Nothing),
-            ("reverseGeocodeLocation:completionHandler:", Tell(1, &[NIL, NO_PLACES])),
-            (
-                "reverseGeocodeLocation:preferredLocale:completionHandler:",
-                Tell(2, &[NIL, NO_PLACES]),
-            ),
-            ("geocodeAddressString:completionHandler:", Tell(1, &[NIL, NO_PLACES])),
-        ],
-        ..BARE
-    },
+const REALITY_AND_SPEECH: &[Described] = &[
     Described {
         name: "ARConfiguration",
         properties: &[

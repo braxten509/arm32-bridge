@@ -15,6 +15,9 @@ public struct _GraphValue<Value>: Equatable {
 
     init(_ value: Value) { self.value = value }
 
+    /// For the kits beside SwiftUI that make content of their own from a graph value.
+    @_spi(Kits) public var kitValue: Value { return value }
+
     public subscript<Part>(keyPath: KeyPath<Value, Part>) -> _GraphValue<Part> {
         return _GraphValue<Part>(value[keyPath: keyPath])
     }

@@ -13,6 +13,11 @@ public struct ContainerBackgroundPlacement: Hashable, Sendable {
     public static var _gamebridgeWidget: Self { return Self(kind: 2) }
     /// The background of an entity's card, which _AppIntents_SwiftUI names `.cardSnippet`.
     public static var _gamebridgeCardSnippet: Self { return Self(kind: 3) }
+
+    private init(kind: Int) { self.kind = kind }
+
+    /// A place of a kit beside SwiftUI; `number` is 4 or more and its own.
+    @_spi(Kits) public init(number: Int) { kind = number }
 }
 
 @usableFromInline

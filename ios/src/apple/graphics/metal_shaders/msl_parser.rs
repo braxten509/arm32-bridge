@@ -33,6 +33,21 @@ pub(crate) struct Parser<'a> {
 }
 
 /// Parses a slice of MSL tokens into an `MslProgram`, with the constants the game gives.
+/// One expression written as text, such as a template's number or an array's length.
+pub(super) fn expression_from_text(text: &str) -> Option<MslExpression> {
+    let tokens = super::msl_lexer::tokenize(text).ok()?;
+    let mut parser = Parser {
+        tokens: &tokens,
+        cursor: 0,
+        known_types: HashSet::new(),
+        constants: HashMap::new(),
+        given: &ConstantValues::default(),
+        depth: 0,
+    };
+    let read = parser.parse_expression().ok()?;
+    parser.at_eof().then_some(read)
+}
+
 pub(crate) fn parse_program(tokens: &[Token], given: &ConstantValues) -> Result<MslProgram, String> {
     let mut parser = Parser {
         tokens,
@@ -231,11 +246,36 @@ impl<'a> Parser<'a> {
         let alias = self.expect_ident()?;
         if self.eat(&TokenKind::Assign) {
             let target = self.parse_type()?;
+            if self.peek().kind == TokenKind::LParen {
+                self.parse_function_type(program, &alias, &target);
+            }
             self.known_types.insert(alias.clone());
             program.type_aliases.insert(alias, target);
         }
         self.eat(&TokenKind::Semicolon);
         Ok(())
+    }
+
+    /// Keeps the parameters of `using F = float(float2);`; what cannot be read is left alone.
+    fn parse_function_type(&mut self, program: &mut MslProgram, alias: &str, result: &MslType) {
+        let start = self.cursor;
+        self.advance();
+        let mut types = vec![result.clone()];
+        while self.peek().kind != TokenKind::RParen && !self.at_eof() {
+            self.parse_qualifiers();
+            let Ok(parameter) = self.parse_type() else {
+                self.cursor = start;
+                return;
+            };
+            types.push(parameter);
+            // A parameter's name may be given, and says nothing.
+            while !matches!(self.peek().kind, TokenKind::Comma | TokenKind::RParen) && !self.at_eof() {
+                self.advance();
+            }
+            self.eat(&TokenKind::Comma);
+        }
+        self.advance();
+        program.function_types.insert(alias.to_string(), types);
     }
 
     fn parse_typedef(&mut self, program: &mut MslProgram) -> Result<(), String> {

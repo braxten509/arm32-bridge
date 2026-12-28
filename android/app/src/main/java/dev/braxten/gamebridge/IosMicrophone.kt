@@ -38,6 +38,7 @@ internal object IosMicrophoneNatives {
 internal class IosMicrophone : PhoneService {
     override val name = "microphone"
     override val permissions = listOf(Manifest.permission.RECORD_AUDIO)
+    override val open = setOf("stop")
 
     /** What the game wants: the source to record from, or null while nothing is to be recorded. */
     private var source: Int? = null

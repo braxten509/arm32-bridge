@@ -12,7 +12,7 @@ use super::opcodes::{capability, mode, model, op};
 use super::translator::{Kind, Translator};
 use super::{SpirvNeeds, SpirvOptions, SpirvShader};
 use crate::apple::graphics::metal_shaders::air_metadata::{function_constant, Description};
-use crate::apple::graphics::metal_shaders::bitcode_model::{AirFunction, AirModule, AirType};
+use crate::apple::graphics::metal_shaders::bitcode_model::{AirConstant, AirFunction, AirModule, AirType};
 use crate::apple::graphics::metal_shaders::{ConstantValues, ShaderStage};
 
 /// The definition of `name`: a lone definition under another name can only be the entry.
@@ -57,7 +57,12 @@ pub(super) fn translate<'a>(
 impl Translator<'_> {
     /// The bytes the game gave for the constant in a global, when it gave any.
     pub(super) fn function_constant_bytes(&self, value_id: usize) -> Result<Option<Vec<u8>>, String> {
-        let Some(constant) = function_constant(self.module, value_id) else {
+        // A question about a constant may name it through a cast of its address.
+        let mut global = value_id;
+        while let Some(&AirConstant::Cast { operand, .. }) = self.find_constant(global) {
+            global = operand;
+        }
+        let Some(constant) = function_constant(self.module, global) else {
             return Ok(None);
         };
         Ok(self

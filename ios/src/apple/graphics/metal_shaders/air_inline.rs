@@ -219,7 +219,7 @@ fn replace_value(function: &mut AirFunction, old: usize, new: usize) {
 }
 
 /// Every value an instruction names, its own result among them.
-fn each_value(instruction: &mut AirInstruction, mut work: impl FnMut(&mut usize)) {
+pub(super) fn each_value(instruction: &mut AirInstruction, mut work: impl FnMut(&mut usize)) {
     use AirInstruction::*;
     match instruction {
         BinaryOp {

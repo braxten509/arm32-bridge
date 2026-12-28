@@ -48,6 +48,8 @@ pub(super) struct ContourData {
     pub(super) points: Vec<[f32; 2]>,
     pub(super) children: Vec<Id>,
     pub(super) index_path: Id,
+    /// Width over height of the picture the outline was traced on.
+    pub(super) shape: f64,
 }
 
 pub(super) static CONTOURS: Mutex<Option<HashMap<Id, ContourData>>> = Mutex::new(None);
@@ -190,6 +192,7 @@ pub(super) fn register() {
             ("normalizedPoints", contour_normalized_points as usize),
             ("normalizedPath", contour_normalized_path as usize),
             ("aspectRatio", contour_aspect_ratio as usize),
+            ("gamebridgeImageShape", contour_shape as usize),
             ("childContourCount", contour_child_count as usize),
             ("childContours", contour_children as usize),
             ("childContourAtIndex:error:", contour_child_at as usize),
@@ -225,7 +228,7 @@ pub(super) fn register() {
 }
 
 /// Creates a retained `VNContour` holding `points` and child contours.
-pub(super) fn make_contour(points: Vec<[f32; 2]>, children: Vec<Id>, index_path: Id) -> Id {
+pub(super) fn make_contour(points: Vec<[f32; 2]>, children: Vec<Id>, index_path: Id, shape: f64) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("VNContour"));
     let kept_path = if index_path != 0 {
         counted::retain(index_path)
@@ -243,6 +246,7 @@ pub(super) fn make_contour(points: Vec<[f32; 2]>, children: Vec<Id>, index_path:
                 points,
                 children: kept_children,
                 index_path: kept_path,
+                shape,
             },
         );
     counted::track(object, free_contour);
@@ -257,6 +261,20 @@ pub(super) fn contour_points_of(object: Id) -> Option<Vec<[f32; 2]>> {
         .as_ref()?
         .get(&object)
         .map(|data| data.points.clone())
+}
+
+/// The width over height of the picture a `VNContour` was traced on; 1 for one that is not known.
+pub(super) fn contour_shape_of(object: Id) -> f64 {
+    CONTOURS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&object))
+        .map_or(1.0, |data| data.shape)
+}
+
+extern "C" fn contour_shape(this: Id, _: Sel) -> f64 {
+    contour_shape_of(this)
 }
 
 fn free_contour(object: Id) {
@@ -585,8 +603,13 @@ extern "C" fn contour_polygon(this: Id, _: Sel, epsilon: f32, error_out: *mut Id
         write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "invalid contour");
         return 0;
     };
-    let simplified = douglas_peucker(&points, epsilon.max(0.0));
-    make_contour(simplified, Vec::new(), 0)
+    // An outline is closed: simplify the way round, back to the first point.
+    let mut round = points;
+    if round.len() > 2 && round.first() != round.last() {
+        round.push(round[0]);
+    }
+    let simplified = douglas_peucker(&round, epsilon.max(0.0));
+    make_contour(simplified, Vec::new(), 0, contour_shape_of(this))
 }
 
 fn douglas_peucker(points: &[[f32; 2]], epsilon: f32) -> Vec<[f32; 2]> {
