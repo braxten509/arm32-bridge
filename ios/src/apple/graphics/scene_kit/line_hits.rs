@@ -11,7 +11,7 @@
 //! the line against a box and a triangle.
 
 use super::bending::{bends, mesh_now};
-use super::geometry::{geometry_bounds, DecodedMesh};
+use super::geometry::{geometry_bounds, geometry_effective_material_count, DecodedMesh};
 use super::math::{
     matrix4_multiply, matrix4_transform_direction, matrix4_transform_point, matrix4_transpose, matrix4_try_invert,
     vector3_add, vector3_cross, vector3_dot, vector3_length, vector3_normalize, vector3_scale, vector3_sub, ScnMatrix4,
@@ -20,11 +20,12 @@ use super::math::{
 use super::node::node_world_matrix;
 use super::node_hierarchy::walk_subtree;
 use super::physics::{make_hit_test_result, HitTestState};
+use super::primitive_meshes::map_box_hit;
 use super::scene_names::{bits_option, flag_option, option};
 use super::scene_queries::{unproject_screen_point, CameraMatrices};
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime::Id;
+use crate::apple_objects::runtime::{self, Id};
 
 const CLOSEST: usize = 0;
 const ALL: usize = 1;
@@ -182,10 +183,14 @@ fn node_hits(search: &Search, line: &Line, node: Id, geometry: Id) -> Vec<(f32, 
         };
         let [from, to] = ends(into_mesh);
         // Told in the mesh's own space, so a mirrored node keeps its front sides, as when it is drawn.
-        (
-            met_mesh(&mesh, from, vector3_sub(to, from), search.front_only),
-            into_mesh,
-        )
+        let mut hits = met_mesh(&mesh, from, vector3_sub(to, from), search.front_only);
+        if runtime::is_kind_of(geometry, runtime::class_named("SCNBox")) {
+            let material_count = geometry_effective_material_count(geometry);
+            for hit in &mut hits {
+                (hit.part, hit.face) = map_box_hit(&mesh.element_triangles, material_count, hit.part, hit.face);
+            }
+        }
+        (hits, into_mesh)
     };
     // A direction square to a surface stays square to it when turned the other way round.
     let [normal_out, normal_in] = [into_mesh, matrix4_multiply(world, into_mesh)].map(matrix4_transpose);
@@ -245,6 +250,9 @@ fn met_box(from: ScnVector3, along: ScnVector3, low: ScnVector3, high: ScnVector
     ];
     let (mut enters, mut leaves, mut normal) = (0.0f32, 1.0f32, vector3_scale(along, -1.0));
     for (start, slope, low, high, axis) in axes {
+        if !low.is_finite() || !high.is_finite() || low > high {
+            return None;
+        }
         if slope == 0.0 {
             if start < low || start > high {
                 return None;
@@ -278,6 +286,12 @@ fn met_triangle(
     corners: [ScnVector3; 3],
     front_only: bool,
 ) -> Option<(f32, f32, f32)> {
+    if !corners
+        .iter()
+        .all(|point| point.x.is_finite() && point.y.is_finite() && point.z.is_finite())
+    {
+        return None;
+    }
     let wide = |vector: ScnVector3| [vector.x, vector.y, vector.z].map(f64::from);
     let minus = |one: [f64; 3], other: [f64; 3]| [0, 1, 2].map(|axis| one[axis] - other[axis]);
     let dot = |one: [f64; 3], other: [f64; 3]| (0..3).map(|axis| one[axis] * other[axis]).sum::<f64>();

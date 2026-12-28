@@ -2,30 +2,23 @@
 //!
 //! Used by `super::register` to define `SCNBox`, `SCNSphere`, `SCNPlane`, `SCNCylinder`,
 //! `SCNCone`, `SCNCapsule`, `SCNTorus`, `SCNPyramid`, `SCNFloor`, `SCNTube`, and `SCNText`.
-//! Rebuilds each primitive's real triangle mesh via `super::primitive_meshes` on creation and resize.
+//! Rebuilds each primitive's real triangle mesh via `super::shape_pieces` on creation and resize.
 //!
-//! Uses `super::{geometry, primitive_meshes, shape_pieces}`, `crate::apple::shared::{counted, object,
-//! properties}`, and `crate::apple_objects::runtime`.
+//! Uses `super::{extrusions, round_meshes, shape_pieces}`, `crate::apple::shared::{counted,
+//! object, properties}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: instance-size constant, `register`, property/rebuild helpers, and
+//! Main parts, in order: instance-size constant, `register`, dimension-accessor macro, and
 //! Objective-C constructors and dimension accessors for all 11 primitive classes.
 
 use super::extrusions::{rebuild_text, LETTER_SIZE};
-use super::geometry::set_procedural_mesh;
-use super::primitive_meshes::{
-    build_box_mesh, build_capsule_mesh, build_floor_mesh, build_frustum_mesh, build_plane_mesh, build_pyramid_mesh,
-    build_sphere_mesh, build_torus_mesh, build_tube_mesh, DEFAULT_CAP_SEGMENTS, DEFAULT_PIPE_SEGMENTS,
-    DEFAULT_RADIAL_SEGMENTS, DEFAULT_RING_SEGMENTS, DEFAULT_SPHERE_SEGMENTS,
-};
+use super::round_meshes::{DEFAULT_RADIAL_SEGMENTS, DEFAULT_SPHERE_SEGMENTS};
 use super::shape_pieces::{
-    self, read_f64, read_isize, read_segments, write_f64, CAPSULE_CAP_SEGMENTS, CAPSULE_SEGMENTS, CHAMFER_SEGMENTS,
-    CONE_SEGMENTS, CORNER_SEGMENTS, DEFAULT_CHAMFER_SEGMENTS, DEFAULT_CORNER_SEGMENTS, HEIGHT_PIECES, LENGTH_PIECES,
-    TORUS_PIPE_SEGMENTS, TORUS_RING_SEGMENTS, TUBE_SEGMENTS, WIDTH_PIECES,
+    self, read_f64, read_isize, rebuild_box, rebuild_capsule, rebuild_cone, rebuild_cylinder, rebuild_floor,
+    rebuild_plane, rebuild_pyramid, rebuild_sphere, rebuild_torus, rebuild_tube, write_f64,
 };
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_set};
-use crate::apple::shared::stored_settings::stored_settings;
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const PRIMITIVE_INSTANCE_SIZE: usize = 8;
@@ -51,7 +44,6 @@ pub(super) fn register() {
             ("setChamferRadius:", box_set_chamfer_radius as usize),
         ],
     );
-    stored_settings(box_class, &[WIDTH_PIECES, HEIGHT_PIECES, LENGTH_PIECES]);
 
     let sphere_class = define_class("SCNSphere", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(sphere_class, &[("sphereWithRadius:", sphere_create as usize)]);
@@ -82,7 +74,6 @@ pub(super) fn register() {
             ("setCornerRadius:", plane_set_corner_radius as usize),
         ],
     );
-    stored_settings(plane_class, &[WIDTH_PIECES, HEIGHT_PIECES]);
 
     let cylinder_class = define_class("SCNCylinder", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(
@@ -101,7 +92,6 @@ pub(super) fn register() {
             ("setRadialSegmentCount:", cylinder_set_radial_segments as usize),
         ],
     );
-    stored_settings(cylinder_class, &[HEIGHT_PIECES]);
 
     let cone_class = define_class("SCNCone", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(
@@ -120,7 +110,6 @@ pub(super) fn register() {
             ("setHeight:", cone_set_height as usize),
         ],
     );
-    stored_settings(cone_class, &[HEIGHT_PIECES]);
 
     let capsule_class = define_class("SCNCapsule", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(
@@ -137,7 +126,6 @@ pub(super) fn register() {
             ("setHeight:", capsule_set_height as usize),
         ],
     );
-    stored_settings(capsule_class, &[HEIGHT_PIECES]);
 
     let torus_class = define_class("SCNTorus", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(
@@ -172,7 +160,6 @@ pub(super) fn register() {
             ("setLength:", pyramid_set_length as usize),
         ],
     );
-    stored_settings(pyramid_class, &[WIDTH_PIECES, HEIGHT_PIECES, LENGTH_PIECES]);
 
     let floor = define_class("SCNFloor", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(floor, &[("floor", floor_create as usize)]);
@@ -182,6 +169,10 @@ pub(super) fn register() {
             ("init", floor_init as usize),
             ("reflectivity", floor_reflectivity as usize),
             ("setReflectivity:", floor_set_reflectivity as usize),
+            ("width", floor_width as usize),
+            ("setWidth:", floor_set_width as usize),
+            ("length", floor_length as usize),
+            ("setLength:", floor_set_length as usize),
         ],
     );
 
@@ -202,7 +193,6 @@ pub(super) fn register() {
             ("setHeight:", tube_set_height as usize),
         ],
     );
-    stored_settings(tube, &[HEIGHT_PIECES]);
 
     let text = define_class("SCNText", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(text, &[("textWithString:extrusionDepth:", text_create as usize)]);
@@ -231,107 +221,6 @@ macro_rules! dimension_accessor {
             $rebuild(this);
         }
     };
-}
-
-pub(super) fn rebuild_box(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_box_mesh(
-            read_f64(this, "scnBoxWidth", 1.0) as f32,
-            read_f64(this, "scnBoxHeight", 1.0) as f32,
-            read_f64(this, "scnBoxLength", 1.0) as f32,
-            read_f64(this, "scnBoxChamfer", 0.0) as f32,
-            read_segments(this, CHAMFER_SEGMENTS, DEFAULT_CHAMFER_SEGMENTS),
-        ),
-    );
-}
-
-fn rebuild_sphere(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_sphere_mesh(
-            read_f64(this, "scnSphereRadius", 0.5) as f32,
-            read_isize(this, "scnSphereSegments", DEFAULT_SPHERE_SEGMENTS).max(3) as usize,
-        ),
-    );
-}
-
-pub(super) fn rebuild_plane(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_plane_mesh(
-            read_f64(this, "scnPlaneWidth", 1.0) as f32,
-            read_f64(this, "scnPlaneHeight", 1.0) as f32,
-            read_f64(this, "scnPlaneCornerRadius", 0.0) as f32,
-            read_segments(this, CORNER_SEGMENTS, DEFAULT_CORNER_SEGMENTS),
-        ),
-    );
-}
-
-fn rebuild_cylinder(this: Id) {
-    let radius = read_f64(this, "scnCylinderRadius", 0.5) as f32;
-    let height = read_f64(this, "scnCylinderHeight", 1.0) as f32;
-    let segments = read_isize(this, "scnCylinderSegments", DEFAULT_RADIAL_SEGMENTS).max(3) as usize;
-    set_procedural_mesh(this, build_frustum_mesh(radius, radius, height, segments));
-}
-
-pub(super) fn rebuild_cone(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_frustum_mesh(
-            read_f64(this, "scnConeTopRadius", 0.0) as f32,
-            read_f64(this, "scnConeBottomRadius", 0.5) as f32,
-            read_f64(this, "scnConeHeight", 1.0) as f32,
-            read_segments(this, CONE_SEGMENTS, DEFAULT_RADIAL_SEGMENTS),
-        ),
-    );
-}
-
-pub(super) fn rebuild_capsule(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_capsule_mesh(
-            read_f64(this, "scnCapsuleRadius", 0.5) as f32,
-            read_f64(this, "scnCapsuleHeight", 2.0) as f32,
-            read_segments(this, CAPSULE_SEGMENTS, DEFAULT_RADIAL_SEGMENTS),
-            read_segments(this, CAPSULE_CAP_SEGMENTS, DEFAULT_CAP_SEGMENTS),
-        ),
-    );
-}
-
-pub(super) fn rebuild_torus(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_torus_mesh(
-            read_f64(this, "scnTorusRingRadius", 0.5) as f32,
-            read_f64(this, "scnTorusPipeRadius", 0.25) as f32,
-            read_segments(this, TORUS_RING_SEGMENTS, DEFAULT_RING_SEGMENTS),
-            read_segments(this, TORUS_PIPE_SEGMENTS, DEFAULT_PIPE_SEGMENTS),
-        ),
-    );
-}
-
-fn rebuild_pyramid(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_pyramid_mesh(
-            read_f64(this, "scnPyramidWidth", 1.0) as f32,
-            read_f64(this, "scnPyramidHeight", 1.0) as f32,
-            read_f64(this, "scnPyramidLength", 1.0) as f32,
-        ),
-    );
-}
-
-pub(super) fn rebuild_tube(this: Id) {
-    set_procedural_mesh(
-        this,
-        build_tube_mesh(
-            read_f64(this, "scnTubeInnerRadius", 0.25) as f32,
-            read_f64(this, "scnTubeOuterRadius", 0.5) as f32,
-            read_f64(this, "scnTubeHeight", 1.0) as f32,
-            read_segments(this, TUBE_SEGMENTS, DEFAULT_RADIAL_SEGMENTS),
-        ),
-    );
 }
 
 extern "C" fn box_init(this: Id, _: Sel) -> Id {
@@ -376,7 +265,13 @@ extern "C" fn sphere_set_segment_count(this: Id, _: Sel, value: isize) {
     property_set(this, "scnSphereSegments", value as u64);
     rebuild_sphere(this);
 }
-define_property!(sphere_geodesic, sphere_set_geodesic, "scnSphereGeodesic", bool, false);
+extern "C" fn sphere_geodesic(this: Id, _: Sel) -> bool {
+    property_get(this, "scnSphereGeodesic").is_some_and(|value| value != 0)
+}
+extern "C" fn sphere_set_geodesic(this: Id, _: Sel, value: u8) {
+    property_set(this, "scnSphereGeodesic", u64::from(value != 0));
+    rebuild_sphere(this);
+}
 
 extern "C" fn plane_init(this: Id, _: Sel) -> Id {
     rebuild_plane(this);
@@ -547,7 +442,7 @@ dimension_accessor!(
 );
 
 extern "C" fn floor_init(this: Id, _: Sel) -> Id {
-    set_procedural_mesh(this, build_floor_mesh());
+    rebuild_floor(this);
     this
 }
 extern "C" fn floor_create(class: Class, _: Sel) -> Id {
@@ -560,6 +455,8 @@ define_property!(
     f64,
     0.25
 );
+dimension_accessor!(floor_width, floor_set_width, "scnFloorWidth", 0.0, rebuild_floor);
+dimension_accessor!(floor_length, floor_set_length, "scnFloorLength", 0.0, rebuild_floor);
 
 extern "C" fn tube_init(this: Id, _: Sel) -> Id {
     rebuild_tube(this);

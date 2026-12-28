@@ -75,12 +75,14 @@ pub(super) const SIZES: [Setting; 16] = [
     ("flatness", "setFlatness:"),
 ];
 
-pub(super) const COUNTS: [Setting; 9] = [
+pub(super) const COUNTS: [Setting; 11] = [
     ("segmentCount", "setSegmentCount:"),
     ("radialSegmentCount", "setRadialSegmentCount:"),
     ("widthSegmentCount", "setWidthSegmentCount:"),
     ("heightSegmentCount", "setHeightSegmentCount:"),
     ("lengthSegmentCount", "setLengthSegmentCount:"),
+    ("chamferSegmentCount", "setChamferSegmentCount:"),
+    ("cornerSegmentCount", "setCornerSegmentCount:"),
     ("ringSegmentCount", "setRingSegmentCount:"),
     ("pipeSegmentCount", "setPipeSegmentCount:"),
     ("capSegmentCount", "setCapSegmentCount:"),
@@ -114,7 +116,7 @@ fn make_ready_shape(coder: Id) -> Id {
     }
     for (name, setter) in COUNTS {
         if let Some(count) = find(name).map(|entry| saved.whole(&entry, 0)) {
-            if count > 0 {
+            if count >= 0 {
                 set_word(shape, setter, count as usize);
             }
         }

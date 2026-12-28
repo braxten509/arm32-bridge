@@ -55,6 +55,7 @@ mod programs;
 mod quaternion;
 mod rasterizer;
 mod renderer;
+mod round_meshes;
 mod saved_encoders;
 mod saved_particles;
 mod saved_scenes;

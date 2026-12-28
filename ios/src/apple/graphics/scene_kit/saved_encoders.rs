@@ -106,6 +106,12 @@ extern "C" fn encode_geometry(this: Id, _: runtime::Sel, coder: Id) {
         }
     }
     for (name, _) in COUNTS {
+        if name == "geodesic" {
+            if runtime::responds(this, "isGeodesic") {
+                encode_flag(coder, "geodesic", runtime::send(this, "isGeodesic", &[]) & 1 != 0);
+            }
+            continue;
+        }
         if runtime::responds(this, name) {
             encode_whole(
                 coder,
