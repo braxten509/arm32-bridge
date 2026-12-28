@@ -8,7 +8,7 @@
 //!
 //! Used by Model I/O, MetalFX, GameplayKit and spatial sound. Uses `apple_objects::runtime`.
 //!
-//! Main parts, in order: `gives_vectors`, `ask_vectors`.
+//! Main parts, in order: `gives_vectors`, `ask_vectors`, and a test that hands a group over.
 
 use std::arch::aarch64::{float32x4_t, vdupq_n_f64, vreinterpretq_f32_f64};
 
@@ -59,4 +59,36 @@ pub(crate) unsafe fn ask_vectors(method: usize, object: Id, selector: Sel, time:
         clobber_abi("C"),
     );
     [first, second, third, fourth]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::arch::aarch64::{vdupq_n_f32, vgetq_lane_f32};
+
+    use super::{ask_vectors, float32x4_t, Id, Sel};
+
+    /// A group as large as `simd_float4x4`.
+    #[repr(C)]
+    struct Four([float32x4_t; 4]);
+
+    /// Four vectors told apart by their numbers, which depend on every parameter.
+    #[allow(
+        improper_ctypes_definitions,
+        reason = "passing vector registers is the whole point here"
+    )]
+    extern "C" fn group(object: Id, selector: Sel, time: f64) -> Four {
+        let start = object as f32 + selector as f32 + time as f32;
+        // SAFETY: filling a vector needs nothing beyond this processor.
+        Four([1.0, 2.0, 3.0, 4.0].map(|place| unsafe { vdupq_n_f32(start + place) }))
+    }
+
+    /// Each vector arrives in its own register, and the parameters reach the method.
+    #[test]
+    fn group_of_vectors_arrives_in_order() {
+        // SAFETY: the address is that of a method with these parameters.
+        let vectors = unsafe { ask_vectors(gives_vectors!(group), 100, 20, 0.5) };
+        // SAFETY: a vector has four numbers.
+        let numbers = vectors.map(|vector| unsafe { vgetq_lane_f32::<3>(vector) });
+        assert_eq!(numbers, [121.5, 122.5, 123.5, 124.5]);
+    }
 }

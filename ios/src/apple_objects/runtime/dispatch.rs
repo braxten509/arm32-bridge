@@ -262,7 +262,7 @@ pub fn imp_to_tell(receiver: Id, selector: Sel) -> Option<Imp> {
     }
 }
 
-/// Sends a message from Rust with up to six pointer-sized arguments.
+/// Sends a message from Rust with up to twelve pointer-sized arguments.
 pub fn send(receiver: Id, selector_name: &str, arguments: &[usize]) -> usize {
     let selector = sel(selector_name);
     if receiver == 0 || crate::apple::core_data::exception::pending() {

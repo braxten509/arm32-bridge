@@ -2,7 +2,7 @@
 //!
 //! Tests `compile_msl` in the parent module, on text written for this file.
 //!
-//! Main parts, in order: the shader text, and the one check.
+//! Main parts, in order: the shader text, the check that it is read, and the check of parts picked twice.
 
 use super::{compile_msl, ShaderStage};
 
@@ -64,4 +64,21 @@ fn tool_written_shaders_are_read() {
         ("paint", ShaderStage::Fragment),
     ];
     assert_eq!(stages, wanted);
+}
+
+/// Parts picked from picked parts count within the first choice, not within the whole value.
+#[test]
+fn parts_picked_twice_are_the_right_ones() {
+    let translated = |parts: &str| {
+        let text = format!(
+            "using namespace metal;
+            struct Look {{ float4 tint; }};
+            fragment float4 paint(constant Look& look [[buffer(0)]]) {{ return float4(look.tint.{parts}, 0.0, 1.0); }}"
+        );
+        let library = compile_msl(&text, &[]).expect("the text can be read");
+        library.functions[0].glsl_source.clone()
+    };
+    let picked_once = translated("wz");
+    assert_ne!(picked_once, translated("xy"), "the choice shows in the program");
+    assert_eq!(translated("wzyx.xy"), picked_once);
 }

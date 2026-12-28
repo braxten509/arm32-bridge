@@ -1,11 +1,11 @@
-//! Unit tests for Objective-C message-trace limits and per-thread lookup cache invalidation.
+//! Unit tests for Objective-C message-trace limits, per-thread lookup cache invalidation and messages with many values.
 //!
 //! Run by `cargo test` as a companion module of `apple_objects::runtime`. Uses `super`
 //! (`runtime::lock`, `alloc_instance`, `imp_for`) and `super::diagnostics` (`trace_wants`,
 //! `TRACE_LIMIT`).
 //!
-//! Main parts, in order: test implementation constants, message-trace throttling test, and
-//! per-thread lookup-cache invalidation test.
+//! Main parts, in order: test implementation constants, message-trace throttling test,
+//! per-thread lookup-cache invalidation test, swizzled ARC methods, and a message with eight values.
 
 use super::diagnostics::{trace_wants, TRACE_LIMIT};
 use super::{alloc_instance, imp_for, lock, Imp};
@@ -93,4 +93,37 @@ fn arc_uses_swizzled_methods_on_existing_subclasses() {
     arc_release(object);
     arc_autorelease(object);
     assert_eq!(CALLS.load(Ordering::Relaxed), 7);
+}
+
+/// Values past the sixth travel in memory; every one has to arrive in its own place.
+#[test]
+fn message_with_eight_values_keeps_their_order() {
+    type Word = usize;
+    extern "C" fn joined(
+        _: Word,
+        _: Word,
+        first: Word,
+        second: Word,
+        third: Word,
+        fourth: Word,
+        fifth: Word,
+        sixth: Word,
+        seventh: Word,
+        eighth: Word,
+    ) -> Word {
+        [first, second, third, fourth, fifth, sixth, seventh, eighth]
+            .iter()
+            .fold(0, |number, digit| number * 10 + digit)
+    }
+
+    let class = {
+        let mut state = lock();
+        let class = state.define_class("EightValuesTest", 0, TEST_INSTANCE_SIZE);
+        let selector = state.sel("eightValues::::::::");
+        state.add_method(class, selector, joined as usize);
+        class
+    };
+    let object = alloc_instance(class);
+    let answer = super::send(object, "eightValues::::::::", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(answer, 12_345_678);
 }
