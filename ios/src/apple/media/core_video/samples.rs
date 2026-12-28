@@ -39,6 +39,19 @@ pub struct VideoDescription {
     pub(crate) nal_length_size: usize,
 }
 
+impl VideoDescription {
+    /// Of pictures that are not packed, as a camera gives them.
+    pub fn unpacked(codec: u32, width: u32, height: u32) -> Self {
+        Self {
+            codec,
+            width,
+            height,
+            parameter_sets: Arc::default(),
+            nal_length_size: 0,
+        }
+    }
+}
+
 /// Payload and timing metadata carried by a `CMSampleBuffer`.
 pub struct Sample {
     pub image: Id,
@@ -90,7 +103,7 @@ impl Part {
     }
 
     /// The buffer's bytes, wherever they are kept.
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         match self.borrowed.first() {
             Some(memory) if self.data.is_empty() => memory.bytes(),
             _ => &self.data,

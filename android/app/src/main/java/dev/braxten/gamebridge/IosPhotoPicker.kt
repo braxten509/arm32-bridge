@@ -1,7 +1,7 @@
-// Lets the player choose pictures and videos for an iPhone game with Android's own photo picker.
+// Lets the player choose pictures and videos, or take a photo, for an iPhone game with Android's own screens.
 // Used by IosGameActivity.kt, which the iPhone layer asks (ios/src/loader/android_photos.rs).
 // The game gets copies in the cache, never the library itself.
-// Main parts: IosPhotoPicker (open, chosen).
+// Main parts: IosPhotoPicker (open, take, taken, chosen).
 
 package dev.braxten.gamebridge
 
@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
@@ -22,6 +23,9 @@ internal class IosPhotoPicker(
     private val waiting = mutableMapOf<Int, Long>()
     private var opened = 0
 
+    /** Where the camera app puts the photo of each open request: a new file, and the address it is lent by. */
+    private val photos = mutableMapOf<Int, Pair<File, Uri>>()
+
     fun open(
         token: Long,
         kinds: String,
@@ -29,12 +33,46 @@ internal class IosPhotoPicker(
     ) {
         val request = FIRST_REQUEST + opened++ % MOST_REQUESTS
         waiting.put(request, token)?.let { answer(it, "") }
+        if (kinds.startsWith(CAMERA)) return take(request, token, isFront = kinds != CAMERA)
         val intent = Intent(MediaStore.ACTION_PICK_IMAGES)
         if (kinds.isNotEmpty()) intent.type = kinds
         val most = MediaStore.getPickImagesMaxLimit()
         val wanted = if (limit <= 0) most else minOf(limit, most)
         if (wanted > 1) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, wanted)
         activity.startActivityForResult(intent, request)
+    }
+
+    /** Opens the phone's camera app, whose photo goes to a file only it is lent. */
+    private fun take(
+        request: Int,
+        token: Long,
+        isFront: Boolean,
+    ) {
+        val folder = File(activity.cacheDir, "camera").apply { mkdirs() }
+        val file = File.createTempFile("photo", ".jpg", folder)
+        val place = FileProvider.getUriForFile(activity, activity.packageName + ".photos", file)
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, place)
+        intent.addFlags(LENT)
+        // Asked for by most camera apps' own names; the player can always turn it round.
+        if (isFront) intent.putExtra("android.intent.extras.CAMERA_FACING", 1)
+        photos[request] = file to place
+        runCatching { activity.startActivityForResult(intent, request) }.onFailure {
+            waiting.remove(request)
+            taken(request, token, false)
+        }
+    }
+
+    /** Ends the camera app's request; the game's side deletes the photo once it has read it. */
+    private fun taken(
+        request: Int,
+        token: Long,
+        isDone: Boolean,
+    ) {
+        val (file, place) = photos.remove(request) ?: return
+        activity.revokeUriPermission(place, LENT)
+        val isThere = isDone && file.length() > 0
+        if (!isThere) file.delete()
+        answer(token, if (isThere) file.path else "")
     }
 
     /** Takes the activity result if it is a picker's. */
@@ -44,6 +82,10 @@ internal class IosPhotoPicker(
         data: Intent?,
     ): Boolean {
         val token = waiting.remove(request) ?: return false
+        if (request in photos) {
+            taken(request, token, result == Activity.RESULT_OK)
+            return true
+        }
         val many = data?.clipData
         val chosen =
             when {
@@ -91,5 +133,7 @@ internal class IosPhotoPicker(
     private companion object {
         const val FIRST_REQUEST = 0x5000
         const val MOST_REQUESTS = 0x100
+        const val CAMERA = "camera"
+        const val LENT = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
     }
 }

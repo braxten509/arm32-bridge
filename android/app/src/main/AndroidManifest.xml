@@ -22,6 +22,11 @@
          Wi-Fi until the user turns them off. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- iPhone games that make the phone vibrate. -->
+    <!-- Asked for only when an iPhone game wants to use the camera. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Sees which converted games are installed, to offer Open. -->
     <uses-permission
@@ -76,6 +81,16 @@
             android:screenOrientation="unspecified"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <!-- Lends the phone's camera app a place for the one photo an iPhone game asked for. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.photos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/photo_places" />
+        </provider>
         <!-- Runs automatic backups on Wi-Fi in the background when enabled. -->
         <service
             android:name=".AutoBackupJob"

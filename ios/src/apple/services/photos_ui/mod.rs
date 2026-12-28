@@ -5,6 +5,7 @@
 //!
 //! Main parts, in order: `register`.
 
+pub mod camera_screen;
 mod filter;
 mod live_and_extras;
 pub mod picker;

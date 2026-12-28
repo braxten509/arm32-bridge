@@ -8,13 +8,41 @@
 use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::Rect;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use crate::apple::core_data::string;
 use crate::apple::shared::counted;
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::Id;
 
 /// The last `UIImage` of each thing the phone app draws itself, for pictures the app makes of its views.
 static LAST_PICTURES: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
+
+/// The property of a layer that shows something the phone app draws itself: its path in the list.
+const PHONE_PICTURE: &str = "phonePicture";
+
+/// Whether any layer has one, so that drawing the others costs nothing.
+static HAS_PHONE_PICTURES: AtomicBool = AtomicBool::new(false);
+
+/// Has the phone app draw `path` where a layer is; an empty path ends that.
+pub fn set_phone_picture(layer: Id, path: &str) {
+    if !path.is_empty() {
+        HAS_PHONE_PICTURES.store(true, Ordering::Relaxed);
+    }
+    let text = if path.is_empty() { 0 } else { string::hand_out(path) };
+    property_set_object(layer, PHONE_PICTURE, text);
+}
+
+/// The path of what the phone app draws where a layer is.
+pub fn phone_picture(layer: Id) -> Option<String> {
+    if !HAS_PHONE_PICTURES.load(Ordering::Relaxed) {
+        return None;
+    }
+    property_get(layer, PHONE_PICTURE)
+        .filter(|&text| text != 0)
+        .map(|text| string::get(text as Id))
+}
 
 /// Keeps `picture` as what `Piece::File` of `path` looks like; 0 forgets it.
 pub fn keep_picture(path: &str, picture: Id) {

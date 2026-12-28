@@ -104,7 +104,7 @@ pub(crate) fn find(buffer: Id, name: &str) -> Option<Id> {
 }
 
 /// For our own code: sets the attachment called `name`; the buffer keeps its own reference.
-pub(crate) fn attach(buffer: Id, name: &str, value: Id, mode: u32) {
+pub fn attach(buffer: Id, name: &str, value: Id, mode: u32) {
     let key = string::make(name);
     set_one(buffer, key, value, mode);
     counted::release(key);

@@ -12,6 +12,7 @@ mod asset_loading;
 mod asset_metadata;
 mod audio_mix;
 mod camera;
+pub mod capture;
 mod capture_discovery;
 mod capture_extras;
 mod composition_sources;

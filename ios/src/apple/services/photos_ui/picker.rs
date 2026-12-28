@@ -154,6 +154,17 @@ fn pick_media(_token: u64, _kinds: &str, _limit: i32) -> bool {
     false
 }
 
+/// Opens the phone's camera app for a `UIImagePickerController`, which hears of the photo as `finish` says.
+pub(super) fn open_camera(screen: Id, front: bool) {
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    waiting()
+        .get_or_insert_with(HashMap::new)
+        .insert(token, counted::retain(screen));
+    if !pick_media(token, if front { "camera front" } else { "camera" }, 1) {
+        media_picked(token, Vec::new());
+    }
+}
+
 /// The files the player chose, from any thread; the delegate hears of them on the main one.
 pub fn media_picked(token: u64, files: Vec<String>) {
     run_loop::post(run_loop::Work::Native(Box::new(move || finish(token, &files))));
@@ -163,6 +174,10 @@ fn finish(token: u64, files: &[String]) {
     let Some(picker) = waiting().as_mut().and_then(|waiting| waiting.remove(&token)) else {
         return;
     };
+    if runtime::is_kind_of(picker, runtime::class_named("UIImagePickerController")) {
+        super::camera_screen::finish(picker, files.first());
+        return counted::release(picker);
+    }
     let results: Vec<Id> = files.iter().filter_map(|file| result(file)).collect();
     let list = collections::array_from(&results);
     let delegate = property_get(picker, "delegate").unwrap_or(0) as Id;

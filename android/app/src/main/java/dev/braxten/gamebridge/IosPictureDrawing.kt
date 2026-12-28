@@ -81,7 +81,7 @@ internal fun IosPicturesView.draw(
     picture: Picture,
     alpha: Float,
 ) {
-    if (picture.path.startsWith(IosWebPages.PATH)) return drawPage(canvas, picture, alpha)
+    if (IosPhoneViews.draws(picture.path)) return drawPhoneView(canvas, picture, alpha)
     val bitmap = bitmaps[picture.path] ?: return
     val area = picture.area
     paint.alpha = (picture.alpha.coerceIn(0f, 1f) * alpha * 255).toInt()
@@ -111,24 +111,33 @@ internal fun IosPicturesView.draw(
     canvas.restore()
 }
 
-/** A web page among the pictures: the viewer draws itself. */
-private fun IosPicturesView.drawPage(
+/** A web page or the camera's live picture among the pictures: its view draws itself. */
+private fun IosPicturesView.drawPhoneView(
     canvas: Canvas,
     picture: Picture,
     alpha: Float,
 ) {
-    val pages = pages ?: return
     val shown = picture.alpha.coerceIn(0f, 1f) * alpha
     if (shown <= 0f) return
     canvas.save()
     canvas.clipRect(picture.clip)
     picture.corner?.let { canvas.clipPath(it) }
     picture.place(placing, placingValues)
-    val area = IosPictureList.place(width, height, screenWidth, screenHeight)
-    val toScreen = pages.toScreen(area, screenWidth, screenHeight, placing)
     canvas.concat(placing)
     if (shown < 1f) canvas.saveLayerAlpha(picture.area, (shown * 255).toInt())
-    pages.draw(canvas, picture.path, picture.area.width(), picture.area.height(), toScreen, ::drawViewer)
+    canvas.translate(picture.area.left, picture.area.top)
+    val (wide, high) = picture.area.width() to picture.area.height()
+    phoneCamera
+        ?.takeIf {
+            picture.path.startsWith(
+                IosCamera.PATH,
+            )
+        }?.draw(canvas, picture.path, wide, high, ::drawViewer)
+    pages?.takeIf { picture.path.startsWith(IosWebPages.PATH) }?.let {
+        val area = IosPictureList.place(width, height, screenWidth, screenHeight)
+        val toScreen = it.toScreen(area, screenWidth, screenHeight, placing)
+        it.draw(canvas, picture.path, wide, high, toScreen, ::drawViewer)
+    }
     if (shown < 1f) canvas.restore()
     canvas.restore()
 }

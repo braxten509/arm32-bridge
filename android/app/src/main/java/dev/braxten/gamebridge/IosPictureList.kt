@@ -130,7 +130,7 @@ class IosPictureList(
         val card: FloatArray? = null,
     )
 
-    /** Every file the frames draw (a web page, "web:" and its number, is none). */
+    /** Every file the frames draw (what Android draws itself is none). */
     fun paths(): Set<String> =
         frames
             .flatMapTo(HashSet(files)) { frame ->
@@ -138,7 +138,7 @@ class IosPictureList(
                     .filter {
                         it.mark == null
                     }.map { it.path }
-            }.apply { removeAll { it.startsWith("web:") } }
+            }.apply { removeAll(IosPhoneViews::draws) }
 
     /** The frame showing at `time`: the last one that has begun (the first before any has). */
     fun frameAt(time: Long): Frame = frames.lastOrNull { it.time <= time } ?: frames.first()

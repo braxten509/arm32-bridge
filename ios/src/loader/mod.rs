@@ -12,6 +12,8 @@ pub use gamebridge_base::loader::*;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_camera;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_controllers;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android_http;

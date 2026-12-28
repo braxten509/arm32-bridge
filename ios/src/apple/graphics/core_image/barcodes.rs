@@ -94,6 +94,27 @@ pub(crate) fn scan_barcodes_filtered(
     scan_barcodes_with_mask(gray, width, height, mask)
 }
 
+/// A code found for another part of the program: Vision's name for its kind, its text and its corners
+/// (top left, top right, bottom right, bottom left) in the picture's points.
+pub struct ReadCode {
+    pub kind: &'static str,
+    pub text: String,
+    pub corners: [Point; 4],
+}
+
+/// Reads the codes of these kinds (Vision's names) in a gray picture.
+pub fn read_codes(gray: &[u8], width: usize, height: usize, kinds: &[&str]) -> Vec<ReadCode> {
+    let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_string()).collect();
+    scan_barcodes_filtered(gray, width, height, Some(&kinds))
+        .into_iter()
+        .map(|found| ReadCode {
+            kind: found.symbology.vision_name(),
+            corners: [found.top_left, found.top_right, found.bottom_right, found.bottom_left],
+            text: found.message,
+        })
+        .collect()
+}
+
 fn push_unique_barcode(results: &mut Vec<DecodedBarcode>, candidate: DecodedBarcode) {
     let duplicate = results.iter().any(|existing| {
         existing.symbology == candidate.symbology

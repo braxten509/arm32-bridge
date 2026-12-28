@@ -23,7 +23,7 @@ mod barcode_qr;
 mod barcode_qr_tables;
 mod barcode_retail;
 mod barcode_rs;
-pub(crate) mod barcodes;
+pub mod barcodes;
 mod catalogue;
 mod color;
 mod color_additions;

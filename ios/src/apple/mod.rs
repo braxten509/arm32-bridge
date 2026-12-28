@@ -160,6 +160,8 @@ pub fn register(registry: &mut Registry) {
     screens::controls::modern::register();
     screens::pencil_kit::register(registry);
     services::capture_and_vision_kit::register(registry);
+    media::video_assets::capture::register();
+    services::photos_ui::camera_screen::register();
     audio::speech::register(registry);
     audio::sound_analysis::register(registry);
     audio::shazam_kit::register(registry);

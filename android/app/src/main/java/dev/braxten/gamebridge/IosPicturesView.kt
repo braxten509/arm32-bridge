@@ -34,7 +34,7 @@ import kotlin.math.sin
  * They are placed (moved, turned, scaled) as the game placed them, in screen points, in the same
  * letterboxed area the game draws in. The iPhone layer sends the list when it changes
  * (ios/src/fw/pictures.rs, read by IosPictureList). It takes no touches: they go to the game.
- * Its children are the game's web pages (IosWebPages), drawn among the pictures.
+ * Its children are the game's web pages and its camera's live picture (IosPhoneViews), drawn among the pictures.
  *
  * While views move, a list holds their coming frames too: each screen refresh draws the frame for
  * its moment, as Core Animation's render server does, so moving pictures keep the screen's rate
@@ -145,6 +145,9 @@ class IosPicturesView(
 
     /** The game's web pages, whose viewers are this view's children (drawn at their places in the list). */
     internal var pages: IosWebPages? = null
+
+    /** The camera a game uses, whose live picture is a child too. */
+    internal var phoneCamera: IosCamera? = null
 
     init {
         setWillNotDraw(false)

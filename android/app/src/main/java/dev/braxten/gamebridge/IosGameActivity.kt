@@ -185,6 +185,14 @@ class IosGameActivity :
         if (!photos.chosen(request, result, data)) super.onActivityResult(request, result, data)
     }
 
+    override fun onRequestPermissionsResult(
+        request: Int,
+        permissions: Array<out String>,
+        results: IntArray,
+    ) {
+        if (phoneViews?.answered(request) != true) super.onRequestPermissionsResult(request, permissions, results)
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         // Android brings a closed game screen back with the request it first opened with; the newest one says which game.
@@ -455,15 +463,11 @@ class IosGameActivity :
 
     /** Called by the game (any thread): have Android's screen reader announce words. */
     @Suppress("unused")
-    fun announce(words: String) {
-        runOnUiThread { announceIosWords(root, words) }
-    }
+    fun announce(words: String) = runOnUiThread { announceIosWords(root, words) }
 
     /** Called by the game (any thread): the icon of a mouse pointer (IosMouse.showIosPointer). */
     @Suppress("unused")
-    fun pointerLooks(icon: Int) {
-        runOnUiThread { showIosPointer(root, icon) }
-    }
+    fun pointerLooks(icon: Int) = runOnUiThread { showIosPointer(root, icon) }
 
     /** Called by the game (any thread): show a video file over the game. */
     @Suppress("unused")
@@ -493,11 +497,16 @@ class IosGameActivity :
         words: String,
     ) = runOnUiThread { phoneViews?.webPage(token, command, words) }
 
+    /** Called by the game (any thread): something to do for its camera (IosCamera.command). */
+    @Suppress("unused")
+    fun camera(
+        command: String,
+        words: String,
+    ) = runOnUiThread { phoneViews?.camera(command, words) }
+
     /** Called by the game (any thread): it started (true) or stopped (false) editing text. */
     @Suppress("unused")
-    fun showKeyboard(up: Boolean) {
-        runOnUiThread { keyboard.show(up) }
-    }
+    fun showKeyboard(up: Boolean) = runOnUiThread { keyboard.show(up) }
 
     /** Called by the game (any thread): what a device does from now on (IosVibration.feel). */
     @Suppress("unused")
@@ -521,21 +530,15 @@ class IosGameActivity :
 
     /** Called by the game (any thread): hold the video where it is. */
     @Suppress("unused")
-    fun pauseVideo(token: Long) {
-        runOnUiThread { video.hold(token, true) }
-    }
+    fun pauseVideo(token: Long) = runOnUiThread { video.hold(token, true) }
 
     /** Called by the game (any thread): go on from where it was held. */
     @Suppress("unused")
-    fun resumeVideo(token: Long) {
-        runOnUiThread { video.hold(token, false) }
-    }
+    fun resumeVideo(token: Long) = runOnUiThread { video.hold(token, false) }
 
     /** Called by the game (any thread): take the video off the screen. */
     @Suppress("unused")
-    fun stopVideo(token: Long) {
-        runOnUiThread { video.stop(token) }
-    }
+    fun stopVideo(token: Long) = runOnUiThread { video.stop(token) }
 
     @Suppress("unused")
     fun seekVideo(

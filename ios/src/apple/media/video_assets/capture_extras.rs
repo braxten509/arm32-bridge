@@ -21,7 +21,7 @@ use crate::apple::media::core_video::CmTime;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{
-    define_property, property_get, property_set, property_set_copy, property_set_new, property_set_object,
+    define_property, property_get, property_set, property_set_copy, property_set_new,
 };
 use crate::apple::shared::stubs::{return_false, return_nil};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -190,10 +190,10 @@ define_property!(
 
 fn initialize_preview_layer(this: Id, session: Id) -> Id {
     layers::created(this);
-    property_set_object(this, "session", session);
     if property_get(this, "videoGravity").unwrap_or(0) == 0 {
         property_set_new(this, "videoGravity", string::make(DEFAULT_VIDEO_GRAVITY));
     }
+    runtime::send(this, "setSession:", &[session]);
     this
 }
 

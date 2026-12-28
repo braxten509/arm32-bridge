@@ -19,6 +19,7 @@ use super::snapshot::{coming_times, in_z_order, poses, presented, shown_now, sna
 use super::types::{live_anim, Node, Pose, Shadow, Shown};
 use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing;
+use crate::apple::graphics::drawing::render::pieces;
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Size, IDENTITY_3D};
 use crate::apple::graphics::layers::{self, Child, Drawn};
 use crate::apple::screens::views;
@@ -249,6 +250,9 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
         origin: Point::default(),
         size,
     };
+    if let Some(path) = pieces::phone_picture(layer) {
+        out.push(plain(path, whole));
+    }
     if Classes::is(layer, classes.gradient_layer) {
         let stops = layers::gradient_stops(layer);
         if !stops.is_empty() {

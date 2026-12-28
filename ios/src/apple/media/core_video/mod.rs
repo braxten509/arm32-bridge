@@ -27,8 +27,9 @@ mod core_video_tests;
 use crate::apple::shared::object::define_class;
 use crate::loader::symbols::Registry;
 
+pub use attachments::attach as attach_named;
 pub use attachments::note_text;
-pub(crate) use attachments::{attach as attach_named, find as attachment_named, propagate as propagate_attachments};
+pub(crate) use attachments::{find as attachment_named, propagate as propagate_attachments};
 pub(crate) use block_memory::{BorrowedMemory, MemoryRelease};
 pub use clocks::{effective_rate, timebase_time};
 pub use lifetime::{released, retained};
