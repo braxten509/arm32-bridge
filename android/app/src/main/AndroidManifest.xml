@@ -28,7 +28,8 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
-    <!-- Plain http addresses are allowed for iPhone games: many old ones know no other. Updates use https. -->
+    <!-- Plain http is allowed for iPhone games whose server has no https (OfflineIosHttp.kt tries that first).
+         Updates only use https. -->
     <application
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"

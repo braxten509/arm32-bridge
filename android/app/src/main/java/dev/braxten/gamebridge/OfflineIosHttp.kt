@@ -1,7 +1,7 @@
-// Live Android HTTP/HTTPS transport used only during iPhone Record mode.
-// Used by IosGameActivity.kt when ios/src/loader/android.rs performs an online request to record.
+// Asks web servers for iPhone games with internet access: over https, or plain http where a server has no https.
+// Used by IosGameActivity.kt when ios/src/loader/android_http.rs performs an online request.
 // Uses Android's standard HttpURLConnection / HttpsURLConnection (preserving system TLS/CAs).
-// Main parts: perform() request runner, header decoding, and binary response envelope encoder.
+// Main parts: perform() (https first, then as asked), ask() (one request), header decoding, and the answer's encoder.
 
 package dev.braxten.gamebridge
 
@@ -12,10 +12,12 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Executes one live HTTP/HTTPS request for an iPhone game with internet access and encodes the status,
@@ -23,6 +25,9 @@ import java.nio.charset.StandardCharsets
  */
 object OfflineIosHttp {
     private const val MAX_BODY_BYTES = 64 * 1024 * 1024
+
+    /** How long a server may take to answer over https before it is asked as the game wrote it. */
+    private const val SECURE_CONNECT_MILLISECONDS = 5_000
 
     class Transfer(
         val idleMillis: Int,
@@ -41,6 +46,14 @@ object OfflineIosHttp {
 
     private class CannotWriteFile : IOException()
 
+    /** The server can't be asked over https (`always`), or only refuses this one request there. */
+    private class NoSecureServer(
+        val always: Boolean,
+    ) : IOException()
+
+    /** Servers found to have no https while the game runs, so each is tried only once. */
+    private val plainServers = ConcurrentHashMap.newKeySet<String>()
+
     fun perform(
         method: String,
         urlString: String,
@@ -48,13 +61,69 @@ object OfflineIosHttp {
         body: ByteArray?,
         transfer: Transfer,
     ): ByteArray? {
+        val asked =
+            try {
+                URL(urlString)
+            } catch (_: MalformedURLException) {
+                return null
+            }
+        val secure = secureAddress(asked) ?: return ask(method, asked, headerLines, body, transfer)
+        return try {
+            ask(method, secure, headerLines, body, transfer, instead = asked)
+        } catch (missing: NoSecureServer) {
+            val answer = ask(method, asked, headerLines, body, transfer)
+            // A lost network fails both ways and says nothing about the server. Failures have a status below zero.
+            if (missing.always && answer != null && answer[0] >= 0) plainServers += asked.host
+            answer
+        }
+    }
+
+    /** The https address to try in place of a plain one; null when it is to be asked as it is. */
+    private fun secureAddress(asked: URL): URL? {
+        if (!asked.protocol.equals("http", ignoreCase = true) || asked.port !in listOf(-1, 80)) return null
+        // A server on this phone or given by number has no certificate to show.
+        val byNumber = asked.host.contains(':') || asked.host.all { it.isDigit() || it == '.' }
+        if (byNumber || asked.host.equals("localhost", ignoreCase = true) || asked.host in plainServers) return null
+        return URL("https", asked.host, asked.file)
+    }
+
+    /** Connects over https in place of `asked`; nothing of the game's request was sent when this fails. */
+    private fun connectSecurely(connection: HttpURLConnection) {
+        connection.connectTimeout = minOf(connection.connectTimeout, SECURE_CONNECT_MILLISECONDS)
+        try {
+            connection.connect()
+        } catch (_: IOException) {
+            throw NoSecureServer(always = true)
+        }
+    }
+
+    /** Gives up on https when it only sends back to the plain address, or refuses what that may still give. */
+    private fun checkSecureAnswer(
+        method: String,
+        connection: HttpURLConnection,
+        asked: URL,
+    ) {
+        val status = connection.responseCode
+        val sentBack = status in 300..399 && connection.getHeaderField("Location") == asked.toString()
+        val refused = status >= 400 && (method == "GET" || method == "HEAD")
+        if (sentBack || refused) throw NoSecureServer(always = sentBack)
+    }
+
+    /** One request to `address`; `instead` is the plain address it stands in for, if any. */
+    private fun ask(
+        method: String,
+        address: URL,
+        headerLines: String,
+        body: ByteArray?,
+        transfer: Transfer,
+        instead: URL? = null,
+    ): ByteArray? {
         var connection: HttpURLConnection? = null
         return try {
-            val parsed = URL(urlString)
-            val scheme = parsed.protocol.lowercase()
+            val scheme = address.protocol.lowercase()
             if (scheme != "http" && scheme != "https") return null
             connection =
-                (parsed.openConnection() as HttpURLConnection).apply {
+                (address.openConnection() as HttpURLConnection).apply {
                     requestMethod = method.ifBlank { "GET" }
                     // The game's side follows them itself, with the cookies on the way.
                     instanceFollowRedirects = false
@@ -67,9 +136,11 @@ object OfflineIosHttp {
             if (body != null && body.isNotEmpty() && method != "GET" && method != "HEAD") {
                 connection.doOutput = true
                 connection.setFixedLengthStreamingMode(body.size)
-                connection.outputStream.use { output -> output.write(body) }
             }
+            if (instead != null) connectSecurely(connection)
+            if (connection.doOutput) connection.outputStream.use { output -> output.write(body) }
             val status = connection.responseCode
+            if (instead != null) checkSecureAnswer(method, connection, instead)
             val responseHeaders = collectResponseHeaders(connection)
             val responseBody =
                 if (method == "HEAD") {
@@ -86,6 +157,8 @@ object OfflineIosHttp {
                 }
             transfer.timeout()
             encodeResponse(status, responseHeaders, responseBody)
+        } catch (missing: NoSecureServer) {
+            throw missing
         } catch (_: SocketTimeoutException) {
             encodeResponse(-1001, emptyList(), ByteArray(0))
         } catch (_: UnknownHostException) {
