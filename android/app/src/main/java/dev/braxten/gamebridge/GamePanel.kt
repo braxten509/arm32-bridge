@@ -53,7 +53,9 @@ internal fun MainActivity.GamePanel(
         if (game.isIphone && placed) {
             PanelRow("Rename", R.drawable.icon_edit) { closeThen { actions.onRename(game) } }
             if (!IphoneApps.isInstalled(this@GamePanel, game)) {
-                PanelRow("Install app", R.drawable.icon_download) { closeThen { installIphoneApp(game) } }
+                PanelRow("Install app", R.drawable.icon_download, info = INSTALL_INFO) {
+                    closeThen { installIphoneApp(game) }
+                }
             }
         }
         if (done && !placed && !busy) {
@@ -171,6 +173,9 @@ private val OLD_CONVERSION_INFO =
         "This game was converted by an older Game Bridge. Tap Convert again to use this switch.",
         NoticeText,
     )
+
+private val INSTALL_INFO =
+    InfoNote("Install app", "Gives the game its own icon among your phone's apps. It still plays through Game Bridge.")
 
 private val ORIGINALS_INFO =
     InfoNote("Originals", "Keeps the game's file as a spare copy, away from your games. You can move it back anytime.")
