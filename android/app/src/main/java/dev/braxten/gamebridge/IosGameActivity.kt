@@ -254,6 +254,8 @@ class IosGameActivity :
                 ::nativeNetworkModeChanged,
             )
         nativeConnectivity(gameNetwork.current())
+        // Not before now: the sound's news goes to the engine, which was only just loaded.
+        if (resumed) audioSession.startWatching()
         if (!nativeStart(holder.surface, app, home, width, height, visibleScreen === this && hasWindowFocus())) {
             // The next game may need the other engine, and must not find anything of this one.
             finishAndRemoveTask()
@@ -367,7 +369,7 @@ class IosGameActivity :
         resumed = true
         if (started) nativeAccessibility(iosAccessibilitySwitches(this))
         syncSensors()
-        audioSession.startWatching()
+        if (started) audioSession.startWatching()
         if (started) video.comeBack()
     }
 
