@@ -113,6 +113,8 @@ pub(super) fn register() {
             ("buttonType", button_type as usize),
             ("titleLabel", button_layout::button_title_label as usize),
             ("imageView", button_layout::button_image_view as usize),
+            ("viewForFirstBaselineLayout", button_baseline_view as usize),
+            ("viewForLastBaselineLayout", button_baseline_view as usize),
             ("setTitle:forState:", button_set_title as usize),
             ("titleForState:", button_title_for_state as usize),
             ("currentTitle", button_current_title as usize),
@@ -312,6 +314,15 @@ extern "C" fn button_title_for_state(this: Id, _: Sel, state: usize) -> Id {
 
 extern "C" fn button_current_title(this: Id, _: Sel) -> Id {
     state_get(this, "title", control_state(this))
+}
+
+/// Whether `method` is this file's own answer to which view a line of text stands in.
+pub(super) fn is_own_line_view(method: usize) -> bool {
+    method == button_baseline_view as usize
+}
+
+extern "C" fn button_baseline_view(this: Id, _: Sel) -> Id {
+    button_layout::button_title_view(this)
 }
 
 extern "C" fn button_with_type(class: Class, _: Sel, kind: isize) -> Id {

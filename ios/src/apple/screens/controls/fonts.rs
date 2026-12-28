@@ -25,6 +25,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
 
 pub(super) const SYSTEM_FONT: &str = ".HelveticaNeueInterface-Regular";
+pub(super) const MEDIUM_FONT: &str = ".HelveticaNeueInterface-Medium";
 pub(super) const BOLD_FONT: &str = ".HelveticaNeueInterface-MediumP4";
 pub(super) const ITALIC_FONT: &str = ".HelveticaNeueInterface-Italic";
 const SFUI_SDK_MAJOR: u32 = 13;

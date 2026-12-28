@@ -10,7 +10,7 @@
 use super::image::recipe_of;
 use super::pixels::write_buffer;
 use super::raster::{to_encoded, Area};
-use super::recipe::{covering, is_empty, is_endless, Recipe};
+use super::recipe::{covering, intersection, is_empty, is_endless, Recipe};
 use super::{adopt, counted_class, gl_draw, make, payload, release_object, retain_object, Payload};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
@@ -78,7 +78,7 @@ fn rendered(recipe: &Recipe, area: Area, linear: bool, encode: bool) -> Option<V
                 let value = if linear && encode && alpha > 0.0 {
                     to_encoded((value / alpha).clamp(0.0, 1.0)) * alpha
                 } else {
-                    value
+                    value.clamp(0.0, alpha)
                 };
                 (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
             };
@@ -246,7 +246,7 @@ extern "C" fn init_with_options(this: Id, _: Sel, options: Id) -> Id {
 
 fn image_of(this: Id, image: Id, rect: Rect, encode: bool) -> Id {
     let Some(recipe) = recipe_of(image) else { return 0 };
-    if is_endless(rect) || is_empty(rect) {
+    if is_endless(rect) || is_empty(rect) || is_empty(intersection(rect, recipe.extent())) {
         return 0;
     }
     let linear = state_of(this).linear;

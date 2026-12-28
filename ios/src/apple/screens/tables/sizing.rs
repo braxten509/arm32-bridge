@@ -16,6 +16,7 @@ use crate::apple::screens::controls::{self, configurations, Insets};
 use crate::apple::screens::views::{
     built_for_ios6, image_points, image_view_shown, screen_points, view_state, window_of,
 };
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -57,6 +58,10 @@ const STANDARD_VERTICAL_PADDING: f64 = 22.0;
 
 /// Registers `UITableViewCell` self-sizing and `separatorInset` methods.
 pub(super) fn register() {
+    methods(
+        runtime::class_named("UITableView"),
+        &[("sizeThatFits:", table_that_fits as usize)],
+    );
     let cell = runtime::class_named("UITableViewCell");
     methods(
         cell,
@@ -68,6 +73,16 @@ pub(super) fn register() {
             ),
         ],
     );
+}
+
+/// A table fits in the width it is offered and the height of all its rows.
+extern "C" fn table_that_fits(this: Id, _: Sel, room: Size) -> Size {
+    super::ensure_rows(this);
+    let content: Size = ask(this, "contentSize");
+    Size {
+        width: room.width,
+        height: content.height,
+    }
 }
 
 /// Returns the `UITableViewStyle` raw value (0 plain, 1 grouped, 2 inset grouped).

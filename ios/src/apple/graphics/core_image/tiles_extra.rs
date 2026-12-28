@@ -45,6 +45,26 @@ pub(super) fn build_tile_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Re
     let angle = clamped(inputs.number("inputAngle"), -1.0e6, 1.0e6, 0.0);
     let width = clamped(inputs.number("inputWidth"), 1.0, MAX_SPAN, 100.0);
     match name {
+        "CIFourfoldReflectedTile" => made(TileEffect {
+            input,
+            kind: TileKind::Fourfold {
+                center,
+                angle,
+                width,
+                acute: clamped(inputs.number("inputAcuteAngle"), 0.05, PI - 0.05, FRAC_PI_2),
+                reflected: true,
+            },
+        }),
+        "CIFourfoldTranslatedTile" => made(TileEffect {
+            input,
+            kind: TileKind::Fourfold {
+                center,
+                angle,
+                width,
+                acute: clamped(inputs.number("inputAcuteAngle"), 0.05, PI - 0.05, FRAC_PI_2),
+                reflected: false,
+            },
+        }),
         "CIEightfoldReflectedTile" => made(TileEffect {
             input,
             kind: TileKind::Polygon {
@@ -135,6 +155,13 @@ pub(super) fn build_tile_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Re
 }
 
 enum TileKind {
+    Fourfold {
+        center: (f64, f64),
+        angle: f64,
+        width: f64,
+        acute: f64,
+        reflected: bool,
+    },
     Polygon {
         center: (f64, f64),
         angle: f64,
@@ -195,6 +222,27 @@ fn mirror_fold(value: f64, period: f64) -> f64 {
 impl TileEffect {
     fn map_point(&self, pixel_x: f64, pixel_y: f64) -> ((f64, f64), f32) {
         match self.kind {
+            TileKind::Fourfold {
+                center,
+                angle,
+                width,
+                acute,
+                reflected,
+            } => {
+                let (rot_x, rot_y) = rotate(pixel_x - center.0, pixel_y - center.1, -angle);
+                let height = (width * acute.sin()).max(1.0);
+                let shear = acute.cos() / acute.sin().max(1.0e-4);
+                let (local_x, local_y) = if reflected {
+                    let row = (rot_y / height).floor();
+                    let folded_y = mirror_fold(rot_y, height);
+                    let shifted_x = rot_x - row * height * shear;
+                    (mirror_fold(shifted_x, width), folded_y)
+                } else {
+                    (rot_x.rem_euclid(width), rot_y.rem_euclid(height))
+                };
+                let (out_x, out_y) = rotate(local_x, local_y, angle);
+                ((center.0 + out_x, center.1 + out_y), 1.0)
+            }
             TileKind::Polygon {
                 center,
                 angle,
@@ -214,6 +262,8 @@ impl TileEffect {
                     if theta > sector {
                         theta = pair - theta;
                     }
+                } else if folds == 6 {
+                    theta = (theta + sector * 0.5).rem_euclid(sector) - sector * 0.5;
                 } else {
                     theta = theta.rem_euclid(sector);
                 }
@@ -225,11 +275,11 @@ impl TileEffect {
                 let band_x = (rot_x / width).floor() as i64;
                 let local_x = rot_x - band_x as f64 * width;
                 let local_y = if band_x.rem_euclid(2) == 1 {
-                    (width - (rot_y + width * 0.5).rem_euclid(width)) - width * 0.5
+                    width - rot_y.rem_euclid(width)
                 } else {
-                    rot_y.rem_euclid(width) - width * 0.5
+                    rot_y.rem_euclid(width)
                 };
-                let (out_x, out_y) = rotate(local_x - width * 0.5, local_y, angle);
+                let (out_x, out_y) = rotate(local_x, local_y, angle);
                 ((center.0 + out_x, center.1 + out_y), 1.0)
             }
             TileKind::Parallelogram {
@@ -270,11 +320,13 @@ impl TileEffect {
             } => {
                 let (rot_x, rot_y) = rotate(pixel_x - point.0, pixel_y - point.1, -rotation);
                 let row_height = size * SQRT_3 * 0.5;
-                let step_x = (rot_x / size).floor().abs();
-                let step_y = (rot_y / row_height).floor().abs();
+                let shifted_x = rot_x + size * 0.5;
+                let shifted_y = rot_y + row_height * 0.5;
+                let step_x = (shifted_x / size).floor().abs();
+                let step_y = (shifted_y / row_height).floor().abs();
                 let fade = decay.powf((step_x + step_y).min(32.0)) as f32;
-                let local_x = mirror_fold(rot_x, size);
-                let local_y = mirror_fold(rot_y, row_height);
+                let local_x = mirror_fold(shifted_x, size) - size * 0.5;
+                let local_y = mirror_fold(shifted_y, row_height) - row_height * 0.5;
                 let (out_x, out_y) = rotate(local_x, local_y, rotation);
                 ((point.0 + out_x, point.1 + out_y), fade)
             }
@@ -287,10 +339,10 @@ impl TileEffect {
                 let (rot_x, rot_y) = rotate(pixel_x - center.0, pixel_y - center.1, -angle);
                 let cell_x = (rot_x / width).floor();
                 let cell_y = (rot_y / width).floor();
-                let local_x = rot_x - (cell_x + 0.5) * width;
-                let local_y = rot_y - (cell_y + 0.5) * width;
-                let scaled_x = cell_x * width + width * 0.5 + local_x / scale;
-                let scaled_y = cell_y * width + width * 0.5 + local_y / scale;
+                let local_x = rot_x - cell_x * width;
+                let local_y = rot_y - cell_y * width;
+                let scaled_x = cell_x * width * scale + local_x;
+                let scaled_y = cell_y * width * scale + local_y;
                 let (out_x, out_y) = rotate(scaled_x, scaled_y, angle);
                 ((center.0 + out_x, center.1 + out_y), 1.0)
             }

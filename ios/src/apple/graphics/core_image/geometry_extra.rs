@@ -190,6 +190,14 @@ impl Effect for AccordionFold {
         if self.time >= 1.0 {
             return self.to.render(area, linear);
         }
+        if self.bottom_height <= 0.0 {
+            let from_raster = self.from.render(area, linear)?;
+            let to_raster = self.to.render(area, linear)?;
+            let share = self.time as f32;
+            return painted(area, self.extent(), |x, y| {
+                mixed(from_raster.get(x, y), to_raster.get(x, y), share)
+            });
+        }
         let extent = self.extent();
         if is_empty(extent) || is_endless(extent) {
             return Raster::new(area);
@@ -225,51 +233,36 @@ impl Effect for AccordionFold {
         }
         let row_min = inside.y as f64 - 1.0;
         let row_height = inside.height as f64 + 2.0;
-        let from_needed = if from_min <= from_max {
-            area_within(
-                covering(Rect::new(
-                    from_min - 1.0,
-                    row_min,
-                    from_max - from_min + 2.0,
-                    row_height,
-                )),
-                grown(self.from.extent(), 1.0),
-            )
-        } else {
-            Area::EMPTY
+        let needed_for = |low: f64, high: f64, rect: Rect| {
+            if low <= high {
+                area_within(
+                    covering(Rect::new(low - 1.0, row_min, high - low + 2.0, row_height)),
+                    grown(rect, 1.0),
+                )
+            } else {
+                Area::EMPTY
+            }
         };
-        let to_needed = if to_min <= to_max {
-            area_within(
-                covering(Rect::new(to_min - 1.0, row_min, to_max - to_min + 2.0, row_height)),
-                grown(self.to.extent(), 1.0),
-            )
-        } else {
-            Area::EMPTY
-        };
-        let from_raster = self.from.render(from_needed, linear)?;
-        let to_raster = self.to.render(to_needed, linear)?;
+        let from_raster = self
+            .from
+            .render(needed_for(from_min, from_max, self.from.extent()), linear)?;
+        let to_raster = self.to.render(needed_for(to_min, to_max, self.to.extent()), linear)?;
         painted(area, extent, |x, y| {
             let (pixel_x, pixel_y) = (x as f64 + 0.5, y as f64 + 0.5);
             if pixel_x <= split_x {
                 let norm_x = (pixel_x - extent.origin.x) / (split_x - extent.origin.x).max(1.0e-4);
                 let source_x = extent.origin.x + norm_x * extent.size.width;
-                let phase = (norm_x * count).fract();
-                let tilt = if ((norm_x * count).floor() as i64) % 2 == 0 {
-                    1.0 - self.shadow * (self.time as f32) * (1.0 - phase as f32)
+                let phase = (norm_x * count).fract() as f32;
+                let ramp = if ((norm_x * count).floor() as i64) % 2 == 0 {
+                    1.0 - phase
                 } else {
-                    1.0 - self.shadow * (self.time as f32) * (phase as f32)
+                    phase
                 };
-                let vertical_scale = if self.bottom_height > 0.0 {
-                    let ratio = (pixel_y - extent.origin.y) / extent.size.height.max(1.0);
-                    extent.origin.y + ratio * extent.size.height
-                } else {
-                    pixel_y
-                };
-                let sample = from_raster.sample(source_x, vertical_scale);
+                let tilt = 1.0 - self.shadow * (self.time as f32) * ramp;
+                let sample = from_raster.sample(source_x, pixel_y);
                 [sample[0] * tilt, sample[1] * tilt, sample[2] * tilt, sample[3]]
             } else {
-                let target_x = map_to_x(pixel_x);
-                to_raster.sample(target_x, pixel_y)
+                to_raster.sample(map_to_x(pixel_x), pixel_y)
             }
         })
     }
@@ -502,8 +495,20 @@ impl Effect for NinePart {
         if is_empty(whole) || is_endless(whole) {
             return whole;
         }
-        let width = (whole.size.width + self.grow.0).max(0.0);
-        let height = (whole.size.height + self.grow.1).max(0.0);
+        let grow_x =
+            if self.tiled || (self.break0.0 < whole.origin.x + whole.size.width && self.break1.0 > whole.origin.x) {
+                self.grow.0
+            } else {
+                0.0
+            };
+        let grow_y =
+            if self.tiled || (self.break0.1 < whole.origin.y + whole.size.height && self.break1.1 > whole.origin.y) {
+                self.grow.1
+            } else {
+                0.0
+            };
+        let width = (whole.size.width + grow_x).max(0.0);
+        let height = (whole.size.height + grow_y).max(0.0);
         Rect::new(whole.origin.x, whole.origin.y, width, height)
     }
 
@@ -517,31 +522,37 @@ impl Effect for NinePart {
         if is_empty(whole) || is_empty(extent) || inside.width == 0 || inside.height == 0 {
             return Raster::new(area);
         }
-        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
-        for x in inside.x..inside.right() {
-            let sample_x = map_nine_axis(
-                x as f64 + 0.5,
+        let map_x = |coord: f64| {
+            map_nine_axis(
+                coord,
                 whole.origin.x,
                 whole.size.width,
                 self.grow.0,
                 self.break0.0,
                 self.break1.0,
                 self.tiled,
-            );
-            min_x = min_x.min(sample_x);
-            max_x = max_x.max(sample_x);
-        }
-        let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
-        for y in inside.y..inside.top() {
-            let sample_y = map_nine_axis(
-                y as f64 + 0.5,
+            )
+        };
+        let map_y = |coord: f64| {
+            map_nine_axis(
+                coord,
                 whole.origin.y,
                 whole.size.height,
                 self.grow.1,
                 self.break0.1,
                 self.break1.1,
                 self.tiled,
-            );
+            )
+        };
+        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        for x in inside.x..inside.right() {
+            let sample_x = map_x(x as f64 + 0.5);
+            min_x = min_x.min(sample_x);
+            max_x = max_x.max(sample_x);
+        }
+        let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+        for y in inside.y..inside.top() {
+            let sample_y = map_y(y as f64 + 0.5);
             min_y = min_y.min(sample_y);
             max_y = max_y.max(sample_y);
         }
@@ -549,25 +560,7 @@ impl Effect for NinePart {
         let needed = area_within(covering(seen), grown(whole, 1.0));
         let source = self.input.render(needed, linear)?;
         painted(area, extent, |x, y| {
-            let sample_x = map_nine_axis(
-                x as f64 + 0.5,
-                whole.origin.x,
-                whole.size.width,
-                self.grow.0,
-                self.break0.0,
-                self.break1.0,
-                self.tiled,
-            );
-            let sample_y = map_nine_axis(
-                y as f64 + 0.5,
-                whole.origin.y,
-                whole.size.height,
-                self.grow.1,
-                self.break0.1,
-                self.break1.1,
-                self.tiled,
-            );
-            source.sample(sample_x, sample_y)
+            source.sample(map_x(x as f64 + 0.5), map_y(y as f64 + 0.5))
         })
     }
 }
@@ -618,9 +611,8 @@ impl Effect for StretchCrop {
         let min_y = map_y(inside.y as f64);
         let max_y = map_y(inside.top() as f64);
         let seen = Rect::new(min_x - 1.0, min_y - 1.0, max_x - min_x + 2.0, max_y - min_y + 2.0);
-        let source = self
-            .input
-            .render(area_within(covering(seen), grown(whole, 1.0)), linear)?;
+        let clamped_input = Recipe::Clamped(self.input.clone());
+        let source = clamped_input.render(covering(seen), linear)?;
         painted(area, self.extent(), |x, y| {
             source.sample(map_x(x as f64 + 0.5), map_y(y as f64 + 0.5))
         })

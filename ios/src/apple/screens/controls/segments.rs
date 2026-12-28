@@ -224,7 +224,8 @@ extern "C" fn segment_enabled(this: Id, _: Sel, index: usize) -> bool {
 }
 
 extern "C" fn set_width(this: Id, _: Sel, width: f64, index: usize) {
-    edit(this, index, |segment| segment.width = width.max(0.0));
+    let clean = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    edit(this, index, |segment| segment.width = clean);
 }
 
 extern "C" fn width(this: Id, _: Sel, index: usize) -> f64 {

@@ -158,8 +158,8 @@ impl Effect for MixImages {
         let keep = 1.0 - weight;
         let mut out = Raster::new(area)?;
         for (index, pixel) in out.pixels.iter_mut().enumerate() {
-            let left = first.pixels[index];
-            let right = background.pixels[index];
+            let left = background.pixels[index];
+            let right = first.pixels[index];
             *pixel = std::array::from_fn(|channel| left[channel] * keep + right[channel] * weight);
         }
         Some(out)

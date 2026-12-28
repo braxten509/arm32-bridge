@@ -11,11 +11,11 @@
 
 use super::bar_layout::{apply_bar_background, BAR_PICTURE, BAR_SHADOW};
 pub(super) use super::bar_layout::{refresh_bar, BAR_HEIGHT};
-use super::helpers::{copied, get_id, super_init_frame, view_class, OBJECT_INSTANCE_SIZE};
+use super::helpers::{class_is, copied, get_id, super_init_frame, view_class, OBJECT_INSTANCE_SIZE};
 use super::tint::{self, tint_of};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::screens::views::built_for_ios6;
+use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set, property_set_held, property_set_object};
@@ -256,9 +256,19 @@ extern "C" fn bar_set_bar_tint(this: Id, selector: Sel, color: Id) {
     refresh_bar(this);
 }
 
+/// A toolbar is always as wide as the view around it; a navigation bar only when no width is offered.
 extern "C" fn bar_size_that_fits(this: Id, _: Sel, size: Size) -> Size {
+    let usable = |width: f64| if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let offered = usable(size.width);
+    let parent = view_state(this).superview;
+    let around = if parent == 0 {
+        0.0
+    } else {
+        usable(view_state(parent).frame.size.width)
+    };
+    let takes_all = offered == 0.0 || class_is(this, "UIToolbar");
     Size {
-        width: size.width,
+        width: if takes_all && around > 0.0 { around } else { offered },
         height: BAR_HEIGHT + super::bar_items::large_titles::full_extra(this),
     }
 }

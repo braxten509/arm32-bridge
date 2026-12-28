@@ -13,7 +13,7 @@ use super::control::{control_set_enabled, send_actions};
 use super::control_parts::{
     center_of, color_or, kept_part, paint, round, shadow, slide, view_init, view_set_frame, VALUE_CHANGED,
 };
-use super::helpers::{get_flag, get_float, set_float, set_frame, view_class};
+use super::helpers::{get_flag, get_float, set_float, set_frame, view_class, Insets};
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -26,6 +26,12 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 const WIDTH: f64 = 51.0;
 const INTRINSIC_WIDTH: f64 = 49.0;
 const HEIGHT: f64 = 31.0;
+const ALIGNMENT_INSETS: Insets = Insets {
+    top: 0.0,
+    left: 0.0,
+    bottom: 0.0,
+    right: 2.0,
+};
 const THUMB_SIDE: f64 = 27.0;
 const THUMB_MARGIN: f64 = 2.0;
 /// A finger that moved further than this sideways is dragging the thumb, not tapping.
@@ -48,6 +54,7 @@ pub(super) fn register() {
             ("setFrame:", set_switch_frame as usize),
             ("sizeThatFits:", size_that_fits as usize),
             ("intrinsicContentSize", intrinsic_size as usize),
+            ("alignmentRectInsets", alignment_insets as usize),
             ("layoutSubviews", layout as usize),
             ("isOn", is_on as usize),
             ("setOn:", set_on as usize),
@@ -146,6 +153,10 @@ extern "C" fn intrinsic_size(_this: Id, _: Sel) -> Size {
         width: INTRINSIC_WIDTH,
         height: HEIGHT,
     }
+}
+
+extern "C" fn alignment_insets(_this: Id, _: Sel) -> Insets {
+    ALIGNMENT_INSETS
 }
 
 extern "C" fn layout(this: Id, _: Sel) {

@@ -12,15 +12,17 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::auto_layout::own_size_changed;
 use super::control::{control_set_enabled, send_actions, state_get, state_set_kept};
 use super::control_parts::{
     add_part, center_of, color_or, kept_part, paint, round, shadow, slide, view_init, write, VALUE_CHANGED,
 };
-use super::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
-use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of, view_class};
+use super::fonts::{font, font_name_and_size, MEDIUM_FONT, SYSTEM_FONT};
+use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of, view_class, Insets};
 use super::segments::{self, Segment};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::animation::Value;
+use crate::apple::graphics::drawing::{rich_box, Rich, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::touch;
@@ -31,13 +33,24 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `UISegmentedControlNoSegment`.
 const NO_SEGMENT: isize = -1;
-const HEIGHT: f64 = 31.0;
+const HEIGHT: f64 = 32.0;
+const BOTTOM_INSET: f64 = 1.0;
+const ALIGNMENT_INSETS: Insets = Insets {
+    top: 0.0,
+    left: 0.0,
+    bottom: BOTTOM_INSET,
+    right: 0.0,
+};
 const CORNER: f64 = 9.0;
 const PILL_CORNER: f64 = 7.0;
 const PILL_INSET: f64 = 2.0;
 const TITLE_SIZE: f64 = 13.0;
+const TAIL_TRUNCATION: isize = 4;
 /// Room beside a title or image when the control sizes itself.
-const SEGMENT_PADDING: f64 = 24.0;
+const SEGMENT_PADDING: f64 = 18.0;
+const DIVIDER_WIDTH: f64 = 1.0;
+/// Rounding errors smaller than this do not count as another point.
+const WIDTH_ERROR: f64 = 1e-3;
 const DIVIDER_HEIGHT: f64 = 16.0;
 const DISABLED_ALPHA: f64 = 0.5;
 const FILL: Shade = ([0.463, 0.463, 0.502, 0.12], [0.463, 0.463, 0.502, 0.24]);
@@ -61,6 +74,9 @@ pub(super) fn register() {
             ("initWithItems:", init_with_items as usize),
             ("sizeThatFits:", size_that_fits as usize),
             ("intrinsicContentSize", intrinsic_size as usize),
+            ("alignmentRectInsets", alignment_insets as usize),
+            ("viewForFirstBaselineLayout", first_baseline_view as usize),
+            ("viewForLastBaselineLayout", last_baseline_view as usize),
             ("layoutSubviews", layout as usize),
             ("setEnabled:", set_enabled as usize),
             ("selectedSegmentIndex", selected_index as usize),
@@ -121,31 +137,65 @@ fn title_look(this: Id, chosen: bool) -> (Id, [f64; 4]) {
         }
     };
     let title_font = match entry("NSFont") {
-        0 => font(if chosen { BOLD_FONT } else { SYSTEM_FONT }, TITLE_SIZE),
+        0 => font(if chosen { MEDIUM_FONT } else { SYSTEM_FONT }, TITLE_SIZE),
         own => own,
     };
     let color = crate::apple::graphics::drawing::color_rgba(entry("NSColor")).unwrap_or(shade(TITLE));
     (title_font, color)
 }
 
-/// How wide a segment's own contents are.
-fn content_width(segment: &Segment) -> f64 {
+/// How wide a segment's own contents are, measured in the wider of normal and selected title fonts.
+fn content_width(this: Id, segment: &Segment) -> f64 {
     if segment.image != 0 {
-        crate::apple::screens::views::image_points(segment.image).width
-    } else {
-        text_size(&text_of(segment.title), font(SYSTEM_FONT, TITLE_SIZE), f64::INFINITY, 1).width
+        let width = crate::apple::screens::views::image_points(segment.image).width;
+        return if width.is_finite() { width.max(0.0) } else { 0.0 };
     }
+    let title = text_of(segment.title);
+    if title.is_empty() {
+        return 0.0;
+    }
+    let measure = |chosen: bool| {
+        let (title_font, _) = title_look(this, chosen);
+        let style = Style {
+            font: font_name_and_size(title_font),
+            ..Style::default()
+        };
+        let (width, _) = rich_box(&Rich::plain(&title, style), f64::INFINITY, 1, TAIL_TRUNCATION);
+        if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        }
+    };
+    measure(false).max(measure(true))
+}
+
+fn divider_width(this: Id) -> f64 {
+    let image = state_get(this, "dividerImage", STATE_NORMAL << 16 | STATE_NORMAL);
+    if image != 0 {
+        let width = crate::apple::screens::views::image_points(image).width;
+        if width.is_finite() && width >= 0.0 {
+            return width;
+        }
+    }
+    DIVIDER_WIDTH
+}
+
+/// How wide a segment wants to be: its contents in whole points, and the room beside them.
+fn natural_width(this: Id, segment: &Segment) -> f64 {
+    (content_width(this, segment) - WIDTH_ERROR).ceil() + SEGMENT_PADDING
 }
 
 /// Each segment's width in a control `total` points wide: set widths first, the rest shared evenly
 /// (or by their contents).
 fn widths(this: Id, list: &[Segment], total: f64) -> Vec<f64> {
+    let total = total - list.len().saturating_sub(1) as f64 * divider_width(this);
     let fixed: f64 = list.iter().map(|segment| segment.width.max(0.0)).sum();
     let free = list.iter().filter(|segment| segment.width <= 0.0).count() as f64;
     let room = (total - fixed).max(0.0);
     let weight = |segment: &Segment| {
         if apportions(this, 0) {
-            content_width(segment) + SEGMENT_PADDING
+            natural_width(this, segment)
         } else {
             1.0
         }
@@ -167,19 +217,30 @@ fn widths(this: Id, list: &[Segment], total: f64) -> Vec<f64> {
 /// The size that shows every segment's contents.
 pub(super) fn natural_size(this: Id) -> Size {
     let list = segments::list(this);
-    let widest = list.iter().map(content_width).fold(0.0, f64::max);
+    if list.is_empty() {
+        return Size {
+            width: 0.0,
+            height: HEIGHT,
+        };
+    }
+    let widest = list
+        .iter()
+        .map(|segment| natural_width(this, segment))
+        .fold(0.0, f64::max);
+    let dividers = list.len().saturating_sub(1) as f64 * divider_width(this);
     let width = list
         .iter()
         .map(|segment| {
             if segment.width > 0.0 {
                 segment.width
             } else if apportions(this, 0) {
-                content_width(segment) + SEGMENT_PADDING
+                natural_width(this, segment)
             } else {
-                widest + SEGMENT_PADDING
+                widest
             }
         })
-        .sum::<f64>();
+        .sum::<f64>()
+        + dividers;
     Size {
         width: width.ceil(),
         height: HEIGHT,
@@ -269,6 +330,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
     } else {
         selected_index(this, 0)
     };
+    let between = divider_width(this);
     let mut has_pill = false;
     let mut x = 0.0;
     for (index, (segment, width)) in list.iter().zip(&widths).enumerate() {
@@ -295,7 +357,12 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
             }
             property_set(this, "pillPart", parts.pill as u64);
         } else if index > 0 && index as isize != selected + 1 {
-            let line = Rect::new(x - 0.5, (size.height - DIVIDER_HEIGHT) / 2.0, 1.0, DIVIDER_HEIGHT);
+            let line = Rect::new(
+                x - (between + 1.0) / 2.0,
+                (size.height - DIVIDER_HEIGHT) / 2.0,
+                1.0,
+                DIVIDER_HEIGHT,
+            );
             set_frame(divider, line);
             paint(divider, shade(DIVIDER));
             runtime::send(divider, "setHidden:", &[0]);
@@ -327,7 +394,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
             write(label, inner, &text_of(segment.title), title_font, color);
             runtime::send(label, "setHidden:", &[0]);
         }
-        x += width;
+        x += width + between;
     }
     for index in list.len()..parts.dividers.len() {
         runtime::send(parts.dividers[index], "setHidden:", &[1]);
@@ -368,12 +435,54 @@ extern "C" fn size_that_fits(this: Id, _: Sel, _size: Size) -> Size {
 
 extern "C" fn intrinsic_size(this: Id, _: Sel) -> Size {
     let size = natural_size(this);
+    let height = (size.height - BOTTOM_INSET).max(0.0);
     // Without segments it does not mind how wide it is.
     if size.width > 0.0 {
-        size
+        Size {
+            width: size.width,
+            height,
+        }
     } else {
-        Size { width: -1.0, ..size }
+        Size { width: -1.0, height }
     }
+}
+
+extern "C" fn alignment_insets(_this: Id, _: Sel) -> Insets {
+    ALIGNMENT_INSETS
+}
+
+fn baseline_view(this: Id, last: bool) -> Id {
+    let list = segments::list(this);
+    if list.is_empty() {
+        return this;
+    }
+    let body = kept_part(this, "segmentBody", this, "UIView");
+    let parts = ensure_parts(this, body, list.len());
+    let index = if last { list.len() - 1 } else { 0 };
+    parts.labels.get(index).copied().unwrap_or(this)
+}
+
+/// The font of the first or last segment's title, whose line the control stands on.
+pub(super) fn line_font(this: Id, last: bool) -> Id {
+    let index = if last {
+        segments::list(this).len().saturating_sub(1)
+    } else {
+        0
+    };
+    title_look(this, selected_index(this, 0) == index as isize).0
+}
+
+/// Whether `method` is this file's own answer to which view a line of text stands in.
+pub(super) fn is_own_line_view(method: usize) -> bool {
+    method == first_baseline_view as usize || method == last_baseline_view as usize
+}
+
+extern "C" fn first_baseline_view(this: Id, _: Sel) -> Id {
+    baseline_view(this, false)
+}
+
+extern "C" fn last_baseline_view(this: Id, _: Sel) -> Id {
+    baseline_view(this, true)
 }
 
 extern "C" fn layout(this: Id, _: Sel) {
@@ -394,6 +503,7 @@ extern "C" fn set_selected_index(this: Id, _: Sel, index: isize) {
 
 extern "C" fn set_apportions(this: Id, selector: Sel, on: u8) {
     set_apportions_value(this, selector, on);
+    own_size_changed(this);
     refresh(this, None);
 }
 
@@ -409,6 +519,7 @@ extern "C" fn set_pill_tint(this: Id, selector: Sel, color: Id) {
 
 extern "C" fn set_title_attributes(this: Id, _: Sel, attributes: Id, state: usize) {
     state_set_kept(this, "titleAttributes", state, attributes);
+    own_size_changed(this);
     refresh(this, None);
 }
 
@@ -427,6 +538,7 @@ extern "C" fn background_image(this: Id, _: Sel, state: usize, _metrics: isize) 
 
 extern "C" fn set_divider_image(this: Id, _: Sel, image: Id, left: usize, right: usize, _metrics: isize) {
     state_set_kept(this, "dividerImage", left << 16 | right, image);
+    own_size_changed(this);
 }
 
 extern "C" fn divider_image(this: Id, _: Sel, left: usize, right: usize, _metrics: isize) -> Id {
@@ -444,9 +556,10 @@ extern "C" fn end_tracking(this: Id, _: Sel, touch_object: Id, event: Id) {
         return;
     }
     let list = segments::list(this);
-    let mut right = 0.0;
+    let between = divider_width(this);
+    let mut right = -between;
     let index = widths(this, &list, size.width).iter().position(|width| {
-        right += width;
+        right += width + between;
         at.x < right
     });
     let Some(index) = index.filter(|&index| list[index].enabled) else {

@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use super::effect::{held, luma_of, mixed, painted, Effect};
 use super::extra_warps::{
-    finite_clamped, finite_point, Displacement, ExtraTransition, ExtraWarp, ExtraWarpKind, StarGenerator,
+    finite_clamped, finite_point, invert_projective, unit_to_quad, Displacement, ExtraTransition, ExtraWarp,
+    ExtraWarpKind, StarGenerator,
 };
 use super::filter_list::Inputs;
 use super::raster::{Area, Raster};
@@ -221,10 +222,11 @@ pub(super) fn build_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>
                     finite_clamped((left_height + right_height) * 0.5, 1.0, 16384.0, 1.0).round(),
                 )
             };
+            let forward = unit_to_quad(corners)?;
             made(ExtraWarp {
                 input,
                 kind: ExtraWarpKind::PerspectiveCorrection {
-                    corners,
+                    forward,
                     size: (width, height),
                 },
             })
@@ -232,9 +234,10 @@ pub(super) fn build_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>
         "CIPerspectiveTile" => {
             let corners =
                 ["inputTopLeft", "inputTopRight", "inputBottomRight", "inputBottomLeft"].map(|key| point(inputs, key));
+            let inverse = invert_projective(unit_to_quad(corners)?)?;
             made(ExtraWarp {
                 input,
-                kind: ExtraWarpKind::PerspectiveTile { corners },
+                kind: ExtraWarpKind::PerspectiveTile { inverse },
             })
         }
         "CIKaleidoscope" => made(ExtraWarp {
@@ -243,16 +246,6 @@ pub(super) fn build_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>
                 count: safe("inputCount", 1.0, 64.0, 6.0).round(),
                 center: point(inputs, "inputCenter"),
                 angle: safe("inputAngle", -1.0e6, 1.0e6, 0.0),
-            },
-        }),
-        "CIFourfoldReflectedTile" | "CIFourfoldTranslatedTile" => made(ExtraWarp {
-            input,
-            kind: ExtraWarpKind::Fourfold {
-                center: point(inputs, "inputCenter"),
-                angle: safe("inputAngle", -1.0e6, 1.0e6, 0.0),
-                width: safe("inputWidth", 1.0, 16384.0, 100.0),
-                acute: safe("inputAcuteAngle", -1.0e6, 1.0e6, std::f64::consts::FRAC_PI_2),
-                reflected: name == "CIFourfoldReflectedTile",
             },
         }),
         "CIHexagonalPixellate" => made(ExtraWarp {
@@ -287,6 +280,12 @@ pub(super) fn build_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>
                 center: point(inputs, "inputCenter"),
                 angle: safe("inputAngle", -1.0e6, 1.0e6, 0.0),
                 width: safe("inputWidth", 1.0, 16384.0, 30.0),
+                radius: safe("inputRadius", 1.0, 16384.0, 150.0),
+                scale: safe("inputScale", 0.0, 16384.0, 50.0),
+                bar_offset: safe("inputBarOffset", 0.0, 16384.0, 10.0),
+                fade_threshold: safe("inputFadeThreshold", 0.05, 0.99, 0.85),
+                opacity: safe("inputOpacity", 0.0, 4.0, 1.3),
+                shadow_density: safe("inputShadowDensity", 0.0, 1.0, 0.65),
                 color: inputs.color("inputColor"),
                 kind: name.to_string(),
             })
@@ -322,23 +321,50 @@ struct PixelStyle {
     mode: StyleMode,
 }
 
-fn thermal_ramp(level: f32) -> [f32; 3] {
-    let stops: [(f32, [f32; 3]); 6] = [
-        (0.0, [0.0, 0.0, 0.1]),
-        (0.2, [0.85, 0.05, 0.4]),
-        (0.4, [0.98, 0.45, 0.25]),
-        (0.6, [0.95, 0.95, 0.3]),
-        (0.8, [0.2, 1.0, 0.4]),
-        (1.0, [0.1, 1.0, 0.9]),
-    ];
+fn ramp_lookup(stops: &[(f32, [f32; 3])], level: f32) -> [f32; 3] {
     let clamped = level.clamp(0.0, 1.0);
     for pair in stops.windows(2) {
         if clamped <= pair[1].0 {
-            let share = (clamped - pair[0].0) / (pair[1].0 - pair[0].0).max(1e-5);
+            let share = (clamped - pair[0].0) / (pair[1].0 - pair[0].0).max(1.0e-5);
             return std::array::from_fn(|i| pair[0].1[i] + (pair[1].1[i] - pair[0].1[i]) * share);
         }
     }
-    stops[5].1
+    stops.last().map_or([0.0; 3], |last| last.1)
+}
+
+fn bt601_luma(rgb: [f32; 3]) -> f32 {
+    (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]).clamp(0.0, 1.0)
+}
+
+fn thermal_ramp(level: f32) -> [f32; 3] {
+    const STOPS: [(f32, [f32; 3]); 9] = [
+        (0.0, [0.0, 0.0, 0.0]),
+        (0.12, [241.0 / 255.0, 0.0, 62.0 / 255.0]),
+        (0.157, [253.0 / 255.0, 71.0 / 255.0, 51.0 / 255.0]),
+        (0.195, [253.0 / 255.0, 133.0 / 255.0, 58.0 / 255.0]),
+        (0.298, [240.0 / 255.0, 253.0 / 255.0, 76.0 / 255.0]),
+        (0.516, [20.0 / 255.0, 1.0, 66.0 / 255.0]),
+        (0.694, [32.0 / 255.0, 1.0, 224.0 / 255.0]),
+        (0.844, [27.0 / 255.0, 128.0 / 255.0, 246.0 / 255.0]),
+        (1.0, [20.0 / 255.0, 0.0, 1.0]),
+    ];
+    ramp_lookup(&STOPS, level)
+}
+
+fn xray_ramp(level: f32) -> [f32; 3] {
+    const STOPS: [(f32, [f32; 3]); 6] = [
+        (0.0, [252.0 / 255.0, 1.0, 217.0 / 255.0]),
+        (0.12, [205.0 / 255.0, 208.0 / 255.0, 169.0 / 255.0]),
+        (0.40, [97.0 / 255.0, 100.0 / 255.0, 61.0 / 255.0]),
+        (0.568, [39.0 / 255.0, 41.0 / 255.0, 5.0 / 255.0]),
+        (0.684, [0.0, 0.0, 0.0]),
+        (1.0, [0.0, 0.0, 0.0]),
+    ];
+    ramp_lookup(&STOPS, level)
+}
+
+fn triangle_wave(phase: f64) -> f64 {
+    1.0 - 4.0 * ((phase + 0.5).rem_euclid(1.0) - 0.5).abs()
 }
 
 impl Effect for PixelStyle {
@@ -355,23 +381,53 @@ impl Effect for PixelStyle {
                 return [0.0; 4];
             }
             let own = [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha];
+            if let StyleMode::SpotLight {
+                position,
+                target,
+                brightness,
+                concentration,
+                color,
+            } = &self.mode
+            {
+                let spot_color = premultiplied_color(*color, linear);
+                let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+                let to_pixel = [px - position[0], py - position[1], -position[2]];
+                let aim = [
+                    target[0] - position[0],
+                    target[1] - position[1],
+                    target[2] - position[2],
+                ];
+                let pixel_len = (to_pixel[0].powi(2) + to_pixel[1].powi(2) + to_pixel[2].powi(2))
+                    .sqrt()
+                    .max(1e-6);
+                let aim_len = (aim[0].powi(2) + aim[1].powi(2) + aim[2].powi(2)).sqrt().max(1e-6);
+                let cosine = ((to_pixel[0] * aim[0] + to_pixel[1] * aim[1] + to_pixel[2] * aim[2])
+                    / (pixel_len * aim_len))
+                    .clamp(0.0, 1.0) as f32;
+                let light_z = (position[2] / pixel_len).max(0.0) as f32;
+                let cone = light_z * cosine.powf(1.0 / *concentration);
+                let out_alpha = (alpha * cone).clamp(0.0, 1.0);
+                return [
+                    (own[0] * spot_color[0] * brightness * cone).clamp(0.0, out_alpha),
+                    (own[1] * spot_color[1] * brightness * cone).clamp(0.0, out_alpha),
+                    (own[2] * spot_color[2] * brightness * cone).clamp(0.0, out_alpha),
+                    out_alpha,
+                ];
+            }
             let out_rgb = match &self.mode {
                 StyleMode::Document(amount) => {
                     let gain = 1.0 + 0.15 * amount;
                     let bias = -0.05 * amount;
                     own.map(|channel| (channel * gain + bias).clamp(0.0, 1.0))
                 }
-                StyleMode::Thermal => thermal_ramp(luma_of(pixel)),
-                StyleMode::XRay => {
-                    let inverted = (1.0 - luma_of(pixel)).clamp(0.0, 1.0);
-                    [inverted * 0.96, inverted * 0.98, inverted * 0.8]
-                }
+                StyleMode::Thermal => thermal_ramp(bt601_luma(own)),
+                StyleMode::XRay => xray_ramp(bt601_luma(own)),
                 StyleMode::Dither(intensity) => {
                     let threshold = (BAYER_4X4[((y & 3) * 4 + (x & 3)) as usize] / 16.0 - 0.5) * intensity * 0.15;
                     own.map(|channel| (channel + threshold).clamp(0.0, 1.0))
                 }
                 StyleMode::SpotColor(slots) => {
-                    let mut result = own;
+                    let mut result = [1.0f32; 3];
                     for (center, replace, closeness, contrast) in slots {
                         let distance = ((own[0] - center[0] as f32).powi(2)
                             + (own[1] - center[1] as f32).powi(2)
@@ -395,42 +451,23 @@ impl Effect for PixelStyle {
                     let (dx, dy) = (x as f64 + 0.5 - center.0, y as f64 + 0.5 - center.1);
                     let (sine, cosine) = angle.sin_cos();
                     let (rx, ry) = (dx * cosine + dy * sine, -dx * sine + dy * cosine);
-                    let freq = TAU / width;
-                    let pattern = match kind {
-                        0 => ((rx * freq).sin() * (ry * freq).sin() + 1.0) * 0.5,
-                        1 => ((ry * freq).sin() + 1.0) * 0.5,
-                        _ => ((dx.hypot(dy) * freq).sin() + 1.0) * 0.5,
-                    } as f32;
-                    let gain = (1.0 / (1.0 - *sharpness as f32)).min(50.0);
-                    let shade = ((luma_of(pixel) - pattern) * gain + 0.5).clamp(0.0, 1.0);
+                    let sharp = *sharpness as f32;
+                    let denom = (1.0 - sharp).max(1.0e-4);
+                    let shade = if *kind == 0 {
+                        let freq = TAU / width;
+                        let pattern = (-0.5 * ((rx * freq).sin() + (ry * freq).sin())) as f32;
+                        ((luma_of(pixel) - 0.5 + pattern * 0.5 * sharp) / denom + 0.5).clamp(0.0, 1.0)
+                    } else {
+                        let pattern = if *kind == 1 {
+                            triangle_wave(rx / width)
+                        } else {
+                            triangle_wave(dx.hypot(dy) / width)
+                        } as f32;
+                        ((luma_of(pixel) - 0.5 + pattern * 0.5) / denom + 0.5).clamp(0.0, 1.0)
+                    };
                     [shade, shade, shade]
                 }
-                StyleMode::SpotLight {
-                    position,
-                    target,
-                    brightness,
-                    concentration,
-                    color,
-                } => {
-                    let spot_color = premultiplied_color(*color, linear);
-                    let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-                    let to_pixel = [px - position[0], py - position[1], -position[2]];
-                    let aim = [
-                        target[0] - position[0],
-                        target[1] - position[1],
-                        target[2] - position[2],
-                    ];
-                    let pixel_len = (to_pixel[0].powi(2) + to_pixel[1].powi(2) + to_pixel[2].powi(2))
-                        .sqrt()
-                        .max(1e-6);
-                    let aim_len = (aim[0].powi(2) + aim[1].powi(2) + aim[2].powi(2)).sqrt().max(1e-6);
-                    let cosine = ((to_pixel[0] * aim[0] + to_pixel[1] * aim[1] + to_pixel[2] * aim[2])
-                        / (pixel_len * aim_len))
-                        .clamp(0.0, 1.0) as f32;
-                    let power = (1.0 / concentration).clamp(1.0, 128.0);
-                    let intensity = (brightness * cosine.powf(power)).clamp(0.0, 4.0);
-                    std::array::from_fn(|i| (own[i] * spot_color[i] * intensity).clamp(0.0, 1.0))
-                }
+                StyleMode::SpotLight { .. } => unreachable!(),
             };
             [out_rgb[0] * alpha, out_rgb[1] * alpha, out_rgb[2] * alpha, alpha]
         })
@@ -476,8 +513,9 @@ impl Effect for EdgeAndSmooth {
                 let mut wide = source.clone();
                 wide.gaussian_blur(radius);
                 painted(area, extent, |x, y| {
-                    let diff = (luma_of(source.get(x, y)) - luma_of(wide.get(x, y))).abs() * 3.0;
-                    let value = diff.clamp(0.0, 1.0);
+                    let center = source.get(x, y);
+                    let diff = (luma_of(center) - luma_of(wide.get(x, y))) * 16.0 + 0.5;
+                    let value = (diff.clamp(0.0, 1.0) * center[3]).clamp(0.0, 1.0);
                     [value, value, value, value]
                 })
             }
@@ -485,10 +523,16 @@ impl Effect for EdgeAndSmooth {
                 let source = self.input.render(inside.grown(1), linear)?;
                 painted(area, extent, |x, y| {
                     let center = source.get(x, y);
-                    let gx = luma_of(source.get(x + 1, y)) - luma_of(source.get(x - 1, y));
-                    let gy = luma_of(source.get(x, y + 1)) - luma_of(source.get(x, y - 1));
+                    if center[3] <= 0.0 {
+                        return [0.0; 4];
+                    }
+                    let sample = |ox: i64, oy: i64| luma_of(source.get(x + ox, y + oy));
+                    let gx = (sample(1, 1) + 2.0 * sample(1, 0) + sample(1, -1))
+                        - (sample(-1, 1) + 2.0 * sample(-1, 0) + sample(-1, -1));
+                    let gy = (sample(-1, 1) + 2.0 * sample(0, 1) + sample(1, 1))
+                        - (sample(-1, -1) + 2.0 * sample(0, -1) + sample(1, -1));
                     let edge = (gx * gx + gy * gy).sqrt();
-                    if edge > 0.2 {
+                    if edge > 0.05 {
                         return [0.0, 0.0, 0.0, center[3]];
                     }
                     let quant = |value: f32| (value * 4.0).round() / 4.0;

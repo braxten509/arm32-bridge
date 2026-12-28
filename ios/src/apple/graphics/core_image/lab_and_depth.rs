@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::effect::{painted, Effect};
 use super::filter_list::Inputs;
-use super::raster::{to_encoded, to_linear, Area, Raster};
+use super::raster::{Area, Raster};
 use super::recipe::{union, Recipe};
 use crate::apple::graphics::geometry::Rect;
 
@@ -111,34 +111,28 @@ fn lab_inverse(value: f32) -> f32 {
     }
 }
 
-fn rgb_to_lab(rgb: [f32; 3], linear: bool) -> [f32; 3] {
-    let light = if linear { rgb } else { rgb.map(to_linear) };
-    let x = (0.412_456_4 * light[0] + 0.357_576_1 * light[1] + 0.180_437_5 * light[2]) / DAYLIGHT_WHITE[0];
-    let y = (0.212_672_9 * light[0] + 0.715_152_2 * light[1] + 0.072_175 * light[2]) / DAYLIGHT_WHITE[1];
-    let z = (0.019_333_9 * light[0] + 0.119_192 * light[1] + 0.950_304_1 * light[2]) / DAYLIGHT_WHITE[2];
+fn rgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
+    let x = (0.412_456_4 * rgb[0] + 0.357_576_1 * rgb[1] + 0.180_437_5 * rgb[2]) / DAYLIGHT_WHITE[0];
+    let y = (0.212_672_9 * rgb[0] + 0.715_152_2 * rgb[1] + 0.072_175 * rgb[2]) / DAYLIGHT_WHITE[1];
+    let z = (0.019_333_9 * rgb[0] + 0.119_192 * rgb[1] + 0.950_304_1 * rgb[2]) / DAYLIGHT_WHITE[2];
     let fx = lab_forward(x.max(0.0));
     let fy = lab_forward(y.max(0.0));
     let fz = lab_forward(z.max(0.0));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
-fn lab_to_rgb(lab: [f32; 3], linear: bool) -> [f32; 3] {
+fn lab_to_rgb(lab: [f32; 3]) -> [f32; 3] {
     let fy = (lab[0] + 16.0) / 116.0;
     let fx = fy + lab[1] / 500.0;
     let fz = fy - lab[2] / 200.0;
     let x = DAYLIGHT_WHITE[0] * lab_inverse(fx);
     let y = DAYLIGHT_WHITE[1] * lab_inverse(fy);
     let z = DAYLIGHT_WHITE[2] * lab_inverse(fz);
-    let light = [
+    [
         (3.240_454_2 * x - 1.537_138_5 * y - 0.498_531_4 * z).clamp(0.0, 1.0),
         (-0.969_266 * x + 1.876_010_8 * y + 0.041_556 * z).clamp(0.0, 1.0),
         (0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z).clamp(0.0, 1.0),
-    ];
-    if linear {
-        light
-    } else {
-        light.map(to_encoded)
-    }
+    ]
 }
 
 impl Effect for ConvertRgbLab {
@@ -157,9 +151,9 @@ impl Effect for ConvertRgbLab {
             }
             let straight = [base[0] / alpha, base[1] / alpha, base[2] / alpha];
             let converted = if self.to_lab {
-                rgb_to_lab(straight, linear)
+                rgb_to_lab(straight)
             } else {
-                lab_to_rgb(straight, linear)
+                lab_to_rgb(straight)
             };
             *pixel = [converted[0] * alpha, converted[1] * alpha, converted[2] * alpha, alpha];
         }
@@ -198,8 +192,8 @@ impl Effect for LabDeltaE {
             } else {
                 [0.0; 3]
             };
-            let lab_left = rgb_to_lab(left_rgb, linear);
-            let lab_right = rgb_to_lab(right_rgb, linear);
+            let lab_left = rgb_to_lab(left_rgb);
+            let lab_right = rgb_to_lab(right_rgb);
             let delta = ((lab_left[0] - lab_right[0]).powi(2)
                 + (lab_left[1] - lab_right[1]).powi(2)
                 + (lab_left[2] - lab_right[2]).powi(2))

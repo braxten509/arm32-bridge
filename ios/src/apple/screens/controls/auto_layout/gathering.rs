@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use super::super::helpers::class_is;
 use super::holding;
-use super::own_sizes::{own_size, strength, wrapped_height, Strength};
+use super::own_sizes::{layout_own_size, strength, wrapped_height, Strength};
 use super::places::{Part, Place, Places};
 use super::rules::{self, MUST};
 use super::stacks;
@@ -159,7 +159,7 @@ impl Gathering {
         }
         let mut sizes: Vec<(usize, Id, usize, f64)> = Vec::new();
         for &view in views {
-            let Size { width, mut height } = own_size(view);
+            let Size { width, mut height } = layout_own_size(view);
             if let Some(&wrapped) = self.wrapped.get(&view) {
                 height = wrapped_height(view, wrapped);
             }

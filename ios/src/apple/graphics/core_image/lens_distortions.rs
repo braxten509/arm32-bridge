@@ -146,7 +146,7 @@ impl Effect for CircularWrap {
         let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
         let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for step in 0..=16 {
-            let theta = self.angle + arc_span * (step as f64 / 16.0);
+            let theta = self.angle - arc_span * (step as f64 / 16.0);
             let (sine, cosine) = theta.sin_cos();
             for distance in [self.radius, outer] {
                 let point_x = self.center.0 + distance * cosine;
@@ -175,7 +175,7 @@ impl Effect for CircularWrap {
             if radial < 0.0 || radial > max_radial {
                 return None;
             }
-            let theta = (offset_y.atan2(offset_x) - self.angle).rem_euclid(TAU);
+            let theta = (self.angle - offset_y.atan2(offset_x)).rem_euclid(TAU);
             Some((origin_x + theta * self.radius, origin_y + radial))
         })
     }
@@ -238,14 +238,6 @@ impl Effect for Droste {
         let log_ratio = (outer_radius / inner_radius).ln().max(0.1);
         let spiral_angle = (self.strands * log_ratio / (TAU * self.periodicity)).atan();
         let scale_factor = spiral_angle.cos();
-        let (mid_x, mid_y) = if infinite {
-            (center_x, center_y)
-        } else {
-            (
-                whole.origin.x + whole.size.width * 0.5,
-                whole.origin.y + whole.size.height * 0.5,
-            )
-        };
         render_mapped(&self.input, area, endless(), linear, |pixel_x, pixel_y| {
             let offset_x = (pixel_x - center_x) / self.zoom;
             let offset_y = (pixel_y - center_y) / self.zoom;
@@ -257,8 +249,8 @@ impl Effect for Droste {
             let spiral_theta = (-log_radius * sine + theta * cosine) * scale_factor;
             let mapped_radius = inner_radius * spiral_radius.exp();
             let (mapped_sine, mapped_cosine) = spiral_theta.sin_cos();
-            let raw_x = mid_x + mapped_radius * mapped_cosine;
-            let raw_y = mid_y + mapped_radius * mapped_sine;
+            let raw_x = center_x + mapped_radius * mapped_cosine;
+            let raw_y = center_y + mapped_radius * mapped_sine;
             match finite_bounds {
                 Some((min_x, max_x, min_y, max_y)) => Some((raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))),
                 None => Some((raw_x, raw_y)),

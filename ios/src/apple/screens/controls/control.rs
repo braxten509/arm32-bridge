@@ -245,6 +245,15 @@ pub(super) fn state_get(this: Id, key: &'static str, state: usize) -> Id {
         .unwrap_or(0)
 }
 
+/// Reports whether `control` keeps an object under `key` for any state.
+pub(super) fn has_any(control: Id, key: &'static str) -> bool {
+    let values = STATE_VALUES.lock().unwrap();
+    values
+        .iter()
+        .flatten()
+        .any(|(&(owner, name, _), &value)| owner == control && name == key && value != 0)
+}
+
 /// Reports whether `button` keeps its own value under `key` for `state`.
 pub(super) fn has_own(button: Id, key: &'static str, state: usize) -> bool {
     STATE_VALUES

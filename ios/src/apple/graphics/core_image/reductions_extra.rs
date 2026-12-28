@@ -344,26 +344,20 @@ impl Effect for HistogramDisplay {
         painted(area, extent, |x, y| {
             let sample = histogram.get_clamped(whole.x + x, whole.y);
             let level = (y as f32 + 0.5) / height_f32;
-            let bar = |channel: f32| -> f32 {
+            let active = |channel: f32| -> u8 {
                 let normalized = ((channel - self.low_limit) / span).clamp(0.0, 1.0);
-                if level <= normalized {
-                    1.0
-                } else {
-                    0.0
-                }
+                u8::from(level <= normalized)
             };
-            let hit_red = bar(sample[0]);
-            let hit_green = bar(sample[1]);
-            let hit_blue = bar(sample[2]);
-            if hit_red > 0.0 || hit_green > 0.0 || hit_blue > 0.0 {
-                [
-                    (DISPLAY_BACKGROUND[0] + hit_red * 0.6).min(1.0),
-                    (DISPLAY_BACKGROUND[1] + hit_green * 0.6).min(1.0),
-                    (DISPLAY_BACKGROUND[2] + hit_blue * 0.6).min(1.0),
-                    1.0,
-                ]
-            } else {
-                DISPLAY_BACKGROUND
+            let bits = (active(sample[0]) << 2) | (active(sample[1]) << 1) | active(sample[2]);
+            match bits {
+                0b000 => [0.0, 0.0, 0.0, 1.0],
+                0b100 => [0.60, 0.10, 0.10, 1.0],
+                0b010 => [0.10, 0.60, 0.10, 1.0],
+                0b001 => [0.10, 0.10, 0.60, 1.0],
+                0b110 => [0.20, 0.40, 0.05, 1.0],
+                0b011 => [0.05, 0.20, 0.40, 1.0],
+                0b101 => [0.40, 0.05, 0.20, 1.0],
+                _ => DISPLAY_BACKGROUND,
             }
         })
     }

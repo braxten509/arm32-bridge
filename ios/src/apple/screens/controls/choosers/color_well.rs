@@ -14,12 +14,15 @@ use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{
     colored, frame_of, get_flag, get_id, new_object, new_view_named, set_frame, super_init_frame, view_class,
 };
+use crate::apple::screens::controls::own_size_changed;
+use crate::apple::screens::views::window_of;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const SIDE: f64 = 28.0;
+const DETACHED_SIDE: f64 = 36.0;
 const DOTS: usize = 24;
 
 pub(super) fn register() {
@@ -28,6 +31,7 @@ pub(super) fn register() {
         well,
         &[
             ("initWithFrame:", init as usize),
+            ("didMoveToWindow", moved_to_window as usize),
             ("layoutSubviews", layout as usize),
             ("sizeThatFits:", size_that_fits as usize),
             ("intrinsicContentSize", intrinsic as usize),
@@ -62,21 +66,36 @@ extern "C" fn init(this: Id, _: Sel, frame: Rect) -> Id {
     this
 }
 
+fn side_of(this: Id) -> f64 {
+    if window_of(this) == 0 {
+        DETACHED_SIDE
+    } else {
+        SIDE
+    }
+}
+
+extern "C" fn moved_to_window(this: Id, _: Sel) {
+    own_size_changed(this);
+    draw(this);
+}
+
 extern "C" fn layout(this: Id, _: Sel) {
     draw(this);
 }
 
-extern "C" fn size_that_fits(_this: Id, _: Sel, _size: Size) -> Size {
+extern "C" fn size_that_fits(this: Id, _: Sel, _size: Size) -> Size {
+    let side = side_of(this);
     Size {
-        width: SIDE,
-        height: SIDE,
+        width: side,
+        height: side,
     }
 }
 
-extern "C" fn intrinsic(_this: Id, _: Sel) -> Size {
+extern "C" fn intrinsic(this: Id, _: Sel) -> Size {
+    let side = side_of(this);
     Size {
-        width: SIDE,
-        height: SIDE,
+        width: side,
+        height: side,
     }
 }
 

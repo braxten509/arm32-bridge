@@ -261,6 +261,27 @@ struct GuidedFilter {
     epsilon: f32,
 }
 
+/// Solves a symmetric positive-definite 3x3 linear system `matrix * out = right` via Cramer's rule.
+fn solve_symmetric_three(matrix: [f32; 6], right: [f32; 3]) -> [f32; 3] {
+    let [red_red, red_green, red_blue, green_green, green_blue, blue_blue] = matrix;
+    let cofactor_rr = green_green * blue_blue - green_blue * green_blue;
+    let cofactor_rg = red_blue * green_blue - red_green * blue_blue;
+    let cofactor_rb = red_green * green_blue - red_blue * green_green;
+    let cofactor_gg = red_red * blue_blue - red_blue * red_blue;
+    let cofactor_gb = red_green * red_blue - red_red * green_blue;
+    let cofactor_bb = red_red * green_green - red_green * red_green;
+    let determinant = red_red * cofactor_rr + red_green * cofactor_rg + red_blue * cofactor_rb;
+    if determinant.abs() < 1.0e-12 {
+        return [0.0; 3];
+    }
+    let inverse = 1.0 / determinant;
+    [
+        (cofactor_rr * right[0] + cofactor_rg * right[1] + cofactor_rb * right[2]) * inverse,
+        (cofactor_rg * right[0] + cofactor_gg * right[1] + cofactor_gb * right[2]) * inverse,
+        (cofactor_rb * right[0] + cofactor_gb * right[1] + cofactor_bb * right[2]) * inverse,
+    ]
+}
+
 impl Effect for GuidedFilter {
     fn extent(&self) -> Rect {
         self.input.extent()
@@ -286,49 +307,85 @@ impl Effect for GuidedFilter {
                 let padded = tile.grown(pad);
                 let source = clamped_input.render(padded, linear)?;
                 let guide = clamped_guide.render(padded, linear)?;
+                let count = padded.width * padded.height;
                 let mut mean_guide = guide.clone();
                 let mut mean_input = source.clone();
-                let mut first_scratch = Raster::new(padded)?;
-                let mut second_scratch = Raster::new(padded)?;
-                for index in 0..padded.width * padded.height {
+                let mut guide_squares = Raster::new(padded)?;
+                let mut guide_pairs = Raster::new(padded)?;
+                let mut cross_red = Raster::new(padded)?;
+                let mut cross_green = Raster::new(padded)?;
+                let mut cross_blue = Raster::new(padded)?;
+                for index in 0..count {
                     let one = guide.pixels[index];
                     let two = source.pixels[index];
-                    first_scratch.pixels[index] = std::array::from_fn(|channel| one[channel] * one[channel]);
-                    second_scratch.pixels[index] = std::array::from_fn(|channel| one[channel] * two[channel]);
+                    guide_squares.pixels[index] = [one[0] * one[0], one[1] * one[1], one[2] * one[2], one[0] * one[1]];
+                    guide_pairs.pixels[index] = [one[0] * one[2], one[1] * one[2], 0.0, 0.0];
+                    cross_red.pixels[index] = [one[0] * two[0], one[1] * two[0], one[2] * two[0], 0.0];
+                    cross_green.pixels[index] = [one[0] * two[1], one[1] * two[1], one[2] * two[1], 0.0];
+                    cross_blue.pixels[index] = [one[0] * two[2], one[1] * two[2], one[2] * two[2], 0.0];
                 }
                 mean_guide.box_blur(self.radius);
                 mean_input.box_blur(self.radius);
-                first_scratch.box_blur(self.radius);
-                second_scratch.box_blur(self.radius);
-                for index in 0..padded.width * padded.height {
+                guide_squares.box_blur(self.radius);
+                guide_pairs.box_blur(self.radius);
+                cross_red.box_blur(self.radius);
+                cross_green.box_blur(self.radius);
+                cross_blue.box_blur(self.radius);
+                for index in 0..count {
                     let average_guide = mean_guide.pixels[index];
                     let average_input = mean_input.pixels[index];
-                    let average_square = first_scratch.pixels[index];
-                    let average_product = second_scratch.pixels[index];
-                    let slope: [f32; 4] = std::array::from_fn(|channel| {
-                        let variance =
-                            (average_square[channel] - average_guide[channel] * average_guide[channel]).max(0.0);
-                        let covariance = average_product[channel] - average_guide[channel] * average_input[channel];
-                        covariance / (variance + self.epsilon)
-                    });
-                    let offset: [f32; 4] =
-                        std::array::from_fn(|channel| average_input[channel] - slope[channel] * average_guide[channel]);
-                    first_scratch.pixels[index] = slope;
-                    second_scratch.pixels[index] = offset;
+                    let squares = guide_squares.pixels[index];
+                    let pairs = guide_pairs.pixels[index];
+                    let sigma = [
+                        (squares[0] - average_guide[0] * average_guide[0]) + self.epsilon,
+                        squares[3] - average_guide[0] * average_guide[1],
+                        pairs[0] - average_guide[0] * average_guide[2],
+                        (squares[1] - average_guide[1] * average_guide[1]) + self.epsilon,
+                        pairs[1] - average_guide[1] * average_guide[2],
+                        (squares[2] - average_guide[2] * average_guide[2]) + self.epsilon,
+                    ];
+                    let solve_channel = |cross: [f32; 4], mean_value: f32| {
+                        let right = [
+                            cross[0] - average_guide[0] * mean_value,
+                            cross[1] - average_guide[1] * mean_value,
+                            cross[2] - average_guide[2] * mean_value,
+                        ];
+                        let slope = solve_symmetric_three(sigma, right);
+                        let bias = mean_value
+                            - (slope[0] * average_guide[0] + slope[1] * average_guide[1] + slope[2] * average_guide[2]);
+                        [slope[0], slope[1], slope[2], bias]
+                    };
+                    cross_red.pixels[index] = solve_channel(cross_red.pixels[index], average_input[0]);
+                    cross_green.pixels[index] = solve_channel(cross_green.pixels[index], average_input[1]);
+                    cross_blue.pixels[index] = solve_channel(cross_blue.pixels[index], average_input[2]);
                 }
-                first_scratch.box_blur(self.radius);
-                second_scratch.box_blur(self.radius);
+                cross_red.box_blur(self.radius);
+                cross_green.box_blur(self.radius);
+                cross_blue.box_blur(self.radius);
                 for y in tile.y..tile.top() {
                     for x in tile.x..tile.right() {
                         let one = guide.get(x, y);
-                        let factor = first_scratch.get(x, y);
-                        let bias = second_scratch.get(x, y);
+                        let red_weights = cross_red.get(x, y);
+                        let green_weights = cross_green.get(x, y);
+                        let blue_weights = cross_blue.get(x, y);
                         let base = source.get(x, y);
                         let slot = (y - area.y) as usize * area.width + (x - area.x) as usize;
                         out.pixels[slot] = [
-                            (factor[0] * one[0] + bias[0]).clamp(0.0, 1.0),
-                            (factor[1] * one[1] + bias[1]).clamp(0.0, 1.0),
-                            (factor[2] * one[2] + bias[2]).clamp(0.0, 1.0),
+                            (red_weights[0] * one[0]
+                                + red_weights[1] * one[1]
+                                + red_weights[2] * one[2]
+                                + red_weights[3])
+                                .clamp(0.0, 1.0),
+                            (green_weights[0] * one[0]
+                                + green_weights[1] * one[1]
+                                + green_weights[2] * one[2]
+                                + green_weights[3])
+                                .clamp(0.0, 1.0),
+                            (blue_weights[0] * one[0]
+                                + blue_weights[1] * one[1]
+                                + blue_weights[2] * one[2]
+                                + blue_weights[3])
+                                .clamp(0.0, 1.0),
                             base[3],
                         ];
                     }
@@ -372,12 +429,12 @@ impl Effect for EdgeUpsample {
             let center_luma = luma_of(guide.get(x, y));
             let small_x = small_extent.origin.x + (x as f64 + 0.5 - guide_extent.origin.x) * scale_x;
             let small_y = small_extent.origin.y + (y as f64 + 0.5 - guide_extent.origin.y) * scale_y;
-            let base_x = (small_x - 0.5).floor() as i64;
-            let base_y = (small_y - 0.5).floor() as i64;
+            let base_x = small_x.floor() as i64;
+            let base_y = small_y.floor() as i64;
             let mut sum = [0.0f32; 4];
             let mut weight_sum = 0.0f32;
-            for step_y in -1..=2 {
-                for step_x in -1..=2 {
+            for step_y in -2..=2 {
+                for step_x in -2..=2 {
                     let sample_x = (base_x + step_x).clamp(small_area.x, small_area.right() - 1);
                     let sample_y = (base_y + step_y).clamp(small_area.y, small_area.top() - 1);
                     let distance_squared =

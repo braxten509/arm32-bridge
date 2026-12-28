@@ -107,7 +107,7 @@ impl Kernel {
                 brightness,
                 contrast,
             } => (
-                straight.map(|channel| (luma + (channel - luma) * saturation + brightness - 0.5) * contrast + 0.5),
+                straight.map(|channel| (luma + (channel - luma) * saturation - 0.5) * contrast + 0.5 + brightness),
                 alpha,
             ),
             Kernel::Exposure(stops) => (straight.map(|channel| channel * 2f32.powf(*stops)), alpha),

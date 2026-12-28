@@ -173,8 +173,14 @@ pub(super) struct Smeared {
 
 /// The line a pixel looks along.
 pub(super) enum Along {
-    /// The same way everywhere, thinning out like a Gaussian: one sigma as a vector.
-    Way(f64, f64),
+    /// The same way everywhere, thinning out like a Gaussian: one sigma as a vector and blur radius.
+    Way {
+        sigma_x: f64,
+        sigma_y: f64,
+        radius: f64,
+        cosine: f64,
+        sine: f64,
+    },
     /// Towards a point, over this share of the distance.
     Towards { center: (f64, f64), share: f64 },
 }
@@ -189,13 +195,28 @@ impl Effect for Smeared {
             return from;
         }
         match self.along {
-            Along::Way(x, y) => {
-                let (x, y) = ((x.abs() * MOTION_REACH).floor(), (y.abs() * MOTION_REACH).floor());
+            Along::Way {
+                radius, cosine, sine, ..
+            } => {
+                let mut pad_x = 0.0;
+                let mut pad_y = 0.0;
+                if radius > 0.0 {
+                    let mut limit = 1.0;
+                    while limit < radius && limit < 4096.0 {
+                        limit *= 2.0;
+                    }
+                    let mut step = 1.0;
+                    while step <= limit {
+                        pad_x += (step * 2.0 * cosine.abs()).floor();
+                        pad_y += (step * 2.0 * sine.abs()).floor();
+                        step *= 2.0;
+                    }
+                }
                 Rect::new(
-                    from.origin.x - x,
-                    from.origin.y - y,
-                    from.size.width + x * 2.0,
-                    from.size.height + y * 2.0,
+                    from.origin.x - pad_x,
+                    from.origin.y - pad_y,
+                    from.size.width + pad_x * 2.0,
+                    from.size.height + pad_y * 2.0,
                 )
             }
             Along::Towards { center, share } => {
@@ -214,8 +235,8 @@ impl Effect for Smeared {
         let extent = self.extent();
         let inside = area_within(area, extent);
         let (needed, longest) = match self.along {
-            Along::Way(x, y) => {
-                let long = x.hypot(y) * MOTION_REACH;
+            Along::Way { sigma_x, sigma_y, .. } => {
+                let long = sigma_x.hypot(sigma_y) * MOTION_REACH;
                 (inside.grown(long.ceil() as i64 + 1), long * 2.0)
             }
             Along::Towards { center, share } => {
@@ -239,7 +260,7 @@ impl Effect for Smeared {
             .map(|step| {
                 let place = step as f64 / steps as f64;
                 match self.along {
-                    Along::Way(..) => {
+                    Along::Way { .. } => {
                         let sigmas = (place * 2.0 - 1.0) * MOTION_REACH;
                         (sigmas, (-sigmas * sigmas / 2.0).exp() as f32)
                     }
@@ -251,7 +272,7 @@ impl Effect for Smeared {
         painted(area, extent, |x, y| {
             let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
             let (way_x, way_y) = match self.along {
-                Along::Way(way_x, way_y) => (way_x, way_y),
+                Along::Way { sigma_x, sigma_y, .. } => (sigma_x, sigma_y),
                 Along::Towards { center, share } => ((center.0 - x) * share, (center.1 - y) * share),
             };
             let mut sum = [0.0; 4];

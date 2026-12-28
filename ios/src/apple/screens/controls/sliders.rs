@@ -9,11 +9,12 @@
 //! Main parts, in order: sizes and colors, `register`, placing the parts, where the parts are, dragging,
 //! pictures, and the value with its range.
 
+use super::auto_layout::own_size_changed;
 use super::control::{
-    control_set_enabled, control_state, send_actions, state_get, state_set_kept, take_kept_state_values,
+    control_set_enabled, control_state, has_any, send_actions, state_get, state_set_kept, take_kept_state_values,
 };
-use super::control_parts::{center_of, color_or, kept_part, paint, round, shadow, slide, VALUE_CHANGED};
-use super::helpers::{get_flag, get_float, get_id, set_float, set_frame, view_class};
+use super::control_parts::{center_of, color_or, kept_part, paint, round, shadow, slide, view_init, VALUE_CHANGED};
+use super::helpers::{get_flag, get_float, get_id, set_float, set_frame, view_class, Insets};
 use super::slider_tracks;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::drawing::color_rgba;
@@ -22,7 +23,8 @@ use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::tint_of;
 use crate::apple::screens::touch;
 use crate::apple::screens::traits::{shade, Shade};
-use crate::apple::screens::views::{image_points, view_state};
+use crate::apple::screens::views::{image_info, image_points, view_state};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -34,12 +36,24 @@ const TRACK_HEIGHT: f64 = 4.0;
 /// The track's room at each end.
 const TRACK_MARGIN: f64 = 2.0;
 const THUMB_SIDE: f64 = 27.0;
+/// Size reported by the default thumb for layout and fitting metrics.
+const DEFAULT_THUMB_METRIC: f64 = 31.0;
+const DEFAULT_WIDTH: f64 = 100.0;
 const HEIGHT: f64 = 34.0;
 /// Room between the pictures at the ends and the track.
 const PICTURE_GAP: f64 = 8.0;
+/// Horizontal room each end picture adds to the slider's minimum width.
+const END_PICTURE_MARGIN: f64 = 11.0;
+const ALIGNMENT_INSETS: Insets = Insets {
+    top: 0.0,
+    left: 2.0,
+    bottom: 1.0,
+    right: 2.0,
+};
 /// How far beside the thumb a finger may still take hold of it.
 const TOUCH_MARGIN: f64 = 12.0;
 const DISABLED_ALPHA: f64 = 0.5;
+const STATE_NORMAL: usize = 0;
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 const BLUE: [f64; 4] = [0.0, 122.0 / 255.0, 1.0, 1.0];
 const TRACK_GRAY: Shade = ([0.89, 0.89, 0.898, 1.0], [0.224, 0.224, 0.239, 1.0]);
@@ -53,6 +67,7 @@ pub(super) fn register() {
     methods(
         slider,
         &[
+            ("initWithFrame:", init_with_frame as usize),
             ("value", value as usize),
             ("setValue:", set_value as usize),
             ("setValue:animated:", set_value_animated as usize),
@@ -92,6 +107,8 @@ pub(super) fn register() {
             ("thumbRectForBounds:trackRect:value:", thumb_place as usize),
             ("layoutSubviews", layout as usize),
             ("sizeThatFits:", size_that_fits as usize),
+            ("intrinsicContentSize", intrinsic_size as usize),
+            ("alignmentRectInsets", alignment_insets as usize),
             ("dealloc", let_go as usize),
             ("setEnabled:", set_enabled as usize),
             ("setHighlighted:", set_highlighted as usize),
@@ -260,14 +277,141 @@ fn changed(this: Id) {
     }
 }
 
+extern "C" fn init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
+    let sized = if frame.size.width > 0.0 || frame.size.height > 0.0 {
+        frame
+    } else {
+        Rect::new(frame.origin.x, frame.origin.y, DEFAULT_WIDTH, HEIGHT)
+    };
+    view_init(this, sized)
+}
+
 extern "C" fn layout(this: Id, _: Sel) {
     refresh(this, false);
 }
 
-extern "C" fn size_that_fits(this: Id, _: Sel, size: Size) -> Size {
+struct Metrics {
+    min_width: f64,
+    content_height: f64,
+    fits_height: f64,
+    fixed_width: bool,
+}
+
+fn clean_size(size: Size) -> Size {
     Size {
-        width: size.width,
-        height: HEIGHT + slider_tracks::room_below(this),
+        width: if size.width.is_finite() {
+            size.width.max(0.0)
+        } else {
+            0.0
+        },
+        height: if size.height.is_finite() {
+            size.height.max(0.0)
+        } else {
+            0.0
+        },
+    }
+}
+
+fn is_resizable(image: Id) -> bool {
+    image_info(image).is_some_and(|info| info.caps.is_some())
+}
+
+fn metrics(this: Id) -> Metrics {
+    // As Apple's: only the pictures of the normal state count, and the usual thumb only while no state has its own.
+    let state = STATE_NORMAL;
+    let thumb_id = state_get(this, THUMB_PICTURE, state);
+    let thumb = if thumb_id == 0 && has_any(this, THUMB_PICTURE) {
+        Size::default()
+    } else if thumb_id == 0 {
+        Size {
+            width: DEFAULT_THUMB_METRIC,
+            height: DEFAULT_THUMB_METRIC,
+        }
+    } else {
+        clean_size(image_points(thumb_id))
+    };
+    let left_id = state_get(this, LEFT_PICTURE, state);
+    let right_id = state_get(this, RIGHT_PICTURE, state);
+    let left_track = if left_id == 0 {
+        Size::default()
+    } else {
+        clean_size(image_points(left_id))
+    };
+    let right_track = if right_id == 0 {
+        Size::default()
+    } else {
+        clean_size(image_points(right_id))
+    };
+    let has_custom_track = left_id != 0 || right_id != 0;
+    let fixed_width = has_custom_track && !is_resizable(left_id) && !is_resizable(right_id);
+    let track_width = left_track.width.max(right_track.width);
+    let track_height = if has_custom_track {
+        left_track.height.max(right_track.height)
+    } else {
+        TRACK_HEIGHT
+    };
+    let min_end = clean_size(picture_size(this, "minimumValueImage"));
+    let max_end = clean_size(picture_size(this, "maximumValueImage"));
+    let end_width = |width: f64| if width > 0.0 { width + END_PICTURE_MARGIN } else { 0.0 };
+    let min_width = thumb.width.max(track_width) + end_width(min_end.width) + end_width(max_end.width);
+    let below = slider_tracks::room_below(this);
+    let content_height = thumb.height.max(min_end.height).max(max_end.height).max(track_height) + below;
+    let fits_height = if has_custom_track {
+        content_height
+    } else {
+        content_height.max(HEIGHT + below)
+    };
+    Metrics {
+        min_width,
+        content_height,
+        fits_height,
+        fixed_width,
+    }
+}
+
+/// Auto Layout content size for a plain `UISlider`, following thumb, end, and track heights.
+pub(super) fn layout_size(this: Id) -> Option<Size> {
+    if runtime::imp_for(this, runtime::sel("intrinsicContentSize")) != Some(intrinsic_size as usize) {
+        return None;
+    }
+    let measured = metrics(this);
+    Some(without_insets(this, &measured, measured.content_height))
+}
+
+/// The slider's own size inside its alignment insets, which a subclass may give itself.
+fn without_insets(this: Id, measured: &Metrics, height: f64) -> Size {
+    let insets: Insets = ask(this, "alignmentRectInsets");
+    let width = if measured.fixed_width {
+        (measured.min_width - insets.left - insets.right).max(0.0)
+    } else {
+        -1.0
+    };
+    Size {
+        width,
+        height: (height - insets.top - insets.bottom).max(0.0),
+    }
+}
+
+extern "C" fn alignment_insets(_this: Id, _: Sel) -> Insets {
+    ALIGNMENT_INSETS
+}
+
+extern "C" fn intrinsic_size(this: Id, _: Sel) -> Size {
+    let measured = metrics(this);
+    without_insets(this, &measured, measured.fits_height)
+}
+
+extern "C" fn size_that_fits(this: Id, _: Sel, size: Size) -> Size {
+    let measured = metrics(this);
+    let offered = if size.width.is_finite() { size.width } else { 0.0 };
+    let width = if measured.fixed_width {
+        measured.min_width
+    } else {
+        offered.max(measured.min_width)
+    };
+    Size {
+        width,
+        height: measured.fits_height,
     }
 }
 
@@ -389,6 +533,7 @@ macro_rules! state_picture {
     ($get:ident, $set:ident, $current:ident, $key:expr) => {
         extern "C" fn $set(this: Id, _: Sel, image: Id, state: usize) {
             state_set_kept(this, $key, state, image);
+            own_size_changed(this);
             changed(this);
         }
         extern "C" fn $get(this: Id, _: Sel, state: usize) -> Id {
@@ -423,6 +568,7 @@ extern "C" fn minimum_value_image(this: Id, _: Sel) -> Id {
 
 extern "C" fn set_minimum_value_image(this: Id, _: Sel, image: Id) {
     property_set_object(this, "minimumValueImage", image);
+    own_size_changed(this);
     changed(this);
 }
 
@@ -432,6 +578,7 @@ extern "C" fn maximum_value_image(this: Id, _: Sel) -> Id {
 
 extern "C" fn set_maximum_value_image(this: Id, _: Sel, image: Id) {
     property_set_object(this, "maximumValueImage", image);
+    own_size_changed(this);
     changed(this);
 }
 

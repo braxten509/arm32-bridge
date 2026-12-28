@@ -141,7 +141,7 @@ impl Effect for CannyEdges {
                 let slope_y = (sample_luma(-1, 1) + 2.0 * sample_luma(0, 1) + sample_luma(1, 1))
                     - (sample_luma(-1, -1) + 2.0 * sample_luma(0, -1) + sample_luma(1, -1));
                 let slot = row * work.width + column;
-                magnitude[slot] = (slope_x * slope_x + slope_y * slope_y).sqrt() * 0.25;
+                magnitude[slot] = (slope_x * slope_x + slope_y * slope_y).sqrt();
                 let degrees = slope_y.atan2(slope_x).to_degrees().rem_euclid(180.0);
                 angle[slot] = if !(22.5..157.5).contains(&degrees) {
                     0
@@ -165,7 +165,7 @@ impl Effect for CannyEdges {
                     2 => (magnitude[slot - work.width], magnitude[slot + work.width]),
                     _ => (magnitude[slot + work.width - 1], magnitude[slot - work.width + 1]),
                 };
-                if center >= before && center >= after {
+                if center > before && center >= after {
                     if center >= self.high_threshold {
                         state[slot] = 2;
                     } else if center >= self.low_threshold {
@@ -252,13 +252,28 @@ impl Effect for HeightField {
     fn render(&self, area: Area, linear: bool) -> Option<Raster> {
         let extent = self.extent();
         let inside = area_within(area, extent);
+        if inside.width == 0 || inside.height == 0 {
+            return Raster::new(area);
+        }
         let reach = (self.radius * 3.0).ceil() as i64 + 1;
-        let mut blurred = self.input.render(inside.grown(reach), linear)?;
-        blurred.gaussian_blur(self.radius.max(0.5) * 0.5);
+        let base = self.input.render(inside.grown(reach), linear)?;
+        let mut current = base.clone();
+        let mut sigma = self.radius;
+        for _ in 0..4 {
+            if sigma > 0.05 {
+                current.gaussian_blur(sigma);
+            }
+            for (pixel, mask) in current.pixels.iter_mut().zip(&base.pixels) {
+                pixel[0] = (pixel[0] * mask[0]).clamp(0.0, 1.0);
+                pixel[1] = (pixel[1] * mask[1]).clamp(0.0, 1.0);
+                pixel[2] = (pixel[2] * mask[2]).clamp(0.0, 1.0);
+                pixel[3] = 1.0;
+            }
+            sigma *= 0.5;
+        }
         painted(area, extent, |x, y| {
-            let pixel = blurred.get(x, y);
-            let value = (pixel[0] * pixel[3]).clamp(0.0, 1.0);
-            [value, value, value, 1.0]
+            let pixel = current.get(x, y);
+            [pixel[0], pixel[1], pixel[2], 1.0]
         })
     }
 }
@@ -285,7 +300,7 @@ impl Effect for ShadedMaterial {
         let shade_area = covering(shade_extent);
         let environment = self.shading.render(shade_area, linear)?;
         painted(area, extent, |x, y| {
-            let height = |offset_x: i64, offset_y: i64| luma_of(source.get(x + offset_x, y + offset_y));
+            let height = |offset_x: i64, offset_y: i64| source.get(x + offset_x, y + offset_y)[0];
             let slope_x = (height(1, 0) - height(-1, 0)) * self.scale;
             let slope_y = (height(0, 1) - height(0, -1)) * self.scale;
             let length = (slope_x * slope_x + slope_y * slope_y + 1.0).sqrt();

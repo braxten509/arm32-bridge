@@ -94,10 +94,17 @@ pub(super) fn build_more(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>>
         }),
         "CIMotionBlur" => {
             let (sine, cosine) = number("inputAngle").sin_cos();
-            let sigma = radius() * MOTION_SIGMA;
+            let blur_radius = radius();
+            let sigma = blur_radius * MOTION_SIGMA;
             made(Smeared {
                 input,
-                along: Along::Way(cosine * sigma, sine * sigma),
+                along: Along::Way {
+                    sigma_x: cosine * sigma,
+                    sigma_y: sine * sigma,
+                    radius: blur_radius,
+                    cosine,
+                    sine,
+                },
             })
         }
         "CIZoomBlur" => {

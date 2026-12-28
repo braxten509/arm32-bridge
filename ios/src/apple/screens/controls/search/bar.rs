@@ -18,6 +18,7 @@ use crate::apple::screens::controls::helpers::{
     colored, frame_of, get_flag, get_id, new_view_named, pair_property, set_frame, super_init_frame, view_class,
 };
 use crate::apple::screens::traits::{shade_color, Shade};
+use crate::apple::screens::views::{screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -370,8 +371,23 @@ extern "C" fn layout(this: Id, _: Sel) {
 }
 
 extern "C" fn size_that_fits(this: Id, _: Sel, size: Size) -> Size {
+    let width = if size.width.is_finite() && size.width > 0.0 {
+        size.width
+    } else {
+        let parent = view_state(this).superview;
+        if parent != 0 {
+            let parent_width = view_state(parent).frame.size.width;
+            if parent_width.is_finite() {
+                parent_width.max(0.0)
+            } else {
+                0.0
+            }
+        } else {
+            screen_points().0
+        }
+    };
     Size {
-        width: size.width,
+        width,
         height: height_of(this),
     }
 }

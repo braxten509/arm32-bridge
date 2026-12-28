@@ -24,6 +24,18 @@ const PITCH: f64 = 16.0;
 /// The room between two dots.
 const GAP: f64 = PITCH - DOT;
 const HEIGHT: f64 = 36.0;
+/// Modern indicator size and padding used by `sizeForNumberOfPages:` and `intrinsicContentSize`.
+const INDICATOR_SIZE: f64 = 23.0 / 3.0;
+const INDICATOR_GAP: f64 = 10.0;
+const SIDE_PADDING: f64 = 15.0;
+const CROSS_PADDING: f64 = 9.0;
+/// The room around the dots of a control whose background never shows.
+const MINIMAL_PADDING: f64 = 1.0;
+/// How many pages at most, at least and without a hint of the room `sizeThatFits:` counts on.
+const MOST_FITTED: f64 = 10.0;
+const LEAST_FITTED: f64 = 5.0;
+const USUALLY_FITTED: isize = 8;
+const MAX_SIZED_PAGES: isize = 10_000;
 const PICTURE: f64 = 10.0;
 /// How long the current dot is while it shows progress.
 const CAPSULE: f64 = 24.0;
@@ -38,6 +50,7 @@ const BACKING: [f64; 4] = [0.45, 0.45, 0.48, 0.35];
 /// `UIPageControlBackgroundStyle`.
 const AUTOMATIC: usize = 0;
 const PROMINENT: usize = 1;
+const MINIMAL: usize = 2;
 /// `UIPageControlInteractionState`.
 const RESTING: usize = 0;
 const TAPPING: usize = 1;
@@ -67,6 +80,8 @@ pub(in crate::apple::screens) fn register() {
             ("currentPageIndicatorImageForPage:", current_picture as usize),
             ("setCurrentPageIndicatorImage:forPage:", set_current_picture as usize),
             ("sizeForNumberOfPages:", size_for_pages as usize),
+            ("intrinsicContentSize", intrinsic_size as usize),
+            ("sizeThatFits:", size_that_fits as usize),
             ("beginTrackingWithTouch:withEvent:", begin as usize),
             ("continueTrackingWithTouch:withEvent:", follow as usize),
             ("endTrackingWithTouch:withEvent:", end as usize),
@@ -103,6 +118,7 @@ extern "C" fn background_style(this: Id, _: Sel) -> usize {
 
 extern "C" fn set_background_style(this: Id, _: Sel, value: usize) {
     property_set(this, "backgroundStyle", value as u64);
+    crate::apple::screens::controls::own_size_changed(this);
     redraw(this);
 }
 
@@ -112,6 +128,7 @@ extern "C" fn direction(this: Id, _: Sel) -> usize {
 
 extern "C" fn set_direction(this: Id, _: Sel, value: usize) {
     property_set(this, "direction", value as u64);
+    crate::apple::screens::controls::own_size_changed(this);
     redraw(this);
 }
 
@@ -290,18 +307,42 @@ fn places(control: Id, count: isize, current: isize) -> Vec<(isize, Rect)> {
 }
 
 extern "C" fn size_for_pages(this: Id, _: Sel, count: isize) -> Size {
-    let along = if count <= 0 { 0.0 } else { count as f64 * PITCH - GAP };
+    if count <= 0 {
+        return Size::default();
+    }
+    let shown = count.min(MAX_SIZED_PAGES) as f64;
+    let (side, cross) = if background_style(this, 0) == MINIMAL {
+        (MINIMAL_PADDING, MINIMAL_PADDING)
+    } else {
+        (SIDE_PADDING, CROSS_PADDING)
+    };
+    let along = shown * INDICATOR_SIZE + (shown - 1.0) * INDICATOR_GAP + 2.0 * side;
+    let across = INDICATOR_SIZE + 2.0 * cross;
     if is_vertical(this) {
         Size {
-            width: HEIGHT,
+            width: across,
             height: along,
         }
     } else {
         Size {
             width: along,
-            height: HEIGHT,
+            height: across,
         }
     }
+}
+
+extern "C" fn intrinsic_size(this: Id, selector: Sel) -> Size {
+    size_for_pages(this, selector, number(this, "numberOfPages").min(USUALLY_FITTED))
+}
+
+extern "C" fn size_that_fits(this: Id, selector: Sel, size: Size) -> Size {
+    let room = if is_vertical(this) { size.height } else { size.width };
+    if room.is_nan() || room <= 0.0 {
+        return intrinsic_size(this, selector);
+    }
+    let pages = (room - 2.0 * SIDE_PADDING + INDICATOR_GAP) / (INDICATOR_SIZE + INDICATOR_GAP);
+    let fitted = pages.floor().clamp(LEAST_FITTED, MOST_FITTED) as isize;
+    size_for_pages(this, selector, number(this, "numberOfPages").min(fitted))
 }
 
 // ----- Drawing -----

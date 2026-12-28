@@ -118,8 +118,13 @@ impl Warped {
                 if far <= 0.0 {
                     return Some((x, y));
                 }
-                // It goes on beyond the circle, where it makes things smaller.
-                let share = (far / radius).powf(bend_of(*scale) - 1.0);
+                let ratio = far / radius;
+                let clamped_scale = scale.clamp(-1.0, 1.0);
+                let share = if clamped_scale >= 0.0 {
+                    (1.0 - clamped_scale) + clamped_scale / ratio.sqrt()
+                } else {
+                    ratio.powf(bend_of(clamped_scale) - 1.0)
+                };
                 Some((center.0 + across * share, center.1 + up * share))
             }
             Warp::Hole { center, radius } => {
@@ -193,23 +198,44 @@ impl Effect for Warped {
                 )
             }
             Warp::Pinch { center, radius, scale } if !is_endless(whole) => {
-                let power = 1.0 / bend_of(*scale);
+                let clamped_scale = scale.clamp(-1.0, 1.0);
                 let map_point = |x: f64, y: f64| {
                     let (across, up, far) = away(*center, x, y);
                     if far <= 0.0 {
                         return (x, y);
                     }
-                    let pushed = radius * (far / radius).powf(power);
-                    let share = pushed / far;
+                    let source_ratio = far / radius;
+                    let out_ratio = if clamped_scale >= 0.0 {
+                        let root = if (1.0 - clamped_scale).abs() < 1.0e-6 {
+                            source_ratio / clamped_scale.max(1.0e-6)
+                        } else {
+                            let disc = clamped_scale * clamped_scale + 4.0 * (1.0 - clamped_scale) * source_ratio;
+                            (-clamped_scale + disc.max(0.0).sqrt()) / (2.0 * (1.0 - clamped_scale))
+                        };
+                        root * root
+                    } else {
+                        source_ratio.powf(1.0 / bend_of(clamped_scale))
+                    };
+                    let share = (out_ratio * radius) / far;
                     (center.0 + across * share, center.1 + up * share)
                 };
                 let (x0, y0) = (whole.origin.x, whole.origin.y);
                 let (x1, y1) = (x0 + whole.size.width, y0 + whole.size.height);
-                let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| map_point(x, y));
-                let low = corners.iter().fold((f64::MAX, f64::MAX), |low, point| {
+                let samples = [
+                    (x0, y0),
+                    (x1, y0),
+                    (x0, y1),
+                    (x1, y1),
+                    (center.0.clamp(x0, x1), y0),
+                    (center.0.clamp(x0, x1), y1),
+                    (x0, center.1.clamp(y0, y1)),
+                    (x1, center.1.clamp(y0, y1)),
+                ]
+                .map(|(x, y)| map_point(x, y));
+                let low = samples.iter().fold((f64::MAX, f64::MAX), |low, point| {
                     (low.0.min(point.0), low.1.min(point.1))
                 });
-                let high = corners.iter().fold((f64::MIN, f64::MIN), |high, point| {
+                let high = samples.iter().fold((f64::MIN, f64::MIN), |high, point| {
                     (high.0.max(point.0), high.1.max(point.1))
                 });
                 let left = low.0.floor();

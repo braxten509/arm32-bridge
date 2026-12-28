@@ -96,6 +96,7 @@ pub(super) fn register() {
             ("rowSizeForComponent:", row_size as usize),
             ("viewForRow:forComponent:", view_for_row as usize),
             ("sizeThatFits:", size_that_fits as usize),
+            ("intrinsicContentSize", intrinsic_size as usize),
             ("layoutSubviews", layout as usize),
             ("touchesBegan:withEvent:", touches_began as usize),
             ("touchesMoved:withEvent:", touches_moved as usize),
@@ -287,6 +288,10 @@ extern "C" fn row_size(this: Id, _: Sel, component: isize) -> Size {
 }
 
 extern "C" fn size_that_fits(_this: Id, _: Sel, _size: Size) -> Size {
+    PICKER_SIZE
+}
+
+extern "C" fn intrinsic_size(_this: Id, _: Sel) -> Size {
     PICKER_SIZE
 }
 

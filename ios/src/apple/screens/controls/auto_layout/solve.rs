@@ -287,9 +287,16 @@ fn weights(lines: &[&Line], sums: &[Sum]) -> Vec<f64> {
 
 // ----- Remembering -----
 
+const HALF_ERROR: f64 = 1e-6;
+
 /// Rounds a side to the nearest screen pixel, as an iPhone does with every side.
 fn to_pixel(value: f64, scale: f64) -> f64 {
-    (value * scale + 0.5).floor() / scale + 0.0
+    if !value.is_finite() || !scale.is_finite() || scale <= 0.0 {
+        return 0.0;
+    }
+    let pixels = value * scale;
+    // A half that arithmetic left a hair short still counts as a half.
+    (pixels + HALF_ERROR.copysign(pixels)).round() / scale + 0.0
 }
 
 /// Stores what was found on the views and guides, and has what moved laid out.

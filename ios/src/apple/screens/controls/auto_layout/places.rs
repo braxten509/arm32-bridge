@@ -250,6 +250,12 @@ impl Places {
         if matches!(attribute, WIDTH | HEIGHT) {
             return self.of(item).length[axis].clone();
         }
+        if matches!(attribute, FIRST_BASELINE | LAST_BASELINE) {
+            let shown = own_sizes::line_view(item, attribute == LAST_BASELINE);
+            if shown != 0 {
+                return self.side(shown, attribute, around);
+            }
+        }
         let (start, length) = self.span(item, axis, around);
         let margins = super::margins::margins_of(view_of(item));
         let (near, far) = match axis {

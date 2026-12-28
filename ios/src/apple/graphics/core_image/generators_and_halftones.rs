@@ -7,7 +7,7 @@
 //! Main parts, in order: `build_generator_or_halftone`, blurred/stroked rectangles, HSV wheel,
 //! lenticular halo, mesh capsules, text generators, and CMYK/hatched halftone screens.
 
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use super::color::values_of;
@@ -18,6 +18,7 @@ use super::recipe::{centre, grown, is_empty, premultiplied_color, Recipe};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::drawing::{look_bitmap, rich_box, text_box, Rich, Style, TextLook};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple_objects::runtime;
 
 const MAX_GENERATOR_SIDE: f64 = 16_384.0;
 const MAX_BLUR_SIGMA: f64 = 500.0;
@@ -122,7 +123,7 @@ pub(super) fn build_generator_or_halftone(name: &str, inputs: &dyn Inputs) -> Op
         }
         "CIAttributedTextImageGenerator" => {
             let attributed = inputs.object("inputText");
-            if attributed == 0 {
+            if attributed == 0 || !runtime::is_kind_of(attributed, runtime::class_named("NSAttributedString")) {
                 return None;
             }
             let usual = Style {
@@ -469,9 +470,11 @@ fn screen_dot(dx: f64, dy: f64, angle: f64, width: f64, ink: f32, sharpness: f64
     let rx = dx * cosine + dy * sine;
     let ry = -dx * sine + dy * cosine;
     let freq = TAU / width;
-    let pattern = (((rx * freq).sin() * (ry * freq).sin() + 1.0) * 0.5) as f32;
-    let gain = (1.0 / (1.0 - sharpness as f32)).min(50.0);
-    ((ink - pattern) * gain + 0.5).clamp(0.0, 1.0)
+    let pattern = (-0.5 * ((rx * freq).sin() + (ry * freq).sin())) as f32;
+    let light = 1.0 - ink;
+    let sharp = sharpness as f32;
+    let shade = ((light - 0.5 + pattern * 0.5 * sharp) / (1.0 - sharp).max(1.0e-4) + 0.5).clamp(0.0, 1.0);
+    1.0 - shade
 }
 
 impl Effect for CmykHalftone {
@@ -527,6 +530,10 @@ struct HatchedScreen {
     sharpness: f64,
 }
 
+fn triangle_wave(phase: f64) -> f64 {
+    1.0 - 4.0 * ((phase + 0.5).rem_euclid(1.0) - 0.5).abs()
+}
+
 impl Effect for HatchedScreen {
     fn extent(&self) -> Rect {
         self.input.extent()
@@ -534,10 +541,9 @@ impl Effect for HatchedScreen {
 
     fn render(&self, area: Area, linear: bool) -> Option<Raster> {
         let source = self.input.render(area, linear)?;
-        let freq = TAU / self.width;
-        let gain = (1.0 / (1.0 - self.sharpness as f32)).min(50.0);
-        let (sine1, cosine1) = self.angle.sin_cos();
-        let (sine2, cosine2) = (self.angle + FRAC_PI_2).sin_cos();
+        let sharp = self.sharpness as f32;
+        let denom = (1.0 - sharp).max(1.0e-4);
+        let (sine, cosine) = self.angle.sin_cos();
         painted(area, self.extent(), |x, y| {
             let pixel = source.get(x, y);
             let alpha = pixel[3];
@@ -546,10 +552,10 @@ impl Effect for HatchedScreen {
             }
             let dx = x as f64 + 0.5 - self.center.0;
             let dy = y as f64 + 0.5 - self.center.1;
-            let wave1 = (((-dx * sine1 + dy * cosine1) * freq).sin() + 1.0) * 0.5;
-            let wave2 = (((-dx * sine2 + dy * cosine2) * freq).sin() + 1.0) * 0.5;
-            let pattern = wave1.min(wave2) as f32;
-            let shade = ((luma_of(pixel) - pattern) * gain + 0.5).clamp(0.0, 1.0);
+            let rx = dx * cosine + dy * sine;
+            let ry = -dx * sine + dy * cosine;
+            let pattern = triangle_wave(rx / self.width).max(triangle_wave(ry / self.width)) as f32;
+            let shade = ((luma_of(pixel) - 0.5 + pattern * 0.5) / denom + 0.5).clamp(0.0, 1.0);
             [shade * alpha, shade * alpha, shade * alpha, alpha]
         })
     }

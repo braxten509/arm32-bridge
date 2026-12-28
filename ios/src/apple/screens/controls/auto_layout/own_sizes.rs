@@ -14,12 +14,14 @@ use super::super::control::control_state;
 use super::super::fonts::{font, text_size, SYSTEM_FONT};
 use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
 use super::super::modern::configured_button::configured_size;
-use super::super::slider_tracks;
+use super::super::sliders;
 use super::super::spinners::side_of;
+use super::super::{buttons, segmented_control};
 use super::holding::{in_use, layout_changed, own_size_changed};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::screens::views::{
     image_info, image_points, image_view_resolved_highlighted_image, image_view_resolved_image, image_view_shown,
+    screen_points, view_state,
 };
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::methods;
@@ -42,14 +44,7 @@ const STRENGTHS: [[&str; 2]; 2] = [
     ["compressionPriority.h", "compressionPriority.v"],
 ];
 /// Apple's controls that fit in the size they ask for, however much room there is.
-const FITS_ITS_OWN_SIZE: [&str; 6] = [
-    "UIButton",
-    "UITextField",
-    "UISlider",
-    "UIProgressView",
-    "UIActivityIndicatorView",
-    "UIPageControl",
-];
+const FITS_ITS_OWN_SIZE: [&str; 4] = ["UIButton", "UITextField", "UIProgressView", "UIActivityIndicatorView"];
 const MOST_WIDTH: &str = "preferredMaxLayoutWidth";
 
 thread_local! {
@@ -57,14 +52,10 @@ thread_local! {
     static ASKED: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
 }
 
-const SLIDER_HEIGHT: f64 = 34.0;
 const PROGRESS_HEIGHT: f64 = 4.0;
 const PROGRESS_BAR_HEIGHT: f64 = 5.0 / 3.0;
 const BAR_HEIGHT: f64 = 44.0;
-const SEARCH_BAR_HEIGHT: f64 = 56.0;
 const TAB_BAR_HEIGHT: f64 = 49.0;
-const DOT_WIDTH: f64 = 16.0;
-const DOTS_HEIGHT: f64 = 26.0;
 /// What a button without anything in it asks for, and the room above and below a title.
 const EMPTY_BUTTON: Size = Size {
     width: 30.0,
@@ -83,8 +74,8 @@ const LINE_BORDER: u64 = 1;
 const BEZEL_BORDER: u64 = 2;
 const ROUNDED_BORDER: u64 = 3;
 const TEXT_BOX_ROOM: f64 = 5.0;
-const LINE_BOX_ROOM: f64 = 13.0;
-const FRAMED_BOX_ROOM: f64 = 33.0;
+const LINE_BOX_ROOM: f64 = 8.0;
+const FRAMED_BOX_ROOM: f64 = 28.0;
 const PLAIN_FIELD_HEIGHT: f64 = 22.0;
 const LINE_FIELD_HEIGHT: f64 = 30.0;
 const BEZEL_FIELD_HEIGHT: f64 = 32.0;
@@ -113,16 +104,17 @@ pub(super) fn register() {
             ),
         ],
     );
-    let sizes: [(&str, extern "C" fn(Id, Sel) -> Size); 12] = [
+    methods(
+        runtime::class_named("UITabBar"),
+        &[("sizeThatFits:", tab_bar_that_fits as usize)],
+    );
+    let sizes: [(&str, extern "C" fn(Id, Sel) -> Size); 9] = [
         ("UILabel", label_size),
         ("UIButton", button_size),
         ("UIImageView", picture_size),
         ("UITextField", text_box_size),
-        ("UISlider", slider_size),
         ("UIProgressView", progress_size),
         ("UIActivityIndicatorView", spinner_size),
-        ("UIPageControl", dots_size),
-        ("UISearchBar", search_bar_size),
         ("UINavigationBar", bar_size),
         ("UIToolbar", bar_size),
         ("UITabBar", tab_bar_size),
@@ -178,6 +170,16 @@ pub(super) fn own_size(view: Id) -> Size {
         }
         None => NOTHING,
     }
+}
+
+/// The size `view` asks for under Auto Layout constraints.
+pub(super) fn layout_own_size(view: Id) -> Size {
+    if class_is(view, "UISlider") {
+        if let Some(size) = sliders::layout_size(view) {
+            return size;
+        }
+    }
+    own_size(view)
 }
 
 /// How strongly `view` holds on to its own size, across (0) or down (1).
@@ -238,6 +240,11 @@ pub(super) fn baseline(item: Id, last: bool) -> (f64, f64) {
         }
         return (f64::from(last), 0.0);
     }
+    if class_is(item, "UISegmentedControl") {
+        let font = segmented_control::line_font(item, last);
+        let line = one_line("Ag", font).height;
+        return (0.5, super::super::fonts::font_ascender(font, 0) - line / 2.0);
+    }
     let font = if class_is(item, "UIButton") {
         title_font(item)
     } else if class_is(item, "UILabel") || class_is(item, "UITextField") {
@@ -252,6 +259,36 @@ pub(super) fn baseline(item: Id, last: bool) -> (f64, f64) {
         (false, _) => (0.5, above - line / 2.0),
         (true, false) => (0.0, above),
         (true, true) => (1.0, above - line),
+    }
+}
+
+/// The view inside `item` whose line of text counts as its own, or 0 when `item` answers for itself.
+///
+/// Buttons and segmented controls are only asked when an app gave them another answer: theirs would make the label.
+pub(super) fn line_view(item: Id, last: bool) -> Id {
+    if item == 0 || class_is(item, "UILayoutGuide") {
+        return 0;
+    }
+    let name = if last {
+        "viewForLastBaselineLayout"
+    } else {
+        "viewForFirstBaselineLayout"
+    };
+    let Some(method) = runtime::imp_for(item, runtime::sel(name)) else {
+        return 0;
+    };
+    if buttons::is_own_line_view(method) || segmented_control::is_own_line_view(method) {
+        return 0;
+    }
+    let shown = runtime::send(item, name, &[]);
+    let mut around = shown;
+    while around != 0 && around != item {
+        around = view_state(around).superview;
+    }
+    if around == 0 || shown == item {
+        0
+    } else {
+        shown
     }
 }
 
@@ -423,16 +460,17 @@ extern "C" fn text_box_size(this: Id, _: Sel) -> Size {
     } else {
         own
     };
-    let text = one_line(&shown, get_id(this, "font"));
-    let line = one_line("Ag", get_id(this, "font")).height;
+    let field_font = runtime::send(this, "font", &[]);
+    let text = one_line(&shown, field_font);
+    let line = one_line("Ag", field_font).height;
     let (extra_width, minimum_height) = match property_get(this, "borderStyle").unwrap_or(0) {
         LINE_BORDER => (LINE_BOX_ROOM, LINE_FIELD_HEIGHT),
         BEZEL_BORDER => (FRAMED_BOX_ROOM, BEZEL_FIELD_HEIGHT),
         ROUNDED_BORDER => (FRAMED_BOX_ROOM, ROUNDED_HEIGHT),
-        _ => (TEXT_BOX_ROOM, PLAIN_FIELD_HEIGHT),
+        _ => (0.0, PLAIN_FIELD_HEIGHT),
     };
     Size {
-        width: (text.width + extra_width).ceil(),
+        width: (text.width.max(TEXT_BOX_ROOM) + extra_width).ceil(),
         height: line.ceil().max(minimum_height),
     }
 }
@@ -454,10 +492,6 @@ fn only_high(height: f64) -> Size {
     Size { width: NO_SIZE, height }
 }
 
-extern "C" fn slider_size(this: Id, _: Sel) -> Size {
-    only_high(SLIDER_HEIGHT + slider_tracks::room_below(this))
-}
-
 extern "C" fn progress_size(this: Id, _: Sel) -> Size {
     let height = if property_get(this, "progressViewStyle") == Some(1) {
         PROGRESS_BAR_HEIGHT
@@ -467,12 +501,20 @@ extern "C" fn progress_size(this: Id, _: Sel) -> Size {
     only_high(height)
 }
 
-extern "C" fn search_bar_size(_this: Id, _: Sel) -> Size {
-    only_high(SEARCH_BAR_HEIGHT)
-}
-
 extern "C" fn bar_size(_this: Id, _: Sel) -> Size {
     only_high(BAR_HEIGHT)
+}
+
+/// A tab bar is always as wide as the view around it, or as the screen.
+extern "C" fn tab_bar_that_fits(this: Id, _: Sel, _room: Size) -> Size {
+    let width = match view_state(this).superview {
+        0 => screen_points().0,
+        parent => view_state(parent).frame.size.width,
+    };
+    Size {
+        width,
+        height: TAB_BAR_HEIGHT,
+    }
 }
 
 extern "C" fn tab_bar_size(_this: Id, _: Sel) -> Size {
@@ -485,15 +527,5 @@ extern "C" fn spinner_size(this: Id, _: Sel) -> Size {
     Size {
         width: side,
         height: side,
-    }
-}
-
-extern "C" fn dots_size(this: Id, _: Sel) -> Size {
-    match runtime::send(this, "numberOfPages", &[]) {
-        0 => Size::default(),
-        pages => Size {
-            width: pages as f64 * DOT_WIDTH,
-            height: DOTS_HEIGHT,
-        },
     }
 }
