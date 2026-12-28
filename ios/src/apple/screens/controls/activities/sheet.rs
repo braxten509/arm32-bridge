@@ -100,7 +100,9 @@ pub(super) fn activity_finished(activity: Id, completed: bool) {
         runtime::send(presented_custom, "dismissViewControllerAnimated:completion:", &[0, 0]);
     }
     let activity_type = runtime::send(activity, "activityType", &[]);
-    finish_controller(controller, activity_type, completed);
+    // An action extension hands items back.
+    let returned = get_id(activity, "gamebridgeReturnedItems");
+    finish_controller(controller, activity_type, completed, returned);
     counted::release(controller);
 }
 
@@ -226,6 +228,7 @@ fn eligible_activities(controller: Id) -> Vec<Id> {
         .collect();
     let mut candidates = collections::array_items(get_id(controller, "applicationActivities"));
     candidates.push(copy_activity());
+    candidates.extend(crate::doors::screens::extension_activities());
     candidates.extend(phone::activity());
 
     let mut allowed = Vec::new();
@@ -252,7 +255,7 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
         // Headless or before any window exists: cancel asynchronously so callers do not stall.
         counted::retain(this);
         run_loop::post(run_loop::Work::Native(Box::new(move || {
-            finish_controller(this, 0, false);
+            finish_controller(this, 0, false, 0);
             counted::release(this);
         })));
         return;
@@ -424,11 +427,11 @@ extern "C" fn activity_chosen(overlay: Id, _: Sel, button: Id) {
 extern "C" fn cancel_tapped(overlay: Id, _: Sel, _sender: Id) {
     let controller = property_get(overlay, "sheetOwner").unwrap_or(0) as Id;
     if controller != 0 {
-        finish_controller(controller, 0, false);
+        finish_controller(controller, 0, false, 0);
     }
 }
 
-fn finish_controller(controller: Id, activity_type: Id, completed: bool) {
+fn finish_controller(controller: Id, activity_type: Id, completed: bool, returned: Id) {
     if property_get(controller, "sheetFinished").unwrap_or(0) != 0 {
         return;
     }
@@ -437,13 +440,16 @@ fn finish_controller(controller: Id, activity_type: Id, completed: bool) {
     if activity_type != 0 {
         counted::retain(activity_type);
     }
+    if returned != 0 {
+        counted::retain(returned);
+    }
     runtime::send(controller, "dismissViewControllerAnimated:completion:", &[0, 0]);
     run_loop::post(run_loop::Work::Native(Box::new(move || {
         let items_block = handler_blocks::take(controller, ITEMS_COMPLETION_BLOCK);
         if items_block != 0 {
             let header = items_block as *const BlockHeader;
             let invoke: extern "C" fn(usize, Id, u8, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
-            invoke(items_block, activity_type, u8::from(completed), 0, 0);
+            invoke(items_block, activity_type, u8::from(completed), returned, 0);
             handler_blocks::release(items_block);
         }
         let plain_block = handler_blocks::take(controller, COMPLETION_BLOCK);
@@ -455,6 +461,9 @@ fn finish_controller(controller: Id, activity_type: Id, completed: bool) {
         }
         if activity_type != 0 {
             counted::release(activity_type);
+        }
+        if returned != 0 {
+            counted::release(returned);
         }
         counted::release(controller);
     })));

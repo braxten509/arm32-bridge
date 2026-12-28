@@ -13,7 +13,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
-use super::keychain_file::{load, save, wipe_value, Item, Items};
+use super::keychain_file::{default_group, foreign, hold, load, may_use, save, wipe_value, Item, Items};
 use super::security::access_control::{self, ACCESS_CONTROL_FLAGS_KEY};
 use super::{collections, data, keychain_keys, plist, string};
 use crate::apple::shared::counted;
@@ -25,6 +25,7 @@ const SUCCESS: i32 = 0;
 const NOT_FOUND: i32 = -25300;
 const DUPLICATE: i32 = -25299;
 const BAD_PARAMETER: i32 = -50;
+const MISSING_ENTITLEMENT: i32 = -34018;
 
 /// Internal row identifier saved with each item so persistent references stay stable across updates.
 const ROW_KEY: &str = "gb_row";
@@ -317,6 +318,9 @@ fn may_answer(item: &Item, query: &[(String, Id)]) -> Result<(), i32> {
 extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
     let _guard = LOCK.lock().unwrap();
     let query = query_pairs(query);
+    if foreign(&query) {
+        return MISSING_ENTITLEMENT;
+    }
     let all = query
         .iter()
         .any(|(key, value)| key == "m_Limit" && string::get(*value) == "m_LimitAll");
@@ -381,8 +385,21 @@ extern "C" fn add(attributes: Id, result: *mut Id) -> i32 {
         .iter()
         .find(|(key, _)| key == "v_Ref")
         .map(|(_, value)| *value);
+    let _held = match hold() {
+        Ok(held) => held,
+        Err(code) => return code,
+    };
     let saved = item_from(&attributes).and_then(|mut new_items| {
         keychain_keys::complete_item(&mut new_items[0], reference)?;
+        match new_items[0].iter().find(|(key, _)| key == "agrp") {
+            Some((_, plist::Value::String(group))) if !may_use(group) => return Err(MISSING_ENTITLEMENT),
+            Some(_) => {}
+            None => {
+                if let Some(group) = default_group() {
+                    new_items[0].push(("agrp".into(), plist::Value::String(group)));
+                }
+            }
+        }
         // Before saving: an item is not kept when what was asked back about it cannot be given.
         if !result.is_null() {
             may_answer(&new_items[0], &attributes)?;
@@ -428,13 +445,25 @@ fn insert(mut new_items: Items) -> Result<Items, i32> {
 /// Saves items the Security framework made itself, all or none, answering an `OSStatus`.
 pub(super) fn add_items(new_items: Vec<Item>) -> i32 {
     let _guard = LOCK.lock().unwrap();
+    let _held = match hold() {
+        Ok(held) => held,
+        Err(code) => return code,
+    };
     insert(Items(new_items)).map_or_else(|code| code, |_| SUCCESS)
 }
 
 extern "C" fn update(query: Id, changes: Id) -> i32 {
     let _guard = LOCK.lock().unwrap();
+    let _held = match hold() {
+        Ok(held) => held,
+        Err(code) => return code,
+    };
     let query = query_pairs(query);
-    let changes = match item_from(&query_pairs(changes)) {
+    let changes = query_pairs(changes);
+    if foreign(&query) || foreign(&changes) {
+        return MISSING_ENTITLEMENT;
+    }
+    let changes = match item_from(&changes) {
         Ok(items) => items,
         Err(code) => return code,
     };
@@ -475,7 +504,14 @@ extern "C" fn update(query: Id, changes: Id) -> i32 {
 
 extern "C" fn delete(query: Id) -> i32 {
     let _guard = LOCK.lock().unwrap();
+    let _held = match hold() {
+        Ok(held) => held,
+        Err(code) => return code,
+    };
     let query = query_pairs(query);
+    if foreign(&query) {
+        return MISSING_ENTITLEMENT;
+    }
     let mut items = match load() {
         Ok(items) => items,
         Err(code) => return code,

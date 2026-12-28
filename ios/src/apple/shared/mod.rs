@@ -27,6 +27,7 @@ pub mod counted;
 mod counted_tests;
 pub mod described;
 pub mod done_blocks;
+pub mod entitlements;
 pub mod game_objects;
 pub mod handler_blocks;
 pub mod held;
@@ -42,6 +43,7 @@ pub mod sdk_constants;
 #[cfg(feature = "own_tests")]
 mod sdk_constants_tests;
 pub mod self_counted;
+pub mod shared_folder;
 pub mod sound_format;
 pub mod stored_settings;
 pub mod stubs;

@@ -3,7 +3,7 @@
 //! Used by `fw::register`, `loader::android`, and Apple frameworks needing app state, device
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: `accessibility`, `app`, `apple_archive`, `authentication_services`, `background_scheduler`, `branded_buttons`, `cloud_kit`, `contacts`, `contacts_framework`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
+//! Main parts, in order: `accessibility`, `app`, `app_extensions`, `app_widgets`, `apple_archive`, `authentication_services`, `background_scheduler`, `branded_buttons`, `cloud_kit`, `contacts`, `contacts_framework`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
 //! `gameplay_kit`, `haptics`, `item_providers`, `links`, `map_math`, `natural_language`, `network`, `newer`, `os_log_store`, `pass_kit`, `paths`, `photos_ui`, `services`, `small_classes`, `store_kit`, `system`,
 //! `unavailable`, `user_activity`, `web_kit`, and `xpc`.
 
@@ -13,6 +13,8 @@ pub use gamebridge_base::apple::services::{
 
 pub mod accessibility;
 pub mod app;
+pub mod app_extensions;
+mod app_widgets;
 pub mod apple_archive;
 pub mod authentication_services;
 pub mod background_scheduler;
@@ -60,6 +62,7 @@ pub mod system {
     mod pasteboard;
     mod pasteboard_detection;
     mod pasteboard_providers;
+    mod pasteboard_shared;
 
     #[cfg(feature = "own_tests")]
     pub(crate) use motion::MOTION_TEST_LOCK;

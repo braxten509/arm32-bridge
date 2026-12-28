@@ -529,14 +529,7 @@ internal fun Backups.restoreIphone(
     }
 }
 
-/** Stops the iPhone game screen's process (it runs apart from Game Bridge), so no game writes its saves during a restore. */
-fun Backups.closeIphoneGame(context: Context) {
-    val processes = context.getSystemService(android.app.ActivityManager::class.java)?.runningAppProcesses.orEmpty()
-    val game = processes.firstOrNull { it.processName == "${context.packageName}:ios" } ?: return
-    android.os.Process.killProcess(game.pid)
-    // Gone before its home folder is swapped.
-    val until = System.currentTimeMillis() + 3000
-    while (File("/proc/${game.pid}").exists() && System.currentTimeMillis() < until) Thread.sleep(50)
-}
+/** Stops the iPhone games' processes (they run apart from Game Bridge), so none writes its saves during a restore. */
+fun Backups.closeIphoneGame(context: Context) = IosPlaces.killAll(context)
 
 // Documents in the picked folder's tree.

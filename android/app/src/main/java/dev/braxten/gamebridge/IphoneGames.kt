@@ -1,6 +1,6 @@
 // Opening unpacked iPhone games: from their card, from their own icons, and under their own names.
 // Used by GameDialogs.kt, MainScreen.kt, GameApks.kt, IosGameActivity.kt and OpenIphoneGame.kt.
-// Uses Android's shortcut manager, OpenIphoneGame.kt (checks a game may open) and IosGameActivity.kt (runs it).
+// Uses Android's shortcut manager, OpenIphoneGame.kt (checks a game may open), IosPlaces.kt and IosGameActivity.kt.
 // Main parts: customName and rename, intent (the game screen), play, and updateShortcuts (home screen icons).
 
 package dev.braxten.gamebridge
@@ -43,13 +43,14 @@ object IphoneGames {
             .putExtra("app", game.file!!.path)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** The game screen for an iPhone game folder: only OpenIphoneGame starts it, once the folder is checked. */
+    /** The game screen of one place for an iPhone game folder, which OpenIphoneGame has checked. */
     fun intent(
         context: Context,
         folder: java.io.File,
+        screen: Class<out IosGameActivity>,
     ): Intent =
         Intent(Intent.ACTION_MAIN)
-            .setClass(context, IosGameActivity::class.java)
+            .setClass(context, screen)
             .putExtra("app", folder.path)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 

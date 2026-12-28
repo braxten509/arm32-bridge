@@ -83,7 +83,7 @@ std::arch::global_asm!(
 
 /// The address of a C name asked of a bundle's code: file `number` and what it is linked
 /// with first, then what `dlsym(RTLD_DEFAULT)` searches.
-pub(crate) fn find_symbol(number: Option<usize>, name: &str) -> Option<usize> {
+pub fn find_symbol(number: Option<usize>, name: &str) -> Option<usize> {
     let linker_name = format!("_{name}");
     let files = images::all_images();
     number

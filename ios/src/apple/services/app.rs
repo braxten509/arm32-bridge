@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::{background_scheduler, background_tasks, game_center};
+use super::{app_widgets, background_scheduler, background_tasks, game_center, links};
 use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
@@ -74,6 +74,11 @@ pub fn set_launch_focus(focused: bool) {
 /// Reports whether `UIApplicationMain` has created the shared application.
 pub fn is_running() -> bool {
     APPLICATION.load(Ordering::Acquire) != 0
+}
+
+/// Whether the app's launch is over.
+pub fn has_launched() -> bool {
+    LAUNCHED.load(Ordering::Acquire)
 }
 
 /// Reports whether lifecycle callbacks and the accompanying settings save have finished.
@@ -343,6 +348,7 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     };
     // What the game only lent itself meanwhile goes now, as on Apple, not when the game ends.
     let pool = counted::pool_mark();
+    app_widgets::connect();
     finish_launching(app, delegate_object, &class_name, storyboard_window);
     counted::pool_drain(pool);
     LAUNCHED.store(true, Ordering::Release);
@@ -390,6 +396,22 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     report::finish(0);
 }
 
+/// Runs an app extension, which has no delegate of its own: the application object, then `start` and the run loop.
+pub(crate) fn run_without_delegate(start: fn()) -> ! {
+    run_loop::mark_main_thread();
+    texture_cache::start();
+    let app = make_app(class_for_name(0, "UIApplication"));
+    APPLICATION.store(app, Ordering::Relaxed);
+    let pool = counted::pool_mark();
+    start();
+    counted::pool_drain(pool);
+    LAUNCHED.store(true, Ordering::Release);
+    enqueue(become_active);
+    report::reached_run_loop();
+    run_loop::run_main_loop(None);
+    report::finish(0);
+}
+
 /// Ends a timed run that never comes back to our run loop, as when the game shows a message and waits for a tap.
 fn end_inside_the_games_own_wait(seconds: f64) {
     let limit = std::time::Duration::from_secs_f64(seconds + OWN_WAIT_ROOM_SECONDS);
@@ -418,6 +440,10 @@ fn make_app(app_class: Class) -> Id {
 /// shows the window and draws it. `become_active` comes after what the game put on the main queue.
 fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_window: Id) {
     STATE.store(STATE_INACTIVE, Ordering::SeqCst);
+    // A link from another app that the app is being started with.
+    let arrival = links::take_start_link();
+    let options = arrival.as_ref().map_or(0, links::launch_options);
+    let mut takes_link = true;
     for name in [
         "application:willFinishLaunchingWithOptions:",
         "application:didFinishLaunchingWithOptions:",
@@ -430,8 +456,9 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
             if name.starts_with("application:didFinish") {
                 report::reached_did_finish(in_game, &place);
             }
-            let result = runtime::send(delegate_object, name, &[app, 0]);
+            let result = runtime::send(delegate_object, name, &[app, options]);
             crate::log!("-[{class_name} {name}] returned {}", result & 0xFF);
+            takes_link &= result & 0xFF != 0;
         }
     }
     if runtime::imp_for(
@@ -449,10 +476,16 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
     }
     storyboard::show_main_window(delegate_object, storyboard_window);
     foundation::post("UIApplicationDidFinishLaunchingNotification", app, 0);
-    let scene_based = views::connect_launch_scene(app, delegate_object);
+    let opened = arrival.as_ref().map_or([0; 3], links::scene_options);
+    let scene_based = views::connect_launch_scene(app, delegate_object, opened);
     if !scene_based && storyboard_window == 0 && views::uses_scenes(delegate_object) {
         // The scene delegate class could not be found after all: the classic window instead.
         storyboard::show_main_window(delegate_object, storyboard::load_main_interface(delegate_object));
+    }
+    counted::release(options);
+    // A scene heard of the link as it connected; an app without one hears it now, unless it said no.
+    if let Some(arrival) = arrival.filter(|_| !scene_based && takes_link) {
+        links::deliver_after_launch(arrival);
     }
     // The first picture is laid out and drawn before the app becomes active.
     views::layout_pass();

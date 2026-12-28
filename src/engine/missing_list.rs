@@ -260,8 +260,9 @@ fn join_into_file(place: &Place, found: &[(Key, Found)]) -> std::io::Result<()> 
     if let Some(folder) = place.file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    // Written beside the list and then swapped in, so a crash never leaves half a list.
-    let fresh = place.file.with_extension("new.txt");
+    // Written beside the list and then swapped in, so a crash never leaves half a list. Each process has its own
+    // new file, as several iPhone games may run at once.
+    let fresh = place.file.with_extension(format!("{}.new.txt", std::process::id()));
     std::fs::write(&fresh, text)?;
     std::fs::rename(&fresh, &place.file)
 }

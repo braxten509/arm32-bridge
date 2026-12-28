@@ -1,8 +1,8 @@
 // Keeps each game's scheduled notifications, waits for their times with alarms, and shows them.
 //
 // Used by IosNotifications.kt (the game's commands) and IosNotificationAlarms.kt (alarms, buttons, phone restarts).
-// Uses AlarmManager without the exact-alarm permission, NotificationManager, and private preferences. It only runs
-// in the games' process, so there is one writer.
+// Uses AlarmManager without the exact-alarm permission, NotificationManager, and a file every game's process
+// shares (IosSharedStore.kt).
 //
 // Main parts: IosNotice (one notification), keeping and alarms, the next time of a repeat, and showing.
 
@@ -114,7 +114,7 @@ private class Button(
 internal class IosNotificationBoard(
     private val context: Context,
 ) {
-    private val kept = context.getSharedPreferences("ios-notifications", Context.MODE_PRIVATE)
+    private val kept = IosSharedStore(File(context.filesDir, "$KEPT.json"))
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val alarms = context.getSystemService(AlarmManager::class.java)
 
@@ -123,33 +123,63 @@ internal class IosNotificationBoard(
         identifier: String,
     ) = "$SCHEDULED$gameId$BETWEEN_WORDS$identifier"
 
+    init {
+        takeOverPreferences()
+    }
+
+    /** What earlier versions kept in preferences, which processes can't share, moves into the file once. */
+    private fun takeOverPreferences() {
+        if (File(context.filesDir, "$KEPT.json").isFile) return
+        val old = context.getSharedPreferences(KEPT, Context.MODE_PRIVATE)
+        val entries = old.all
+        if (entries.isEmpty()) return
+        val moved =
+            kept.change { saved ->
+                for ((key, value) in entries) {
+                    saved.put(key, if (value is Set<*>) JSONArray(value) else value)
+                }
+            }
+        // Busy: they stay where they are until the next time.
+        if (moved != null) old.edit().clear().commit()
+    }
+
+    private fun word(key: String): String? = kept.read().optString(key).ifEmpty { null }
+
+    private fun keep(
+        key: String,
+        value: String,
+    ) = kept.change { it.put(key, value) }
+
+    /** Every scheduled notification whose key starts so. */
+    private fun scheduled(start: String): List<IosNotice> {
+        val saved = kept.read()
+        return saved
+            .keys()
+            .asSequence()
+            .filter { it.startsWith(start) }
+            .mapNotNull { IosNotice.read(saved.optString(it)) }
+            .toList()
+    }
+
     fun schedule(notice: IosNotice) {
-        kept.edit().putString(key(notice.gameId, notice.identifier), notice.json()).commit()
+        keep(key(notice.gameId, notice.identifier), notice.json())
         arm(notice)
     }
 
-    fun all(gameId: String): List<IosNotice> =
-        kept.all.entries
-            .filter { it.key.startsWith("$SCHEDULED$gameId$BETWEEN_WORDS") }
-            .mapNotNull { IosNotice.read(it.value as String) }
+    fun all(gameId: String): List<IosNotice> = scheduled("$SCHEDULED$gameId$BETWEEN_WORDS")
 
     fun cancel(
         gameId: String,
         identifier: String,
     ) {
         alarms.cancel(alarm(gameId, identifier))
-        kept.edit().remove(key(gameId, identifier)).commit()
+        kept.change { it.remove(key(gameId, identifier)) }
     }
 
     fun cancelAll(gameId: String) = all(gameId).forEach { cancel(gameId, it.identifier) }
 
     /** Sets the alarms of every game anew, as after a restart of the phone, which forgets them. */
-    fun armAll() {
-        kept.all.entries
-            .filter { it.key.startsWith(SCHEDULED) }
-            .mapNotNull { IosNotice.read(it.value as String) }
-            .forEach(::arm)
-    }
+    fun armAll() = scheduled(SCHEDULED).forEach(::arm)
 
     private fun alarm(
         gameId: String,
@@ -181,7 +211,7 @@ internal class IosNotificationBoard(
         gameId: String,
         identifier: String,
     ) {
-        val notice = kept.getString(key(gameId, identifier), null)?.let(IosNotice::read) ?: return
+        val notice = word(key(gameId, identifier))?.let(IosNotice::read) ?: return
         val now = System.currentTimeMillis()
         if (notice.fire > now + EARLY) return arm(notice)
         val next = next(notice, maxOf(now, notice.fire))
@@ -267,14 +297,14 @@ internal class IosNotificationBoard(
         gameId: String,
         level: String,
     ) {
-        kept.edit().putString(ALLOWED + gameId, level).commit()
+        keep(ALLOWED + gameId, level)
     }
 
     fun keepCategories(
         gameId: String,
         words: List<String>,
     ) {
-        kept.edit().putString(CATEGORIES + gameId, words.joinToString(BETWEEN_WORDS)).commit()
+        keep(CATEGORIES + gameId, words.joinToString(BETWEEN_WORDS))
     }
 
     /** The buttons of a category and whether swiping it away is told. */
@@ -282,7 +312,7 @@ internal class IosNotificationBoard(
         gameId: String,
         name: String,
     ): Pair<List<Button>, Boolean> {
-        val words = kept.getString(CATEGORIES + gameId, null)?.split(BETWEEN_WORDS).orEmpty()
+        val words = word(CATEGORIES + gameId)?.split(BETWEEN_WORDS).orEmpty()
         var place = 0
         while (place + 3 <= words.size) {
             val options = words[place + 1].toIntOrNull() ?: 0
@@ -360,7 +390,7 @@ internal class IosNotificationBoard(
         sound: Boolean,
         stays: Boolean,
     ) {
-        val level = kept.getString(ALLOWED + notice.gameId, "0")
+        val level = word(ALLOWED + notice.gameId) ?: "0"
         if (level == "0" || !manager.areNotificationsEnabled()) return
         val full = level == "2"
         val text = listOf(notice.subtitle, notice.body).filter { it.isNotEmpty() }.joinToString("\n")
@@ -398,7 +428,28 @@ internal class IosNotificationBoard(
             if (typed) action.addRemoteInput(RemoteInput.Builder(TYPED).setLabel(button.typing).build())
             made.addAction(action.build())
         }
+        view(notice)?.let { made.addAction(Notification.Action.Builder(icon, "View", it).build()) }
         manager.notify(notice.identifier, notice.gameId.hashCode(), made.build())
+    }
+
+    /** What opens the app's own view of the notification, when an extension of it draws this category. */
+    private fun view(notice: IosNotice): PendingIntent? {
+        if (notice.category.isEmpty()) return null
+        val extension =
+            IosApps.of(context, File(notice.app))?.extensions?.firstOrNull { extension ->
+                val categories = extension.attributes["UNNotificationExtensionCategory"]
+                extension.point == IosApps.NOTIFICATION_CONTENT &&
+                    (categories == notice.category || (categories as? List<*>)?.contains(notice.category) == true)
+            } ?: return null
+        val words = listOf(notice.identifier, notice.title, notice.subtitle, notice.body, notice.category)
+        val intent =
+            IosExtensionActivity
+                .intent(context, extension.folder)
+                .setData(address(notice.gameId, notice.identifier, "view"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(IosExtensionActivity.NOTIFICATION, words.joinToString(BETWEEN_WORDS))
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return PendingIntent.getActivity(context, 0, intent, flags)
     }
 
     /** The attached picture, made small enough to show; its size is read before it is decoded. */
@@ -428,17 +479,26 @@ internal class IosNotificationBoard(
         gameId: String,
         answer: String,
     ) {
-        val answers = kept.getStringSet(ANSWERS + gameId, emptySet()).orEmpty()
-        kept.edit().putStringSet(ANSWERS + gameId, answers + answer).commit()
+        kept.change { saved ->
+            val answers = saved.optJSONArray(ANSWERS + gameId) ?: JSONArray()
+            if ((0 until answers.length()).none { answers.optString(it) == answer }) answers.put(answer)
+            saved.put(ANSWERS + gameId, answers)
+        }
     }
 
     fun takeAnswers(gameId: String): Set<String> {
-        val answers = kept.getStringSet(ANSWERS + gameId, emptySet()).orEmpty()
-        kept.edit().remove(ANSWERS + gameId).commit()
-        return answers
+        if (!kept.read().has(ANSWERS + gameId)) return emptySet()
+        return kept
+            .change { saved ->
+                val answers = saved.optJSONArray(ANSWERS + gameId) ?: JSONArray()
+                saved.remove(ANSWERS + gameId)
+                (0 until answers.length()).map { answers.optString(it) }.toSet()
+            }.orEmpty()
     }
 
     private companion object {
+        /** The name of the shared file and of the preferences it replaces. */
+        const val KEPT = "ios-notifications"
         const val SCHEDULED = "scheduled:"
         const val ALLOWED = "allowed:"
         const val CATEGORIES = "categories:"

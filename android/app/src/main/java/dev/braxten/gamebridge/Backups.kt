@@ -5,7 +5,6 @@
 
 package dev.braxten.gamebridge
 
-import android.app.ActivityManager
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
@@ -324,13 +323,8 @@ object Backups {
         scheduler.schedule(job)
     }
 
-    /** Game Bridge's iPhone game screen runs in its own process (":ios"), alive while a game plays. */
-    fun iphoneGameRunning(context: Context): Boolean =
-        context
-            .getSystemService(ActivityManager::class.java)
-            ?.runningAppProcesses
-            .orEmpty()
-            .any { it.processName == "${context.packageName}:ios" }
+    /** Each iPhone game runs in a process of its own (IosPlaces.kt), alive while it plays. */
+    fun iphoneGameRunning(context: Context): Boolean = IosPlaces.anyAlive(context)
 
     /** The folder's name from the last [folderName] call, read without asking the folder's app. */
     fun savedFolderName(context: Context): String? = preferences(context).getString(FOLDER_NAME, null)
@@ -432,7 +426,9 @@ object Backups {
                 val path = file.relativeTo(home).invariantSeparatorsPath
                 val isIosData =
                     (path.startsWith("Documents/") || path.startsWith("Library/")) &&
-                        !path.startsWith("Library/Caches/")
+                        !path.startsWith("Library/Caches/") &&
+                        // The homes of the app's extensions lie inside its own.
+                        !(path.startsWith("Library/gamebridge-extensions/") && "/Library/Caches/" in path)
                 val isOfflineVault =
                     path.startsWith("gamebridge-offline/") && !path.endsWith(".tmp")
                 isIosData || isOfflineVault

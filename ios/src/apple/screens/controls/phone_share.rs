@@ -53,14 +53,14 @@ pub fn kept_file(name: &str, bytes: &[u8]) -> Option<String> {
     Some(file)
 }
 
-/// A `UIImage` as a PNG file.
-fn picture_file(image: Id) -> Option<String> {
+/// A `UIImage` as the bytes of a PNG file.
+pub fn picture_bytes(image: Id) -> Option<Vec<u8>> {
     let (address, _) = symbols::lookup("_UIImagePNGRepresentation")?;
     // SAFETY: `NSData *UIImagePNGRepresentation(UIImage *)`.
     let pack: extern "C" fn(Id) -> Id = unsafe { std::mem::transmute(address) };
     match pack(image) {
         0 => None,
-        bytes => kept_file("image.png", &data::bytes(bytes)),
+        bytes => Some(data::bytes(bytes)),
     }
 }
 
@@ -79,7 +79,9 @@ pub fn parts(items: &[Id]) -> Parts {
                 parts.texts.push(text(item, "absoluteString"));
             }
         } else if is_kind(item, "UIImage") {
-            parts.files.extend(picture_file(item));
+            parts
+                .files
+                .extend(picture_bytes(item).and_then(|bytes| kept_file("image.png", &bytes)));
         } else if data::is_data(item) {
             parts.files.extend(kept_file("data", &data::bytes(item)));
         }

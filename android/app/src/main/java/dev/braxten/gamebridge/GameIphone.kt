@@ -24,6 +24,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /** An unpacked iPhone game: its name, id and icon from its Info.plist; null without ARM code it can run. */
@@ -140,6 +141,30 @@ internal fun Games.readIpa(
     }
 
 /**
+ * The programs of the extensions inside an .ipa's app, each with its extension's folder in the app.
+ *
+ * Both are paths below `prefix`, as the extensions' own Info.plist files name them.
+ */
+private fun extensionPrograms(
+    zip: ZipFile,
+    entries: List<ZipEntry>,
+    prefix: String,
+): Map<String, String> =
+    entries
+        .mapNotNull { entry ->
+            val inside = entry.name.removePrefix(prefix).split('/')
+            val kept = inside.size == 3 && inside[0] in IosApps.EXTENSION_FOLDERS && inside[2] == "Info.plist"
+            if (!kept || !inside[1].endsWith(".appex")) return@mapNotNull null
+            val bytes = zip.getInputStream(entry).use { it.readNBytes(MOST_PLIST_BYTES) }
+            val info = runCatching { Plist.read(bytes) as? Map<*, *> }.getOrNull()
+            val program = info?.get("CFBundleExecutable") as? String ?: return@mapNotNull null
+            val extension = "${inside[0]}/${inside[1]}"
+            "$extension/$program" to extension
+        }.toMap()
+
+private const val MOST_PLIST_BYTES = 4 * 1024 * 1024
+
+/**
  * Unpacks `ipa`'s `Payload/<App>.app/` into `Game Bridge/iPhone/<App>.app` on the same drive
  * (staged into a hidden folder first so a failure never leaves a half-unpacked game), then
  * moves `ipa` into `Game Bridge/Originals`.
@@ -217,6 +242,8 @@ fun Games.unpackIpa(
             // The program's fingerprint is taken from the .ipa itself, so nothing can swap it in between.
             val programName = text("CFBundleExecutable")
             var programFingerprint: String? = null
+            val extensionPrograms = extensionPrograms(zip, appEntries, prefix)
+            val extensionFingerprints = mutableMapOf<String, String>()
             for (entry in appEntries) {
                 val rel = entry.name.removePrefix(prefix).trimEnd('/')
                 if (rel.isEmpty()) continue
@@ -234,7 +261,9 @@ fun Games.unpackIpa(
                     continue
                 }
                 out.parentFile?.mkdirs()
-                val programDigest = if (rel == programName) MessageDigest.getInstance("SHA-256") else null
+                val extension = extensionPrograms[rel]
+                val wanted = rel == programName || extension != null
+                val programDigest = if (wanted) MessageDigest.getInstance("SHA-256") else null
                 zip.getInputStream(entry).use { input ->
                     out.outputStream().use { output ->
                         while (true) {
@@ -247,7 +276,14 @@ fun Games.unpackIpa(
                         }
                     }
                 }
-                if (programDigest != null) programFingerprint = OfflineVaultArchive.digestHex(programDigest)
+                if (programDigest != null) {
+                    val print = OfflineVaultArchive.digestHex(programDigest)
+                    if (extension == null) {
+                        programFingerprint = print
+                    } else {
+                        extensionFingerprints[extension] = print
+                    }
+                }
                 doneFiles++
                 if (totalBytes <= 0L) report((doneFiles * 95) / fileEntries.size)
             }
@@ -260,7 +296,7 @@ fun Games.unpackIpa(
             }
             staging = null
             // Game Bridge unpacked this game itself: it may open it without asking.
-            programFingerprint?.let { TrustedGames.trust(context, target, it) }
+            programFingerprint?.let { TrustedGames.trust(context, target, it, extensionFingerprints) }
             var warning: String? = null
             var movedIpa = false
             if (!inside(ipa, ORIGINALS)) {

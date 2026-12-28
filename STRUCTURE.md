@@ -139,6 +139,7 @@ for any reason it judges right; the reason cell must say why, or the check refus
 |---|---|
 | `tests/guest/selftest.cpp` | One 32-bit guest library whose single `run_all()` drives every check in one process, in order, over shared state (threads, signal handlers, the pretend Java side). Its checks are mostly macro-built ARM and Thumb instruction twins that share static helpers, and `tests/guest/build.sh` links the file as one unit, so splitting it would turn those statics into exported symbols and change the layout and addresses the bridge's guest-test runs are checked against (docs/debugging.md). It stays one file until a header-and-units split can be checked on the phone. |
 | `ios/src/apple/screens/controls/sliders.rs` | One control, whose measuring, placing and drawing read the same settings. The newer looks add a second set of measures to each of those places, which belong beside the older ones they replace; `slider_tracks.rs` already holds the separable part. |
+| `android/app/src/main/java/dev/braxten/gamebridge/IosGameActivity.kt` | One screen's life and the calls the engine makes to it by name. Its native methods are bound to this class's name in the engine, so moving them to another file changes the engine's entry points. |
 | `ios/src/apple/screens/tables/sizing.rs` | One job, how large a row and its parts are. Each rule of the newer looks sits next to the older rule it replaces; moving them away would split one measurement over two files. |
 
 ## Settings

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use super::bundle::{bundle_identifier, home};
+use super::defaults_shared;
 use super::notifications;
 use crate::apple::core_data::{collections, data, plist, run_loop, string};
 use crate::apple::shared::counted;
@@ -111,6 +112,9 @@ fn suite_name_for(instance: Id) -> Option<String> {
 }
 
 fn suite_path(suite: &str) -> String {
+    if let Some(file) = defaults_shared::file_of(suite) {
+        return file.to_string_lossy().into_owned();
+    }
     let safe: String = suite
         .chars()
         .map(|character| {
@@ -159,6 +163,15 @@ fn with_defaults<R>(action: impl FnOnce(&mut Defaults) -> R) -> R {
 }
 
 fn with_suite_defaults<R>(suite: &str, action: impl FnOnce(&mut Defaults) -> R) -> R {
+    // The lock is free while the dictionary is messaged.
+    let known = SUITE_DEFAULTS
+        .lock()
+        .unwrap()
+        .get(suite)
+        .map(|defaults| defaults.values);
+    if let Some(values) = known {
+        defaults_shared::refresh(suite, values);
+    }
     let mut guard = SUITE_DEFAULTS.lock().unwrap();
     let entry = guard
         .entry(suite.to_string())
@@ -282,6 +295,13 @@ fn store(this: Id, key: Id, value: Id) {
             runtime::send(values, "removeObjectForKey:", &[key]);
         } else {
             runtime::send(values, "setObject:forKey:", &[copy, key]);
+        }
+        // A group's settings are on disk at once, for its other apps and extensions.
+        if let Some(suite) = suite_name_for(this) {
+            if defaults_shared::write_through(&suite, values, key, copy) {
+                with_suite_defaults(&suite, |defaults| defaults.dirty = false);
+                return;
+            }
         }
         defaults_changed();
     });

@@ -1,6 +1,9 @@
 // The full-screen Android screen that runs an iPhone game, in its own process.
+//
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
+// Each game has a process of its own (IosPlaces.kt); IosGamePlaces.kt declares the screens of the further places.
 // Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosServicesActivity.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+//
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
 package dev.braxten.gamebridge
@@ -27,9 +30,9 @@ import java.io.File
  *
  * It is started with the folder in the "app" extra; the game's own writable files go to this
  * app's files/ios/<folder name>. It runs in its own process, so a game that stops can't take
- * Game Bridge down with it.
+ * Game Bridge down with it, and several games can stay open side by side.
  */
-class IosGameActivity :
+open class IosGameActivity :
     IosServicesActivity(),
     SurfaceHolder.Callback {
     companion object {
@@ -43,6 +46,14 @@ class IosGameActivity :
         private var screens = 0
         private var visibleScreen: IosGameActivity? = null
         private var network: IosNetwork? = null
+
+        /** The newest game screen of this process. */
+        private var latest: IosGameActivity? = null
+
+        /** Another game needs the room (IosPlaceNews.kt): the game saves and its process ends. */
+        fun endForRoom() {
+            latest?.endWhileUnseen()
+        }
     }
 
     private val started get() = startedApp != null
@@ -102,10 +113,29 @@ class IosGameActivity :
     /** How the screen was asked to face when the game started. */
     private var launchOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
+    /** Asked just before a program is loaded; a game was asked about on its way here (OpenIphoneGame.kt). */
+    protected open fun mayRun(app: File): Boolean = true
+
+    /** The app a screen's program belongs to: a game's own folder (IosExtensionActivity.kt differs). */
+    protected open fun ownerFolder(app: File): File = app
+
+    /** Where the program's own files go. */
+    protected open fun homeFolder(app: File): File = File(filesDir, "ios/" + app.nameWithoutExtension)
+
+    /** Settings beside the ones of the game's card, each with ";" before it. */
+    protected open fun moreSettings(): String = ""
+
+    /** Gives the card in the recent apps the game's name and picture. */
+    protected open fun nameCard(
+        app: File,
+        name: String,
+    ) = nameIosTask(this, app, name)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         screens++
         super.onCreate(savedInstanceState)
-        if (switchingGames(intent)) return
+        if (switchingGames(intent) || runsElsewhere(intent)) return
+        latest = this
         screenRules = iosScreenRules(appFolder(intent))
         requestedOrientation = iosActivityOrientation(screenRules.request)
         launchOrientation = requestedOrientation
@@ -164,7 +194,10 @@ class IosGameActivity :
         }
     }
 
-    private val photos = IosPhotoPicker(this) { token, files -> nativeMediaPicked(token, files) }
+    private val photos =
+        IosPhotoPicker(this, { iosGameId(File(appFolder(intent).orEmpty())) }) { token, files ->
+            nativeMediaPicked(token, files)
+        }
 
     /** Called by the game (any thread): the player is to choose pictures or videos. */
     @Suppress("unused")
@@ -207,6 +240,26 @@ class IosGameActivity :
     private fun appFolder(intent: android.content.Intent) =
         intent.getStringExtra("app")?.let { Games.current(this, File(it)).path }
 
+    /** A card of the recent apps may name a game that runs in another place now: that one comes forward. */
+    private fun runsElsewhere(intent: android.content.Intent): Boolean {
+        if (started || intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) return false
+        val app = appFolder(intent) ?: return false
+        val place = IosPlaces.elsewhere(this, app) ?: return false
+        startActivity(IphoneGames.intent(this, File(app), IosPlaces.activityClass(place)))
+        finishAndRemoveTask()
+        return true
+    }
+
+    private fun endWhileUnseen() {
+        if (!started || switching || visibleScreen != null) return
+        switching = true
+        nativePrepareShutdown()
+        endWhenSettled(SystemClock.elapsedRealtime() + 10_000) {
+            finishAndRemoveTask()
+            finishGameProcess()
+        }
+    }
+
     /** Another game asked for while one runs here: start this process over for it. */
     private fun switchingGames(intent: android.content.Intent): Boolean {
         val app = appFolder(intent) ?: return false
@@ -242,12 +295,19 @@ class IosGameActivity :
         }
         if (!screenRules.surfaceReady(width, height)) return
         val app = appFolder(intent) ?: return finish()
-        val home = File(filesDir, "ios/" + File(app).nameWithoutExtension).path
+        val home = homeFolder(File(app)).path
+        val owner = ownerFolder(File(app))
+        val ownerHome = homeFolder(owner)
         val name = iosGameName(this, File(app))
+        if (!mayRun(File(app))) return finish()
+        // Now, not when the program is up: the place's reservation is this game's from here on.
+        IosPlaces.claim(this, app, iosGameId(File(app)))
         System.loadLibrary(Games.iphoneEngine(File(app)))
         nativeSetReport(name, iosReportFolder().path)
         // The settings on in its card's Settings (saved, so they hold after a restart).
-        nativeSetSettings(GameSettings.env(filesDir, iosGameId(File(app))))
+        nativeSetSettings(
+            GameSettings.env(filesDir, iosGameId(owner)) + moreSettings() + IosApps.proofSetting(File(app)),
+        )
         nativeSetScreenRate(topScreenRate())
         nativeAccessibility(iosAccessibilitySwitches(this))
         sensors?.let {
@@ -260,12 +320,12 @@ class IosGameActivity :
             )
         }
         nativeSetVibrates(vibration.phoneVibrates)
-        phoneViews?.start(this, iosGameId(File(app)))
-        startPhoneServices(iosGameId(File(app)), File(app), File(home), resumed)
+        phoneViews?.start(this, iosGameId(owner))
+        startPhoneServices(iosGameId(owner), owner, ownerHome, resumed)
         val gameNetwork =
             IosNetwork(
                 applicationContext,
-                File(home, "gamebridge-offline"),
+                File(ownerHome, "gamebridge-offline"),
                 ::nativeConnectivity,
                 ::nativeNetworkModeChanged,
             )
@@ -275,10 +335,11 @@ class IosGameActivity :
         if (!nativeStart(holder.surface, app, home, width, height, visibleScreen === this && hasWindowFocus())) {
             // The next game may need the other engine, and must not find anything of this one.
             finishAndRemoveTask()
-            android.os.Process.killProcess(android.os.Process.myPid())
+            finishGameProcess()
             return
         }
         startedApp = app
+        nameCard(File(app), name)
         network = gameNetwork.also { it.start() }
         if (visibleScreen !== this) nativeLifecycle(false, false)
         syncSensors()
@@ -326,6 +387,7 @@ class IosGameActivity :
     }
 
     private fun finishGameProcess() {
+        IosPlaces.release(this)
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
@@ -370,7 +432,9 @@ class IosGameActivity :
     }
 
     private fun warnMemory() {
-        if (started && visibleScreen === this && !crashed && !switching) nativeMemoryWarning()
+        if (!started || visibleScreen !== this || crashed || switching) return
+        nativeMemoryWarning()
+        IosPlaces.endLongestUnused(this)
     }
 
     override fun onPause() {
@@ -385,6 +449,7 @@ class IosGameActivity :
     override fun onResume() {
         super.onResume()
         resumed = true
+        if (started) IosPlaces.used(this)
         if (started) nativeAccessibility(iosAccessibilitySwitches(this))
         syncSensors()
         if (started) audioSession.startWatching()

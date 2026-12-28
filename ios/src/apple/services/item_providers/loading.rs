@@ -11,6 +11,7 @@ use std::sync::Arc;
 use super::{kind_named, offer_for, offers, preview_handler, suggested_name, Offer, Source};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::media::javascript::block_signature::{read_block_signature, ObjectClass, ValueKind};
+use crate::apple::screens::controls::picture_bytes;
 use crate::apple::services::file_kinds;
 use crate::apple::shared::answer_blocks::answer_block;
 use crate::apple::shared::counted;
@@ -198,6 +199,63 @@ fn data_of_item(item: Id) -> Id {
     }
     let writer = runtime::class_named("NSKeyedArchiver");
     runtime::send(writer, "archivedDataWithRootObject:", &[item])
+}
+
+/// What a provider offers another process: a file it names, or bytes it makes itself.
+pub(crate) enum Offered {
+    File(String),
+    Bytes(Vec<u8>),
+}
+
+/// As `bytes_of`, but a file is named and not read: who hands it to another process checks it first. `then` runs
+/// while the file is still the one the game gave.
+pub(crate) fn offered_of(this: Id, kind: &str, then: impl FnOnce(Option<Offered>) + Send + 'static) {
+    let named = |file: Id| match file {
+        0 => None,
+        file => Some(Offered::File(string::get(runtime::send(file, "path", &[])))),
+    };
+    match offer_for(this, kind).as_ref().map(|offer| &offer.source) {
+        Some(&Source::ReadyFile(file)) => then(named(file)),
+        Some(&Source::File(block)) => ask(block, [0, 0], move |[file, _, _]| then(named(file))),
+        _ => bytes_of(this, kind, move |bytes| then(bytes.map(Offered::Bytes))),
+    }
+}
+
+/// The bytes of the first offer of `kind`: a link or text as its UTF-8. `then` may run on another thread.
+pub(crate) fn bytes_of(this: Id, kind: &str, then: impl FnOnce(Option<Vec<u8>>) + Send + 'static) {
+    let Some(offer) = offer_for(this, kind) else {
+        then(None);
+        return;
+    };
+    if let Source::Item(item) = offer.source {
+        if item != 0 && string::is_string(item) {
+            then(Some(string::get(item).into_bytes()));
+            return;
+        }
+        if item != 0 && runtime::is_kind_of(item, runtime::class_named("NSURL")) {
+            then(Some(
+                string::get(runtime::send(item, "absoluteString", &[])).into_bytes(),
+            ));
+            return;
+        }
+    }
+    if let Source::Item(item) = offer.source {
+        if item != 0 && runtime::is_kind_of(item, runtime::class_named("UIImage")) {
+            then(picture_bytes(item));
+            return;
+        }
+    }
+    let wanted = kind.to_string();
+    data_of(
+        &offer,
+        wanted,
+        Box::new(move |outcome| {
+            then(match outcome {
+                Ok(thing) if data::is_data(thing.0) => Some(data::bytes(thing.0)),
+                _ => None,
+            })
+        }),
+    );
 }
 
 extern "C" fn load_data(this: Id, _: Sel, kind: Id, block: usize) -> Id {

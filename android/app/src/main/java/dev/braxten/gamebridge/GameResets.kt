@@ -1,7 +1,12 @@
 // Resets an iPhone game's progress, and undoes the reset.
+//
 // Used by the Reset dialog (GameDialogs.kt, GameCards.kt) and by android/tools/ResetCheck.kt on the PC.
 // Uses plain files only (no Context), so it can be checked on a computer.
-// Main parts: reset (moves the saves aside), undo (puts them back), and canUndo.
+//
+// What the app shared with its extensions or its maker's other apps (ios/src/apple/shared/shared_folder.rs) moves
+// with the saves, unless another app uses it too. BackupWriter.kt asks here what that is.
+//
+// Main parts: reset (moves the saves aside), undo (puts them back), canUndo, and shared (an app's shared folders).
 
 package dev.braxten.gamebridge
 
@@ -43,8 +48,36 @@ object GameResets {
         val copy = undoCopy(root, name)
         if (copy.exists() && !copy.deleteRecursively()) return "The older undo copy couldn't be removed."
         copy.parentFile!!.mkdirs()
+        takeShared(root, name)
         if (!home.renameTo(copy)) return "The saves couldn't be moved aside."
         return null
+    }
+
+    /** The shared folders and files the app used, as paths under ios-shared: "scope/kind/name". */
+    fun shared(home: File): List<String> =
+        runCatching { File(home, "Library/gamebridge-shared.txt").readLines() }
+            .getOrDefault(emptyList())
+            .filter { line ->
+                val parts = line.split('/')
+                parts.size == 3 && parts.all(::safe)
+            }
+
+    /**
+     * Moves what only this app used of the shared folders into its home, where the app puts it back at its next
+     * use of it, so that a reset takes it along and undoing the reset brings it back.
+     */
+    private fun takeShared(
+        root: File,
+        name: String,
+    ) {
+        val home = home(root, name)
+        val others = File(root, "ios").listFiles().orEmpty().filter { it.name != name }
+        val kept = others.flatMap(::shared).toSet()
+        for (line in shared(home).filter { it !in kept }) {
+            val from = File(File(root, "ios-shared"), line)
+            val to = File(home, "Library/gamebridge-shared/$line")
+            if (from.exists() && to.parentFile!!.let { it.isDirectory || it.mkdirs() }) from.renameTo(to)
+        }
     }
 
     /** Puts the saves from before the last reset back (the ones made since go); null when done, else why not. */

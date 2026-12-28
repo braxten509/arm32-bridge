@@ -135,6 +135,7 @@ pub fn register(registry: &mut Registry) {
     services::web_kit::register(registry);
     services::apple_archive::register(registry);
     services::authentication_services::register(registry);
+    services::app_extensions::register(registry);
     services::contacts_framework::register(registry);
     services::pass_kit::register();
     services::photos_ui::register(registry);

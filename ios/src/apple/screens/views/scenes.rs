@@ -32,6 +32,10 @@ const APPLICATION_ROLE: &str = "UIWindowSceneSessionRoleApplication";
 const SESSION_IDENTIFIER: &str = "5B1E6A40-7C2D-4F19-9E0B-3A8D2C51F6E4";
 const CONFIGURATION_METHOD: &str = "application:configurationForConnectingSceneSession:options:";
 const INSTANCE_SIZE: usize = 8;
+/// What the launch put on a scene's connection options.
+const URL_CONTEXTS: &str = "connectionURLContexts";
+const USER_ACTIVITIES: &str = "connectionUserActivities";
+const SOURCE_APPLICATION: &str = "connectionSourceApplication";
 /// From this SDK on Apple stops an app that has no scenes.
 const FIRST_SDK_WITH_SCENES_ONLY: u32 = 27;
 /// Constants whose values are their own names.
@@ -144,14 +148,34 @@ fn register_session_classes() {
     methods(
         options,
         &[
-            ("URLContexts", empty_set as usize),
-            ("userActivities", empty_set as usize),
-            ("sourceApplication", stubs::return_nil as usize),
+            ("URLContexts", url_contexts as usize),
+            ("userActivities", user_activities as usize),
+            ("sourceApplication", source_application as usize),
             ("shortcutItem", stubs::return_nil as usize),
             ("notificationResponse", stubs::return_nil as usize),
             ("handoffUserActivityType", stubs::return_nil as usize),
         ],
     );
+}
+
+extern "C" fn url_contexts(this: Id, _: Sel) -> Id {
+    set_of(this, URL_CONTEXTS)
+}
+
+extern "C" fn user_activities(this: Id, _: Sel) -> Id {
+    set_of(this, USER_ACTIVITIES)
+}
+
+extern "C" fn source_application(this: Id, _: Sel) -> Id {
+    property_get(this, SOURCE_APPLICATION).unwrap_or(0) as Id
+}
+
+/// A set a scene's connection options hold, or an empty one.
+fn set_of(options: Id, key: &'static str) -> Id {
+    match property_get(options, key) {
+        Some(set) if set != 0 => set as Id,
+        _ => extras::set_autoreleased(&[]),
+    }
 }
 
 fn made(class: Class) -> Id {
@@ -181,7 +205,7 @@ fn manifest_text(key: &str) -> Option<String> {
 }
 
 /// The class `name` stands for; "Module.Class" is also tried as a Swift class's runtime name.
-fn class_of_name(name: &str) -> Class {
+pub fn class_of_name(name: &str) -> Class {
     let class = runtime::class_named(name);
     if class != 0 {
         return class;
@@ -255,7 +279,9 @@ fn launch_configuration(app: Id, app_delegate: Id, options: Id) -> Id {
 }
 
 /// Connects a scene-based app's scene after `didFinishLaunching`, giving `false` for other apps.
-pub fn connect_launch_scene(app: Id, app_delegate: Id) -> bool {
+///
+/// `opened` is what the app was started with: its URL contexts, user activities and sending app, each 0 when none.
+pub fn connect_launch_scene(app: Id, app_delegate: Id, opened: [Id; 3]) -> bool {
     if !uses_scenes(app_delegate) {
         if sdk_of_app().is_some_and(|sdk| sdk >= FIRST_SDK_WITH_SCENES_ONLY) {
             crate::log!(
@@ -265,6 +291,14 @@ pub fn connect_launch_scene(app: Id, app_delegate: Id) -> bool {
         return false;
     }
     let options = made(runtime::class_named("UISceneConnectionOptions"));
+    for (key, value) in [URL_CONTEXTS, USER_ACTIVITIES, SOURCE_APPLICATION]
+        .into_iter()
+        .zip(opened)
+    {
+        if value != 0 {
+            property_set_object(options, key, value);
+        }
+    }
     let configuration = launch_configuration(app, app_delegate, options);
     let named = |property: &'static str, key: &str| match property_get(configuration, property) {
         Some(class) if class != 0 => class as Class,
@@ -520,7 +554,3 @@ extern "C" fn configuration_role(this: Id, _: Sel) -> Id {
 define_property!(delegate_class, set_delegate_class, "delegateClass", assign, 0);
 define_property!(scene_class, set_scene_class, "sceneClass", assign, 0);
 define_property!(storyboard, set_storyboard, "storyboard", id, 0);
-
-extern "C" fn empty_set(_this: Id, _: Sel) -> Id {
-    extras::set_autoreleased(&[])
-}
