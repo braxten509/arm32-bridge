@@ -324,6 +324,17 @@ Progress (2026-10-18, night):
   frame in play (first load and one map load only), battery 32.6 to
   36.6 C, Android thermal status 0 throughout (phone-window.sh now logs
   heat.txt and screen-mode.txt).
+- IB3 crash on closing a menu (two phone reports, 2026-12-25 and 26, both in
+  `UTexture2D::LoadTextureResources`): opening a menu, the game unloads
+  scenery pictures and keeps them in `SwordEngine.WorldTexturesUnloaded`, a
+  native list its garbage collector does not follow. It picks from every
+  picture in memory, also leftovers nothing uses (a beaten boss). One
+  collected while the menu is open is a freed pointer when the menu closes.
+  This is the likely cause: the crash itself was never repeated in test runs.
+  The app's "Menu crash fix" switch (IB3 only, on by default) adds
+  `Set SwordEngine UnloadableTextureGroups ()` to the game's commands
+  through IOS_UNREAL_COMMAND, so that list stays empty (48 pictures before,
+  0 after, read from the running game on the Pixel).
 - IB3: Game Center (`fw/gamekit.rs`) and the store (`fw/storekit.rs`)
   answer "not available" as on an offline iPhone; ARC calls, `puts`,
   `CMTimeGetSeconds`/`kCMTimeZero`, `UILocalNotification` added. IB3 ran
