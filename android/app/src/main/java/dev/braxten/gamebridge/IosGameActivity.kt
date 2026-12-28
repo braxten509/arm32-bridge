@@ -1,6 +1,6 @@
 // The full-screen Android screen that runs an iPhone game, in its own process.
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
-// Uses IosPicturesView.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
 package dev.braxten.gamebridge
@@ -65,10 +65,13 @@ class IosGameActivity :
     }
     private val printing by lazy { IosPrinting(this) }
     private val videoNews =
-        IosVideo.News(::nativeVideoPrepared, ::nativeVideoClock, ::nativeVideoSeekFinished, ::nativeVideoEnded)
+        IosVideoNatives.run { IosVideo.News(::prepared, ::clock, ::seekFinished, ::ended) }
 
     /** The game's UIKit pictures, drawn over the game and its video. */
     private lateinit var pictures: IosPicturesView
+
+    /** What Android draws among them itself; none on a screen that closes at once to switch games. */
+    private var phoneViews: IosPhoneViews? = null
 
     /** Takes the phone keyboard's letters while the game edits text. */
     private lateinit var keyboard: KeyboardInput
@@ -120,6 +123,7 @@ class IosGameActivity :
                 animationLead = { nativeAnimationLead(it) }
             }
         root.addView(pictures)
+        phoneViews = IosPhoneViews(this, pictures, root)
         keyboard =
             KeyboardInput(
                 context = this,
@@ -129,7 +133,10 @@ class IosGameActivity :
                 },
             )
         root.addView(keyboard, FrameLayout.LayoutParams(1, 1))
-        keyboard.follow(root) { top -> if (started) nativeKeyboardTop(top, root.width, root.height) }
+        keyboard.follow(root) { top ->
+            if (started) nativeKeyboardTop(top, root.width, root.height)
+            phoneViews?.pages?.keyboard(top)
+        }
         sensors =
             IosSensors(
                 context = this,
@@ -246,6 +253,7 @@ class IosGameActivity :
             )
         }
         nativeSetVibrates(vibration.phoneVibrates)
+        phoneViews?.start(this, iosGameId(File(app)))
         val gameNetwork =
             IosNetwork(
                 applicationContext,
@@ -277,6 +285,7 @@ class IosGameActivity :
     override fun onDestroy() {
         screens--
         sensors?.stop()
+        phoneViews?.close()
         if (screens > 0) controllers?.stop() else controllers?.close()
         if (::vibration.isInitialized) vibration.close()
         super.onDestroy()
@@ -361,6 +370,7 @@ class IosGameActivity :
         syncSensors()
         super.onPause()
         if (started) video.leave()
+        phoneViews?.leave()
         audioSession.stopWatching()
     }
 
@@ -371,6 +381,7 @@ class IosGameActivity :
         syncSensors()
         if (started) audioSession.startWatching()
         if (started) video.comeBack()
+        phoneViews?.comeBack()
     }
 
     /** The game feels the phone's motion and controllers, and can vibrate, only while it is on screen. */
@@ -404,6 +415,10 @@ class IosGameActivity :
 
     // Before anything on screen sees them, so a controller never moves Android's own focus or goes back.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // A web page's keyboard sends some of its keys this way; only going back is not the page's.
+        if (phoneViews?.pages?.hasKeys == true && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            return super.dispatchKeyEvent(event)
+        }
         // The program's focus system hears the keys too; they still go where they always did.
         if (started && event.action == KeyEvent.ACTION_DOWN) forwardIosFocusKey(event, ::nativeFocusKey)
         return (started && (controllers?.key(event) == true || forwardIosKey(event))) ||
@@ -469,6 +484,14 @@ class IosGameActivity :
         val sent = System.nanoTime()
         runOnUiThread { pictures.show(list, number, sent) }
     }
+
+    /** Called by the game (any thread): something to do for one of its web pages (IosWebPages.command). */
+    @Suppress("unused")
+    fun webPage(
+        token: Long,
+        command: String,
+        words: String,
+    ) = runOnUiThread { phoneViews?.webPage(token, command, words) }
 
     /** Called by the game (any thread): it started (true) or stopped (false) editing text. */
     @Suppress("unused")
@@ -563,26 +586,6 @@ class IosGameActivity :
         total: Long,
         expected: Long,
     ): Boolean
-
-    private external fun nativeVideoEnded(
-        token: Long,
-        failed: Boolean,
-    )
-
-    private external fun nativeVideoPrepared(token: Long)
-
-    private external fun nativeVideoSeekFinished(
-        token: Long,
-        number: Long,
-        finished: Boolean,
-    )
-
-    private external fun nativeVideoClock(
-        token: Long,
-        micros: Long,
-        host: Long,
-        rate: Float,
-    )
 
     private external fun nativeSettled(): Boolean
 

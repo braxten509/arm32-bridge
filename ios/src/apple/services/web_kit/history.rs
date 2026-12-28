@@ -126,6 +126,39 @@ pub(super) fn record(view: Id, entry: Entry, change: History) {
     }
 }
 
+/// Gives the item shown now its title.
+pub(super) fn name_current(view: Id, title: Id) {
+    if let Some(&item) = items(view).get(place(view)) {
+        property_set_object(item, "title", title);
+    }
+}
+
+/// What a page that went to `address` by itself did to the list: a step back or on, or a new place.
+pub(super) fn change_for(view: Id, address: &str) -> History {
+    let list = items(view);
+    let at = place(view);
+    let is_at = |to: usize| {
+        list.get(to)
+            .is_some_and(|&item| super::address_of(item_part(item, "URL")) == address)
+    };
+    if is_at(at) {
+        History::Replace
+    } else if at > 0 && is_at(at - 1) {
+        History::Move(at - 1)
+    } else if is_at(at + 1) {
+        History::Move(at + 1)
+    } else {
+        History::Push
+    }
+}
+
+/// Follows a page that went somewhere by itself; staying at the same address changes nothing.
+pub(super) fn went(view: Id, entry: Entry, change: History) {
+    if !matches!(change, History::Replace) {
+        record(view, entry, change);
+    }
+}
+
 /// The request of the page shown now, and what it was made of, for reloading.
 pub(super) fn current_source(view: Id) -> Option<(Id, Source)> {
     let item = *items(view).get(place(view))?;

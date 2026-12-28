@@ -15,7 +15,7 @@ use super::super::{
     draw_text_look, orient, set_color, shapes, shown_image, Gradient,
 };
 use super::gather::{gather, gather_after, placement, After, Look, Own};
-use crate::apple::graphics::drawing::render::pieces::Piece;
+use crate::apple::graphics::drawing::render::pieces::{self, Piece};
 use crate::apple::graphics::geometry::{self, Rect, IDENTITY};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -231,6 +231,13 @@ fn draw_over(context: Id, after: &After, bounds: Rect) {
             }
             Piece::Picture(picture, rect) => {
                 let shown = shown_image(*picture);
+                if let (Some(shown), Some(mut canvas_guard)) = (shown, canvas("-[CALayer renderInContext:]", context)) {
+                    draw_shown(&mut canvas_guard, &shown, *rect);
+                }
+                continue;
+            }
+            Piece::File(path, rect) => {
+                let shown = shown_image(pieces::picture_of(path));
                 if let (Some(shown), Some(mut canvas_guard)) = (shown, canvas("-[CALayer renderInContext:]", context)) {
                     draw_shown(&mut canvas_guard, &shown, *rect);
                 }

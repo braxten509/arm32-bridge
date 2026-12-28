@@ -406,6 +406,7 @@ fn piece_shown(piece: Piece) -> Option<Shown> {
     };
     Some(match piece {
         Piece::Picture(picture, rect) => return image_shown(picture, 0, rect),
+        Piece::File(path, rect) => plain(path, rect),
         Piece::Color(color, rect) => plain(color_path(color), rect),
         Piece::Dot(color, rect) => {
             let stretch = (rect.size.width / rect.size.height.max(1.0)).max(1.0);

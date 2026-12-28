@@ -1,22 +1,27 @@
-//! SafariServices (`SFSafariViewController`) stand-in closing presented web pages immediately.
+//! SafariServices' `SFSafariViewController`: what a game sets on it, and closing it where no page can show.
 //!
-//! Used by `super::register`. Reports an unsuccessful initial load and immediately finishes
-//! when a game presents an `SFSafariViewController`.
+//! Used by `super::register`. With a web viewer `super::safari_page` shows the page. Without one, as on the
+//! PC, it reports an unsuccessful initial load and finishes as soon as a game presents it.
 //!
 //! Uses `super::{delegate, get_id}`, `crate::apple::shared::{object, properties, stubs}`,
 //! `crate::apple_objects::runtime`, and `crate::fw::{controls, string}`.
 //!
 //! Main parts, in order: `register`, `SFSafariViewController` methods, and its configuration.
 
-use super::{delegate, get_id};
+use super::{delegate, get_id, safari_page};
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::{not_drawn, tell};
+use crate::apple::screens::web_pages;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{
     define_property, property_get, property_set, property_set_held, property_set_object,
 };
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
+
+const PRESENTATION: &str = "modalPresentationStyle";
+/// `UIModalPresentationFullScreen`.
+const FULL_SCREEN: u64 = 0;
 
 /// Registers `SFSafariViewController` and its delegate/lifecycle methods.
 pub(super) fn register() {
@@ -35,12 +40,20 @@ pub(super) fn register() {
             ("setDelegate:", safari_set_delegate as usize),
             ("setPreferredBarTintColor:", stubs::ignore_object as usize),
             ("setPreferredControlTintColor:", stubs::ignore_object as usize),
-            ("gamebridgeAnswerShown", safari_answer_shown as usize),
         ],
     );
+    if web_pages::is_available() {
+        safari_page::register(safari);
+    } else {
+        methods(safari, &[("gamebridgeAnswerShown", safari_answer_shown as usize)]);
+    }
 }
 
 extern "C" fn safari_init(this: Id, _: Sel, url: Id) -> Id {
+    if web_pages::is_available() && property_get(this, PRESENTATION).is_none() {
+        // Safari covers the whole screen unless the game says otherwise.
+        property_set(this, PRESENTATION, FULL_SCREEN);
+    }
     property_set_held(this, "URL", url);
     this
 }

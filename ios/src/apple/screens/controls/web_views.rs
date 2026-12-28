@@ -1,10 +1,10 @@
-//! `UIWebView` and `WKWebView`: their settings, and a page shown as plain text.
+//! `UIWebView` and `WKWebView`: their settings, and a page shown as plain text where there is no viewer.
 //!
 //! Used by `super::register` during UIKit control setup, and by `super::web_loading`, which
 //! loads the pages and tells the game how that goes.
 //!
 //! Uses `super::{helpers, web_loading, browser_names}`, `core_data::string`,
-//! `graphics::geometry`, `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
+//! `graphics::geometry`, `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, property accessors, showing a page as text, and
 //! `UIWebView` load/scroll-view methods.
@@ -12,13 +12,14 @@
 use super::browser_names;
 use super::helpers::{frame_of, get_id, new_view_named, set_frame, super_init_frame, text_of, view_class};
 use super::web_loading;
-use crate::apple::core_data::{data, string};
-use crate::apple::graphics::geometry::{Point, Rect};
+use super::web_view_pages::{self, Change, BACK_FORWARD, RELOAD};
+use crate::apple::core_data::string;
+use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::web_pages::{self, Given};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{
-    define_property, property_get, property_set, property_set_copy, property_set_new, property_set_object,
+    define_property, property_set, property_set_copy, property_set_new, property_set_object,
 };
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const WEB_TEXT_PADDING: f64 = 12.0;
@@ -39,11 +40,11 @@ pub(super) fn register() {
             ("scalesPageToFit", web_scales as usize),
             ("setScalesPageToFit:", web_set_scales as usize),
             ("scrollView", web_scroll_view as usize),
-            ("canGoBack", stubs::return_false as usize),
-            ("canGoForward", stubs::return_false as usize),
-            ("goBack", stubs::return_nothing as usize),
-            ("goForward", stubs::return_nothing as usize),
-            ("reload", stubs::return_nothing as usize),
+            ("canGoBack", can_go_back as usize),
+            ("canGoForward", can_go_forward as usize),
+            ("goBack", go_back as usize),
+            ("goForward", go_forward as usize),
+            ("reload", reload as usize),
             ("dataDetectorTypes", web_data_detectors as usize),
             ("setDataDetectorTypes:", web_set_data_detectors as usize),
             ("detectsPhoneNumbers", web_detects_phone as usize),
@@ -70,6 +71,7 @@ pub(super) fn register() {
         ],
     );
     let _ = web_set_request_unused;
+    web_pages::register_touches(web);
     let wk_web = view_class("WKWebView", "UIView");
     methods(
         wk_web,
@@ -79,6 +81,7 @@ pub(super) fn register() {
             ("scrollView", web_scroll_view as usize),
         ],
     );
+    web_pages::register_touches(wk_web);
     crate::apple::shared::object::define_class("WKWebViewConfiguration", "NSObject", 8);
 }
 
@@ -224,30 +227,55 @@ extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, configur
     this
 }
 
-extern "C" fn web_load_html(this: Id, _: Sel, html: Id, _base: Id) {
-    web_loading::load_text(this, &text_of(html));
+extern "C" fn web_load_html(this: Id, _: Sel, html: Id, base: Id) {
+    let given = Given::own("text/html", "utf-8", text_of(html).into_bytes());
+    web_loading::load_own(this, given, base);
 }
 
-extern "C" fn web_load_data(this: Id, _: Sel, payload: Id, _mime: Id, _encoding: Id, _base: Id) {
-    let bytes = if payload == 0 { Vec::new() } else { data::bytes(payload) };
-    web_loading::load_text(this, &String::from_utf8_lossy(&bytes));
+extern "C" fn web_load_data(this: Id, _: Sel, payload: Id, kind: Id, encoding: Id, base: Id) {
+    let given = Given::own(&text_of(kind), &text_of(encoding), web_pages::bytes_of(payload));
+    web_loading::load_own(this, given, base);
+}
+
+// ----- The pages before and after -----
+
+extern "C" fn can_go_back(this: Id, _: Sel) -> bool {
+    web_view_pages::neighbor(this, -1).is_some()
+}
+
+extern "C" fn can_go_forward(this: Id, _: Sel) -> bool {
+    web_view_pages::neighbor(this, 1).is_some()
+}
+
+/// Shows the page `steps` from this one again, if there is one.
+fn go(view: Id, steps: isize, kind: usize) {
+    if let Some((page, place)) = web_view_pages::neighbor(view, steps) {
+        web_loading::load(view, page.request, page.own, kind, Change::To(place));
+    }
+}
+
+extern "C" fn go_back(this: Id, _: Sel) {
+    go(this, -1, BACK_FORWARD);
+}
+
+extern "C" fn go_forward(this: Id, _: Sel) {
+    go(this, 1, BACK_FORWARD);
+}
+
+extern "C" fn reload(this: Id, _: Sel) {
+    go(this, 0, RELOAD);
 }
 
 extern "C" fn web_scroll_view(this: Id, _: Sel) -> Id {
-    if let Some(view) = property_get(this, "scrollView") {
-        return view as Id;
-    }
-    let view = new_view_named(
-        "UIScrollView",
-        Rect {
-            origin: Point::default(),
-            size: frame_of(this).size,
-        },
-    );
-    property_set(this, "scrollView", view as u64);
-    view
+    web_pages::scroll_view(this)
 }
 
 extern "C" fn run_script(this: Id, _: Sel, script: Id) -> Id {
-    browser_names::script_answer(this, script).unwrap_or_else(|| string::make(""))
+    if let Some(answer) = browser_names::script_answer(this, script) {
+        return answer;
+    }
+    if web_pages::is_open(this) {
+        return string::hand_out(&web_view_pages::script_text(this, &text_of(script)));
+    }
+    string::make("")
 }

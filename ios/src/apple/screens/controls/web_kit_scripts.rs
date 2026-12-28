@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use super::helpers::{copied, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
+use crate::apple::screens::web_pages::{self, OwnScript};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -183,6 +184,7 @@ fn keep_handler(this: Id, world: Id, handler: Id, name: Id) {
     }
     let kept = runtime::send(handler, "retain", &[]);
     HANDLERS.lock().unwrap().insert((this, world, name), kept);
+    tell_pages(this, world);
 }
 
 /// Lets go of every handler whose key `wanted` picks, outside the lock.
@@ -191,11 +193,12 @@ fn drop_handlers(wanted: impl Fn(&(Id, Id, String)) -> bool) {
     HANDLERS.lock().unwrap().retain(|key, &mut handler| {
         let keep = !wanted(key);
         if !keep {
-            gone.push(handler);
+            gone.push((key.0, key.1, handler));
         }
         keep
     });
-    for handler in gone {
+    for (controller, world, handler) in gone {
+        tell_pages(controller, world);
         runtime::send(handler, "release", &[]);
     }
 }
@@ -255,6 +258,35 @@ pub fn world_of_pages() -> Id {
     world(PAGE_WORLD, None)
 }
 
+/// Each world a view has handlers in, and their names there.
+pub fn handlers_of_view(view: Id) -> Vec<(Id, Vec<String>)> {
+    let controller = controller_of(view);
+    let mut worlds: Vec<Id> = {
+        let handlers = HANDLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        handlers
+            .keys()
+            .filter(|key| key.0 == controller)
+            .map(|key| key.1)
+            .collect()
+    };
+    worlds.dedup();
+    worlds.retain(|&world| world != world_of_pages());
+    worlds.insert(0, world_of_pages());
+    worlds
+        .into_iter()
+        .map(|world| (world, handler_names(view, world)))
+        .collect()
+}
+
+/// Tells the open pages of a content controller which handlers a world has now.
+fn tell_pages(controller: Id, world: Id) {
+    for view in web_pages::open_views() {
+        if runtime::responds(view, "configuration") && controller_of(view) == controller {
+            web_pages::names_changed(view, world, &handler_names(view, world));
+        }
+    }
+}
+
 /// The names a world's scripts can post messages to, for the view's content controller.
 pub fn handler_names(view: Id, world: Id) -> Vec<String> {
     let controller = controller_of(view);
@@ -275,8 +307,8 @@ pub fn handler(controller: Id, world: Id, name: &str) -> Id {
         .unwrap_or(0)
 }
 
-/// The app's scripts for a view: world, source and injection time (0 at the start).
-pub fn scripts_of_view(view: Id) -> Vec<(Id, String, isize)> {
+/// The app's scripts for a view.
+pub fn scripts_of_view(view: Id) -> Vec<OwnScript> {
     let controller = controller_of(view);
     collections::array_items(get_id(controller, "userScripts"))
         .into_iter()
@@ -285,7 +317,12 @@ pub fn scripts_of_view(view: Id) -> Vec<(Id, String, isize)> {
                 0 => world_of_pages(),
                 world => world,
             };
-            (world, text_of(script_source(script, 0)), script_time(script, 0))
+            OwnScript {
+                world,
+                source: text_of(script_source(script, 0)),
+                at_end: script_time(script, 0) != 0,
+                main_only: script_main_only(script, 0),
+            }
         })
         .collect()
 }

@@ -1,7 +1,7 @@
 //! `UIPageControl`'s pages, and the pieces that page controls and pickers draw.
 //!
 //! Used by `apple::register` to define the class and by `graphics::pictures` (via `pieces`)
-//! to draw page dots and picker rows. Uses sibling `controls`, along with `graphics::{drawing, geometry}`,
+//! to draw page dots and picker rows. Uses siblings `controls` and `web_pages`, along with `graphics::{drawing, geometry}`,
 //! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: shared constants, `Piece`, public `pieces` and `register` entry points,
@@ -9,7 +9,7 @@
 
 use std::sync::OnceLock;
 
-use super::controls;
+use super::{controls, web_pages};
 pub use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::object::{define_class, methods};
@@ -25,8 +25,11 @@ const CONTROL_INSTANCE_SIZE: usize = 16;
 static PAGE_CONTROL_CLASS: OnceLock<Class> = OnceLock::new();
 static PICKER_VIEW_CLASS: OnceLock<Class> = OnceLock::new();
 
-/// Returns the visual pieces a page control or picker draws, or `None` for other views.
+/// Returns the visual pieces a page control, picker or open web page draws, or `None` for other views.
 pub fn pieces(view: Id) -> Option<Vec<Piece>> {
+    if let Some(page) = web_pages::piece(view) {
+        return Some(vec![page]);
+    }
     let page_class = picker_class(&PAGE_CONTROL_CLASS, "UIPageControl");
     if page_class != 0 && runtime::is_kind_of(view, page_class) {
         return Some(controls::page_control::pieces(view));

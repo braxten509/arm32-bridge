@@ -24,6 +24,7 @@ pub mod touch;
 pub mod traits;
 pub mod typing;
 pub mod views;
+pub mod web_pages;
 
 /// Registers what builds on the classes of later systems, once those are all there.
 pub fn register_late(registry: &mut crate::loader::symbols::Registry) {

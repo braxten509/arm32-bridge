@@ -7,6 +7,8 @@
 
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::controls::{later, script_content};
+use crate::apple::screens::web_pages;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Flag, Single};
@@ -14,6 +16,7 @@ use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols;
 
 use super::loading::shown_text;
@@ -259,6 +262,15 @@ extern "C" fn find(this: Id, _: Sel, wanted: Id, configuration: Id, handler: usi
         configuration => property_get(configuration, key).map_or(usual, |value| value != 0),
     };
     let keep_case = flag("caseSensitive", false);
+    if web_pages::is_open(this) {
+        let script = format!(
+            "window.find({}, {keep_case}, {}, {})",
+            web_pages::quoted(&string::get(wanted)),
+            flag("backwards", false),
+            flag("wraps", true)
+        );
+        return find_in_page(this, &script, handler);
+    }
     let page = shown_text(this);
     let wanted = string::get(wanted);
     let last = property_get(this, "findPlace")
@@ -276,6 +288,19 @@ extern "C" fn find(this: Id, _: Sel, wanted: Id, configuration: Id, handler: usi
     let result = super::autoreleased("WKFindResult");
     property_set(result, "matchFound", u64::from(found.is_some()));
     answer_later(handler, [result, 0, 0], &[result]);
+}
+
+/// Has the phone's viewer find and mark a match in a real page.
+fn find_in_page(view: Id, script: &str, handler: usize) {
+    let handler = block_copy(handler as *mut BlockHeader) as usize;
+    web_pages::run(view, script_content::world_of_pages(), script, move |found| {
+        later(move || {
+            let result = super::autoreleased("WKFindResult");
+            property_set(result, "matchFound", u64::from(found == "true"));
+            answer_later(handler, [result, 0, 0], &[result]);
+            block_release(handler as *mut BlockHeader);
+        });
+    });
 }
 
 /// Paints the match behind the words of the page, as Safari marks what it found.

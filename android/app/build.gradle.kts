@@ -52,6 +52,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    // Start scripts, messages and separate worlds for the web pages of iPhone games.
+    implementation("androidx.webkit:webkit:1.18.0")
     // Signs converted games with the same key as tools/convert.sh.
     implementation("com.android.tools.build:apksig:9.4.1")
 }

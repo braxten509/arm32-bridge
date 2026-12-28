@@ -19,7 +19,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderNode
 import android.graphics.Shader
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -32,6 +34,7 @@ import kotlin.math.sin
  * They are placed (moved, turned, scaled) as the game placed them, in screen points, in the same
  * letterboxed area the game draws in. The iPhone layer sends the list when it changes
  * (ios/src/fw/pictures.rs, read by IosPictureList). It takes no touches: they go to the game.
+ * Its children are the game's web pages (IosWebPages), drawn among the pictures.
  *
  * While views move, a list holds their coming frames too: each screen refresh draws the frame for
  * its moment, as Core Animation's render server does, so moving pictures keep the screen's rate
@@ -43,7 +46,7 @@ import kotlin.math.sin
  */
 class IosPicturesView(
     context: Context,
-) : View(context) {
+) : ViewGroup(context) {
     internal sealed interface Item
 
     internal class Picture(
@@ -139,6 +142,43 @@ class IosPicturesView(
         val gl: Float,
         val card: FloatArray? = null,
     )
+
+    /** The game's web pages, whose viewers are this view's children (drawn at their places in the list). */
+    internal var pages: IosWebPages? = null
+
+    init {
+        setWillNotDraw(false)
+    }
+
+    /** Each viewer is laid out where it is drawn (IosWebPages.place), and none is drawn but there. */
+    override fun onLayout(
+        changed: Boolean,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ) = Unit
+
+    override fun dispatchDraw(canvas: Canvas) = Unit
+
+    /** Touches go to the game, which hands a page its own. */
+    override fun dispatchTouchEvent(event: MotionEvent) = false
+
+    override fun onDescendantInvalidated(
+        child: View,
+        target: View,
+    ) {
+        super.onDescendantInvalidated(child, target)
+        invalidate()
+    }
+
+    /** Draws a web page's viewer, here and now. */
+    internal fun drawViewer(
+        canvas: Canvas,
+        viewer: View,
+    ) {
+        drawChild(canvas, viewer, drawingTime)
+    }
 
     internal var screenWidth = 0f
     internal var screenHeight = 0f

@@ -24,9 +24,9 @@ pub(super) fn register() {
 
 /// Notifies the iOS video layer that playback for `token` ended or failed.
 #[no_mangle]
-pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoEnded(
+pub extern "C" fn Java_dev_braxten_gamebridge_IosVideoNatives_ended(
     _environment: *mut JNIEnv,
-    _activity: jobject,
+    _natives: jobject,
     token: jlong,
     failed: jboolean,
 ) {
@@ -35,9 +35,9 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoEnded(
 
 /// Reports that the platform successfully prepared this item.
 #[no_mangle]
-pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoPrepared(
+pub extern "C" fn Java_dev_braxten_gamebridge_IosVideoNatives_prepared(
     _environment: *mut JNIEnv,
-    _activity: jobject,
+    _natives: jobject,
     token: jlong,
 ) {
     crate::apple::media::media::video_prepared(token as u64);
@@ -45,9 +45,9 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoPrepare
 
 /// Updates the monotonic anchor for the phone player's current media time.
 #[no_mangle]
-pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoClock(
+pub extern "C" fn Java_dev_braxten_gamebridge_IosVideoNatives_clock(
     _environment: *mut JNIEnv,
-    _activity: jobject,
+    _natives: jobject,
     token: jlong,
     micros: jlong,
     host: jlong,
@@ -58,9 +58,9 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoClock(
 
 /// Acknowledges a seek after the platform has finished or rejected it.
 #[no_mangle]
-pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoSeekFinished(
+pub extern "C" fn Java_dev_braxten_gamebridge_IosVideoNatives_seekFinished(
     _environment: *mut JNIEnv,
-    _activity: jobject,
+    _natives: jobject,
     token: jlong,
     number: jlong,
     finished: jboolean,

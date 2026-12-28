@@ -29,6 +29,15 @@ pub(super) fn register(web: Class) {
     );
 }
 
+/// Takes away what was drawn here, as the phone's viewer shows the page.
+pub(super) fn clear(view: Id, page: &str) {
+    remove_picture(view);
+    if property_get(view, "contentLabel").is_some_and(|label| label != 0) {
+        show_web_page(view, "");
+    }
+    property_set_object(view, "themeColorShown", page_theme_color(page));
+}
+
 /// Draws the content and answers with the page's title.
 pub(super) fn content(view: Id, kind: &str, bytes: &[u8]) -> String {
     remove_picture(view);

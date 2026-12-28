@@ -28,6 +28,7 @@ mod notifications;
 mod owed_answers;
 mod safari;
 mod safari_modern;
+mod safari_page;
 mod sign_in;
 mod social_and_telephony;
 mod telephony_modern;

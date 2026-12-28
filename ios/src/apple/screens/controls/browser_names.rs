@@ -45,6 +45,11 @@ pub(super) fn script_answer(web: Id, script: Id) -> Option<Id> {
     asks.then(|| web_kit_name(web, 0))
 }
 
+/// The browser name of a web view.
+pub(super) fn name_of(web: Id) -> String {
+    string::get(web_kit_name(web, 0))
+}
+
 extern "C" fn web_kit_name(this: Id, _: Sel) -> Id {
     let own = own_name(this, 0);
     if !string::get(own).is_empty() {

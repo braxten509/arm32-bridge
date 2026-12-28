@@ -165,3 +165,26 @@ internal class IosVideo(
         leftAt = -1
     }
 }
+
+/** The game's side of `IosVideo.News` (ios/src/loader/android_video.rs). */
+internal object IosVideoNatives {
+    external fun ended(
+        token: Long,
+        failed: Boolean,
+    )
+
+    external fun prepared(token: Long)
+
+    external fun seekFinished(
+        token: Long,
+        number: Long,
+        finished: Boolean,
+    )
+
+    external fun clock(
+        token: Long,
+        micros: Long,
+        host: Long,
+        rate: Float,
+    )
+}

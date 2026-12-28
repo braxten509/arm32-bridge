@@ -1,15 +1,16 @@
 //! What a page's script asks of the app: panels, messages, new windows, timers and results.
 //!
 //! Used by `super::engine`, as the one native function of a script context, on the view's script
-//! queue. Each question goes to the main thread and the script waits for the app's answer.
+//! queue, and by `web_kit::pages` for the scripts of real pages. Each question goes to the main thread and the script waits for the app's answer.
 //!
 //! Main parts, in order: the native function, waiting for the app, panels, script messages, windows
 //! and timers.
 
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::channel;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::{later, script_content, tell};
+use crate::apple::screens::web_pages::Answer;
 use crate::apple::shared::properties::{property_set, property_set_object};
 use crate::apple::shared::{answer_blocks, counted};
 use crate::apple_objects::runtime::{self, Id};
@@ -87,10 +88,13 @@ fn handle(kind: &str, json: String) -> String {
 }
 
 /// Runs `ask` on the main thread and waits until the app answers; nothing when it drops the question.
-fn wait_for(ask: impl FnOnce(Sender<String>) + Send + 'static) -> Option<String> {
+fn wait_for(ask: impl FnOnce(Answer) + Send + 'static) -> Option<String> {
     let (sender, receiver) = channel();
-    later(move || ask(sender));
-    receiver.recv().ok()
+    let answer = Answer::new(move |text| {
+        let _ = sender.send(text);
+    });
+    later(move || ask(answer));
+    receiver.recv().ok().flatten()
 }
 
 /// The texts of a JSON list, as objects.
@@ -99,13 +103,13 @@ fn texts(json: &str) -> Vec<Id> {
 }
 
 #[derive(Clone, Copy)]
-enum Panel {
+pub(in crate::apple::services::web_kit) enum Panel {
     Alert,
     Confirm,
     Prompt,
 }
 
-fn panel(view: Id, panel: Panel, json: String, answer: Sender<String>) {
+pub(in crate::apple::services::web_kit) fn panel(view: Id, panel: Panel, json: String, answer: Answer) {
     let delegate = runtime::send(view, "UIDelegate", &[]);
     let selector = match panel {
         Panel::Alert => "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:",
@@ -129,7 +133,7 @@ fn panel(view: Id, panel: Panel, json: String, answer: Sender<String>) {
                 text => json_of(text),
             },
         };
-        let _ = answer.send(told);
+        answer.give(told);
     }));
     match panel {
         Panel::Prompt => {
@@ -141,7 +145,7 @@ fn panel(view: Id, panel: Panel, json: String, answer: Sender<String>) {
     block_release(block as *mut BlockHeader);
 }
 
-fn message(view: Id, world: Id, json: String, answer: Sender<String>) {
+pub(in crate::apple::services::web_kit) fn message(view: Id, world: Id, json: String, answer: Answer) {
     let parts = texts(&json);
     let (Some(&name), Some(&body)) = (parts.first(), parts.get(1)) else {
         return drop(answer);
@@ -169,12 +173,12 @@ fn message(view: Id, world: Id, json: String, answer: Sender<String>) {
                 0 => format!("{{\"reply\":{}}}", json_of(reply)),
                 error => format!("{{\"error\":{}}}", json_of(error)),
             };
-            let _ = answer.send(told);
+            answer.give(told);
         }));
         runtime::send(handler, with_reply, &[controller, message, block]);
         block_release(block as *mut BlockHeader);
     } else {
-        let _ = answer.send(String::new());
+        answer.give(String::new());
         tell(
             handler,
             "userContentController:didReceiveScriptMessage:",
@@ -184,7 +188,7 @@ fn message(view: Id, world: Id, json: String, answer: Sender<String>) {
 }
 
 /// Windows, navigation and closing, which the script does not wait for.
-fn window_call(view: Id, kind: &str, json: &str) {
+pub(in crate::apple::services::web_kit) fn window_call(view: Id, kind: &str, json: &str) {
     let ui_delegate = runtime::send(view, "UIDelegate", &[]);
     let request_for = |words: &[Id]| {
         let address = words.first().map(|&word| string::get(word)).unwrap_or_default();

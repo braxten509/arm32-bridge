@@ -12,7 +12,7 @@ use crate::apple_objects::runtime::Id;
 use crate::loader::symbols;
 
 /// What a script came to.
-pub(super) enum Outcome {
+pub(in crate::apple::services::web_kit) enum Outcome {
     /// The value as JSON; nothing for `undefined`.
     Value(Option<String>),
     Failed(String),

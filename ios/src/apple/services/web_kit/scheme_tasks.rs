@@ -7,10 +7,14 @@
 //! the task's answers.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::screens::controls::tell;
+use crate::apple::screens::controls::{later, tell};
+use crate::apple::screens::web_pages::{self, Given, Part};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -18,11 +22,32 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use super::loading::{self, Answer, Load};
 
 const HANDLERS: &str = "schemeHandlers";
+/// How long part of a page waits for the app.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The schemes WebKit keeps for itself.
 const OWN_SCHEMES: [&str; 9] = ["http", "https", "file", "ftp", "about", "data", "blob", "ws", "wss"];
 
+/// What a task gets its content for.
+enum For {
+    Load(Load),
+    /// Part of a real page, whose viewer waits for it on a thread of its own.
+    Part {
+        view: Id,
+        waiting: Sender<Given>,
+    },
+}
+
+impl For {
+    fn view(&self) -> Id {
+        match self {
+            For::Load(load) => load.view,
+            For::Part { view, .. } => *view,
+        }
+    }
+}
+
 struct Task {
-    load: Load,
+    wanted: For,
     handler: Id,
     response: Id,
     bytes: Vec<u8>,
@@ -113,19 +138,52 @@ pub(super) fn handler_for(view: Id, scheme: &str) -> Id {
     handler(configuration, 0, super::text(scheme))
 }
 
+/// The schemes a configuration has handlers for.
+pub(super) fn schemes_of(configuration: Id) -> Vec<String> {
+    let pairs = handler_pairs(configuration);
+    pairs.into_iter().map(|(scheme, _)| string::get(scheme)).collect()
+}
+
 /// Hands a load to its scheme's handler.
 pub(super) fn begin(load: Load) {
-    let url = runtime::send(load.request, "URL", &[]);
+    let request = load.request;
+    start(For::Load(load), request);
+}
+
+/// The content the app has for part of a page. Waits for the app, so never call it on the main thread.
+pub(super) fn part(view: Id, part: &Part) -> Option<Given> {
+    let (waiting, answer) = channel();
+    let (address, method, headers) = (part.address.clone(), part.method.clone(), part.headers.clone());
+    counted::retain(view);
+    later(move || {
+        let request = runtime::send(
+            runtime::class_named("NSMutableURLRequest"),
+            "requestWithURL:",
+            &[super::url_of(&address)],
+        );
+        runtime::send(request, "setHTTPMethod:", &[super::text(&method)]);
+        for (name, value) in &headers {
+            let words = [super::text(value), super::text(name)];
+            runtime::send(request, "setValue:forHTTPHeaderField:", &words);
+        }
+        start(For::Part { view, waiting }, request);
+        counted::release(view);
+    });
+    answer.recv_timeout(LONGEST_WAIT).ok()
+}
+
+fn start(wanted: For, request: Id) {
+    let url = runtime::send(request, "URL", &[]);
     let scheme = super::address_of(url);
     let scheme = scheme.split(':').next().unwrap_or("");
-    let view = load.view;
+    let view = wanted.view();
     let handler = handler_for(view, scheme);
     let task = super::new_of("GameBridgeSchemeTask");
-    property_set_object(task, "taskRequest", load.request);
+    property_set_object(task, "taskRequest", request);
     tasks().get_or_insert_with(HashMap::new).insert(
         task,
         Task {
-            load,
+            wanted,
             handler,
             response: 0,
             bytes: Vec::new(),
@@ -143,7 +201,7 @@ pub(super) fn stop_all(view: Id) {
         };
         let gone: Vec<Id> = tasks
             .iter()
-            .filter(|(_, task)| task.load.view == view)
+            .filter(|(_, task)| task.wanted.view() == view)
             .map(|(&id, _)| id)
             .collect();
         gone.into_iter()
@@ -214,13 +272,13 @@ extern "C-unwind" fn finished(this: Id, _: Sel) {
     }
     let response = crate::apple::shared::counted::autorelease(task.response);
     super::soon(&[response], move || {
-        loading::respond(
-            task.load,
-            Answer {
-                response,
-                bytes: task.bytes,
-            },
-        );
+        let bytes = task.bytes;
+        match task.wanted {
+            For::Load(load) => loading::respond(load, Answer { response, bytes }),
+            For::Part { waiting, .. } => {
+                let _ = waiting.send(web_pages::given_from(response, bytes));
+            }
+        }
         runtime::send(this, "release", &[]);
     });
 }
@@ -236,7 +294,10 @@ extern "C-unwind" fn failed(this: Id, _: Sel, error: Id) {
     let code = runtime::send(error, "code", &[]) as isize;
     let text = string::get(runtime::send(error, "localizedDescription", &[]));
     super::soon(&[], move || {
-        loading::fail(task.load, &domain, code, &text);
+        // A part of a page hears of it as its sender goes.
+        if let For::Load(load) = task.wanted {
+            loading::fail(load, &domain, code, &text);
+        }
         runtime::send(this, "release", &[]);
     });
 }

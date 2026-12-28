@@ -130,14 +130,15 @@ class IosPictureList(
         val card: FloatArray? = null,
     )
 
-    /** Every file the frames draw. */
+    /** Every file the frames draw (a web page, "web:" and its number, is none). */
     fun paths(): Set<String> =
-        frames.flatMapTo(HashSet(files)) { frame ->
-            frame.lines
-                .filter {
-                    it.mark == null
-                }.map { it.path }
-        }
+        frames
+            .flatMapTo(HashSet(files)) { frame ->
+                frame.lines
+                    .filter {
+                        it.mark == null
+                    }.map { it.path }
+            }.apply { removeAll { it.startsWith("web:") } }
 
     /** The frame showing at `time`: the last one that has begun (the first before any has). */
     fun frameAt(time: Long): Frame = frames.lastOrNull { it.time <= time } ?: frames.first()

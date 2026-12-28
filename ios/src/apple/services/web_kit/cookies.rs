@@ -1,6 +1,6 @@
 //! What a web view sends with a request (its browser name and cookies) and keeps from the answer.
 //!
-//! Used by `super::{loading, downloads}`. Uses the cookie store of the view's website data store and
+//! Used by `super::{loading, downloads, pages}`. Uses the cookie store of the view's website data store and
 //! `NSHTTPCookie`'s own parsing.
 //!
 //! Main parts, in order: preparing a request, matching cookies and keeping new ones.
@@ -68,6 +68,28 @@ pub(super) fn matching_cookies(store: Id, url: Id) -> Vec<Id> {
             domain_fits && path_fits && secure_fits
         })
         .collect()
+}
+
+/// Every cookie of the view's store.
+pub(super) fn all(view: Id) -> Vec<Id> {
+    collections::array_items(runtime::send(store_of(view), "_allCookies", &[]))
+}
+
+/// Puts cookies into the view's store, unless it has just these already.
+pub(super) fn keep(view: Id, cookies: &[Id]) {
+    let text = |cookie: Id, part: &str| string::get(runtime::send(cookie, part, &[]));
+    let same = |one: Id, other: Id| {
+        ["name", "domain", "path", "value"]
+            .iter()
+            .all(|part| text(one, part) == text(other, part))
+    };
+    let known = all(view);
+    let store = store_of(view);
+    for &cookie in cookies {
+        if !known.iter().any(|&other| same(other, cookie)) {
+            runtime::send(store, "setCookie:completionHandler:", &[cookie, 0]);
+        }
+    }
 }
 
 /// Puts the cookies a server set into the view's store.

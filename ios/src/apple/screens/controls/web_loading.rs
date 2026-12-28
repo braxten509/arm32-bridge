@@ -1,23 +1,26 @@
 //! Loading a page into a `UIWebView`, and telling the game how that goes.
 //!
 //! A page is fetched on a thread of its own: a slow server must not hold the game still. The game
-//! hears of everything on its main thread. No web engine runs here, so a page shows as plain text.
+//! hears of everything on its main thread. In the phone app a page shows in Android's web viewer
+//! (`super::web_view_pages`); without one, as on the PC, it shows as plain text.
 //!
-//! Used by `super::web_views`; `WKWebView` loads in `services::web_kit`. Uses `super::helpers`,
+//! Used by `super::web_views`; `WKWebView` loads in `services::web_kit`. Uses `super::{helpers, web_view_pages}`,
 //! `crate::apple::media::web` (fetching), `crate::apple::shared` (`object`, `done_blocks`,
 //! `counted`, `properties`), `services::extras` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, which load is the current one, fetching and the loads.
 
 use super::helpers::{get_id, later, tell, text_of};
+use super::web_view_pages::{self, Change};
 use super::web_views::show_page;
+use crate::apple::screens::web_pages::{self, Given};
 use crate::apple::services::extras;
+use crate::apple::services::file_kinds;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-const NAVIGATION_TYPE_OTHER: usize = 5;
 const URL_ERROR_CANCELLED: isize = -999;
 const URL_ERROR_RESOURCE_UNAVAILABLE: isize = -1008;
 const URL_ERROR_NOT_CONNECTED: isize = -1009;
@@ -66,7 +69,7 @@ extern "C" fn is_loading(this: Id, _: Sel) -> bool {
 // ----- Fetching -----
 
 enum Page {
-    Text(String),
+    There(Given),
     Offline,
     Missing,
 }
@@ -76,10 +79,16 @@ fn fetch(request: Id) -> Page {
     let url = runtime::send(request, "URL", &[]);
     let address = text_of(runtime::send(url, "absoluteString", &[]));
     if url != 0 && runtime::send(url, "isFileURL", &[]) & 0xFF != 0 {
-        let path = text_of(runtime::send(url, "path", &[]));
-        return match std::fs::read(path) {
-            Ok(bytes) => Page::Text(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(_) => Page::Missing,
+        return match web_pages::file_bytes(url) {
+            Some(bytes) => {
+                let ending = address.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                let kind = file_kinds::mime_name_of_ending(&ending).unwrap_or("text/html");
+                Page::There(Given {
+                    is_own: false,
+                    ..Given::own(kind, "", bytes)
+                })
+            }
+            None => Page::Missing,
         };
     }
     if !address.starts_with("http:") && !address.starts_with("https:") {
@@ -89,7 +98,10 @@ fn fetch(request: Id) -> Page {
         .then(|| crate::apple::media::web::fetch_request_object(request))
         .flatten();
     match answer {
-        Some((_, response)) => Page::Text(String::from_utf8_lossy(&response.unpacked_body()).into_owned()),
+        Some((url, answer)) => {
+            let (response, bytes) = crate::apple::media::web::build_ns_http_response(url, &answer);
+            Page::There(web_pages::given_from(counted::autorelease(response), bytes))
+        }
         None => {
             crate::log!("web view: page \"{address}\" can't be fetched; telling the game it failed to load");
             Page::Offline
@@ -148,50 +160,99 @@ fn load_error(code: isize) -> Id {
 // ----- Loads -----
 
 extern "C" fn load_request(this: Id, _: Sel, request: Id) {
-    property_set_held(this, "request", request);
-    if stop(this) {
-        later_failed(this, URL_ERROR_CANCELLED);
+    load(this, request, None, web_view_pages::OTHER, Change::New);
+}
+
+/// Asks the game whether the view may go on to `request`.
+pub(super) fn asks_to_go_on(view: Id, request: Id, kind: usize) -> bool {
+    let question = "webView:shouldStartLoadWithRequest:navigationType:";
+    let answer = tell(get_id(view, "delegate"), question, &[view, request, kind]);
+    answer.is_none_or(|answer| answer & 0xFF != 0)
+}
+
+/// Loads `request`, or shows what the game gave itself for it.
+pub(super) fn load(view: Id, request: Id, own: Option<Given>, kind: usize, change: Change) {
+    if stop(view) {
+        later_failed(view, URL_ERROR_CANCELLED);
     }
-    let number = begin(this);
-    later_in(Kept::new(this, request), number, move || {
-        let delegate = get_id(this, "delegate");
-        let question = "webView:shouldStartLoadWithRequest:navigationType:";
-        let answer = tell(delegate, question, &[this, request, NAVIGATION_TYPE_OTHER]);
-        if answer.is_some_and(|answer| answer & 0xFF == 0) {
-            if is_current(this, number) {
-                stop(this);
+    if kind == web_view_pages::OTHER {
+        property_set_held(view, "request", request);
+    }
+    let number = begin(view);
+    later_in(Kept::new(view, request), number, move || {
+        if !asks_to_go_on(view, request, kind) {
+            if is_current(view, number) {
+                stop(view);
             }
             return;
         }
-        tell(delegate, "webViewDidStartLoad:", &[this]);
-        fetch_aside(this, request, number, move |page| {
-            stop(this);
-            let code = match page {
-                Page::Text(text) => {
-                    show_page(this, &text);
-                    tell(get_id(this, "delegate"), "webViewDidFinishLoad:", &[this]);
-                    return;
-                }
-                Page::Offline => URL_ERROR_NOT_CONNECTED,
-                Page::Missing => URL_ERROR_RESOURCE_UNAVAILABLE,
-            };
-            failed(this, code);
-        });
+        property_set_held(view, "request", request);
+        tell(get_id(view, "delegate"), "webViewDidStartLoad:", &[view]);
+        match own {
+            Some(given) => came(view, request, Page::There(given), change),
+            None => fetch_aside(view, request, number, move |page| came(view, request, page, change)),
+        }
     });
 }
 
-/// Shows text the game itself has, as it does for `loadHTMLString:baseURL:`.
-pub(super) fn load_text(view: Id, text: &str) {
+/// A page is here, or the reason why not.
+fn came(view: Id, request: Id, page: Page, change: Change) {
+    let code = match page {
+        Page::There(given) => {
+            let text = String::from_utf8_lossy(&given.bytes).into_owned();
+            if web_pages::is_available() {
+                show_page(view, "");
+                if web_view_pages::show(view, request, given, change) {
+                    // It has loaded once its viewer says so.
+                    return;
+                }
+            }
+            show_page(view, &text);
+            return page_came(view);
+        }
+        Page::Offline => URL_ERROR_NOT_CONNECTED,
+        Page::Missing => URL_ERROR_RESOURCE_UNAVAILABLE,
+    };
+    page_failed(view, code);
+}
+
+/// Everything of the page has come in.
+pub(super) fn page_came(view: Id) {
+    if stop(view) {
+        tell(get_id(view, "delegate"), "webViewDidFinishLoad:", &[view]);
+    }
+}
+
+pub(super) fn page_failed(view: Id, code: isize) {
+    if stop(view) {
+        failed(view, code);
+    }
+}
+
+/// The page went to another one by itself.
+pub(super) fn page_began(view: Id) {
+    begin(view);
+    tell(get_id(view, "delegate"), "webViewDidStartLoad:", &[view]);
+}
+
+/// Shows content the game itself has, as it does for `loadHTMLString:baseURL:`.
+pub(super) fn load_own(view: Id, given: Given, base: Id) {
+    if web_pages::is_available() {
+        let request = match base {
+            0 => 0,
+            base => runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[base]),
+        };
+        return load(view, request, Some(given), web_view_pages::OTHER, Change::New);
+    }
     if stop(view) {
         later_failed(view, URL_ERROR_CANCELLED);
     }
     let number = begin(view);
-    show_page(view, text);
+    show_page(view, &String::from_utf8_lossy(&given.bytes));
     later_in(Kept::new(view, 0), number, move || {
         tell(get_id(view, "delegate"), "webViewDidStartLoad:", &[view]);
         if is_current(view, number) {
-            stop(view);
-            tell(get_id(view, "delegate"), "webViewDidFinishLoad:", &[view]);
+            page_came(view);
         }
     });
 }
@@ -208,6 +269,7 @@ fn later_failed(view: Id, code: isize) {
 
 extern "C" fn stop_old(this: Id, _: Sel) {
     if stop(this) {
+        web_pages::command(this, "stop", &[]);
         later_failed(this, URL_ERROR_CANCELLED);
     }
 }

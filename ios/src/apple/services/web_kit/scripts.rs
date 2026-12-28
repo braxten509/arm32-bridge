@@ -6,13 +6,14 @@
 //! Main parts, in order: the session of a view, `register`, evaluating calls, running and answers.
 
 mod engine;
-mod host;
+pub(super) mod host;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::screens::controls::{later, script_content};
+use crate::apple::screens::web_pages;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::{counted, done_blocks};
@@ -20,8 +21,9 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
 use super::loading::page_address;
-use super::Kept;
-use engine::{Engine, Outcome, Page};
+use super::{pages, Kept};
+pub(super) use engine::Outcome;
+use engine::{Engine, Page};
 
 /// `WKErrorJavaScriptExceptionOccurred` and `WKErrorJavaScriptResultTypeIsUnsupported`.
 const SCRIPT_FAILED: isize = 4;
@@ -111,7 +113,7 @@ pub(super) fn page_preferences(view: Id) -> Id {
     counted::autorelease(copy)
 }
 
-fn scripts_allowed(view: Id) -> bool {
+pub(super) fn scripts_allowed(view: Id) -> bool {
     let configuration = runtime::send(view, "configuration", &[]);
     let preferences = runtime::send(configuration, "preferences", &[]);
     let page = runtime::send(configuration, "defaultWebpagePreferences", &[]);
@@ -141,6 +143,9 @@ fn engine_of(session: &Session, world: Id) -> Arc<Engine> {
 
 /// Runs `script` in `world` on the session's queue, then `done` with the outcome on the main thread.
 fn run(view: Id, world: Id, script: String, done: impl FnOnce(Outcome) + Send + 'static) {
+    if web_pages::is_open(view) {
+        return pages::run(view, world, script, done);
+    }
     let session = session_of(view);
     let page = page_of(view, world);
     let engine = engine_of(&session, world);
@@ -173,14 +178,14 @@ pub(super) fn page_shown(view: Id, kind: &str, bytes: &[u8]) {
     };
     let user = script_content::scripts_of_view(view);
     let page_world = script_content::world_of_pages();
-    for (world, source, _) in user.iter().filter(|(_, _, time)| *time == 0) {
-        add(*world, source);
+    for script in user.iter().filter(|script| !script.at_end) {
+        add(script.world, &script.source);
     }
     for source in inline_scripts(&page) {
         add(page_world, &source);
     }
-    for (world, source, _) in user.iter().filter(|(_, _, time)| *time != 0) {
-        add(*world, source);
+    for script in user.iter().filter(|script| script.at_end) {
+        add(script.world, &script.source);
     }
     for (world, script) in by_world {
         let script = format!("{script}__loaded();");
@@ -319,22 +324,22 @@ extern "C" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, _frame: Id, 
             values.push(json_of(value));
         }
     }
-    let script = format!(
-        "__await((async function({}){{\n{}\n}}).apply(null, [{}]));",
-        names.join(","),
-        string::get(body),
-        values.join(",")
-    );
     let world = if world == 0 {
         script_content::world_of_pages()
     } else {
         world
     };
     let block = handler_copy(handler);
-    run(this, world, script, move |outcome| {
+    let done = move |outcome| {
         answer(block, outcome);
         release_copy(block);
-    });
+    };
+    let (names, body, values) = (names.join(","), string::get(body), values.join(","));
+    if web_pages::is_open(this) {
+        return pages::call(this, world, &names, &body, &values, done);
+    }
+    let script = format!("__await((async function({names}){{\n{body}\n}}).apply(null, [{values}]));");
+    run(this, world, script, done);
 }
 
 /// A completion block kept while its script runs.

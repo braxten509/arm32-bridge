@@ -4,23 +4,24 @@
 //! Uses `super::{content_rules, scheme_tasks, values, scripts, downloads}`, `super::show` for drawing
 //! and `media::web` for the network.
 //!
-//! Main parts, in order: what a load is, `register`, starting, the delegate's two questions, fetching,
-//! showing what came and failing.
+//! Main parts, in order: what a load is, `register`, starting, the delegate's two questions, showing
+//! what came and failing. `fetch` gets the content in between.
 
+mod fetch;
 mod show;
+use fetch::obtain;
 pub(super) use show::{kind_of_name, shown_text};
-
-use std::sync::Arc;
 
 use crate::apple::core_data::{data, string};
 use crate::apple::screens::controls::{later, tell};
+use crate::apple::screens::web_pages;
 use crate::apple::shared::object::{changing, methods, tells_itself};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
-use crate::apple::shared::{answer_blocks, counted, done_blocks};
+use crate::apple::shared::{answer_blocks, counted};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_release, BlockHeader};
 
-use super::{address_of, content_rules, cookies, downloads, history, scheme_tasks, scripts, values, Kept};
+use super::{address_of, downloads, history, pages, scheme_tasks, scripts, values, Kept};
 
 /// `WKNavigationType`.
 const BACK_FORWARD: isize = 2;
@@ -274,6 +275,7 @@ pub(super) fn start(view: Id, request: Id, source: Source, change: History, kind
         later_failed(view, 0, URL_CANCELLED);
     }
     scheme_tasks::stop_all(view);
+    pages::stop(view);
     let number = property_get(view, NEWEST_KEY).unwrap_or(0) + 1;
     property_set(view, NEWEST_KEY, number);
     changing(view, "loading", || property_set(view, LOAD_KEY, number));
@@ -422,161 +424,6 @@ pub(super) fn respond(load: Load, answer: Answer) {
     ask(delegate, message, &[view, object], block);
 }
 
-// ----- Fetching -----
-
-/// An `NSURLResponse` for content that came from no server.
-pub(super) fn plain_response(url: Id, kind: &str, length: usize) -> Id {
-    let response = runtime::send(runtime::class_named("NSURLResponse"), "alloc", &[]);
-    let response = runtime::send(
-        response,
-        "initWithURL:MIMEType:expectedContentLength:textEncodingName:",
-        &[url, super::text(kind), length, super::text("utf-8")],
-    );
-    counted::autorelease(response)
-}
-
-/// Gets the content of a load from its source.
-fn obtain(mut load: Load) {
-    let url = runtime::send(load.request, "URL", &[]);
-    match std::mem::replace(&mut load.source, Source::Request) {
-        Source::Own { bytes, kind } => {
-            let response = plain_response(url, &kind, bytes.len());
-            load.source = Source::Own {
-                bytes: bytes.clone(),
-                kind,
-            };
-            respond(load, Answer { response, bytes });
-        }
-        Source::Simulated { response, bytes } => respond(load, Answer { response, bytes }),
-        Source::Request => {
-            let address = address_of(url);
-            let verdict = content_rules::judge(load.view, &address, "document");
-            if verdict.blocked {
-                return fail(
-                    load,
-                    "WebKitErrorDomain",
-                    BLOCKED,
-                    "The URL was blocked by a content blocker",
-                );
-            }
-            let address = match address.strip_prefix("http:") {
-                Some(rest) if verdict.secure => {
-                    let secure = format!("https:{rest}");
-                    let request = runtime::send(load.request, "mutableCopy", &[]);
-                    runtime::send(request, "setURL:", &[super::url_of(&secure)]);
-                    load.take_request(request);
-                    counted::release(request);
-                    secure
-                }
-                _ => address,
-            };
-            let url = runtime::send(load.request, "URL", &[]);
-            let scheme = address.split(':').next().unwrap_or("").to_ascii_lowercase();
-            if scheme_tasks::handler_for(load.view, &scheme) != 0 {
-                return scheme_tasks::begin(load);
-            }
-            match scheme.as_str() {
-                "http" | "https" => fetch_from_server(load),
-                "file" => {
-                    let path = string::get(runtime::send(url, "path", &[]));
-                    match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            let response = plain_response(url, kind_of_name(&path), bytes.len());
-                            respond(load, Answer { response, bytes });
-                        }
-                        Err(_) => fail(load, "NSURLErrorDomain", URL_NOT_FOUND, "The file doesn’t exist."),
-                    }
-                }
-                "data" => match crate::apple::media::web::fetch_url_bytes(&address) {
-                    Some(bytes) => {
-                        let kind = address[5..].split([';', ',']).next().unwrap_or("").to_string();
-                        let kind = if kind.is_empty() {
-                            "text/plain".to_string()
-                        } else {
-                            kind
-                        };
-                        let response = plain_response(url, &kind, bytes.len());
-                        respond(load, Answer { response, bytes });
-                    }
-                    None => fail(load, "NSURLErrorDomain", URL_UNSUPPORTED, "unsupported URL"),
-                },
-                "about" => {
-                    let response = plain_response(url, "text/html", 0);
-                    respond(
-                        load,
-                        Answer {
-                            response,
-                            bytes: Vec::new(),
-                        },
-                    );
-                }
-                _ => fail(load, "NSURLErrorDomain", URL_UNSUPPORTED, "unsupported URL"),
-            }
-        }
-    }
-}
-
-/// Asks the server on another thread; a redirection is put to the delegate like WebKit does.
-fn fetch_from_server(load: Load) {
-    let request = cookies::prepared_request(load.view, load.request);
-    let kept = Kept::new(&[request]);
-    let proxy = super::proxies::for_view(load.view);
-    let load = Arc::new(std::sync::Mutex::new(Some(load)));
-    done_blocks::run(0, move || {
-        let answer = super::proxies::fetch(kept.0[0], proxy);
-        later(move || {
-            let _kept = kept;
-            let Some(load) = load.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() else {
-                return;
-            };
-            if !load.is_current() {
-                return;
-            }
-            match answer {
-                Some((url, answer)) => arrived(load, url, answer),
-                None => fail(
-                    load,
-                    "NSURLErrorDomain",
-                    URL_NOT_CONNECTED,
-                    "The Internet connection appears to be offline.",
-                ),
-            }
-        });
-    });
-}
-
-fn arrived(mut load: Load, url: Id, answer: gamebridge_offline::Response) {
-    let (response, bytes) = crate::apple::media::web::build_ns_http_response(url, &answer);
-    let response = counted::autorelease(response);
-    cookies::keep_from_response(load.view, response);
-    let answer_there = Answer { response, bytes };
-    let moved_to = answer
-        .url
-        .filter(|moved| *moved != address_of(runtime::send(load.request, "URL", &[])));
-    let Some(moved_to) = moved_to else {
-        return respond(load, answer_there);
-    };
-    let request = runtime::send(load.request, "mutableCopy", &[]);
-    runtime::send(request, "setURL:", &[super::url_of(&moved_to)]);
-    load.take_request(request);
-    counted::release(request);
-    let held = Kept::new(&[answer_there.response]);
-    changing(load.view, "URL", || {
-        property_set_held(load.view, "request", load.request)
-    });
-    ask_action(load, move |load| {
-        let _held = held;
-        tell(
-            load.delegate(),
-            "webView:didReceiveServerRedirectForProvisionalNavigation:",
-            &[load.view, load.navigation],
-        );
-        if load.is_current() {
-            respond(load, answer_there);
-        }
-    });
-}
-
 // ----- Showing and failing -----
 
 /// Takes the page as the view's own: history, address, title, scripts and the delegate's news.
@@ -598,14 +445,31 @@ fn commit(load: Load, answer: Answer) {
     if !load.is_current() {
         return;
     }
-    let title = show::content(view, &kind, &answer.bytes);
-    let title = string::make(&title);
-    changing(view, "title", || property_set_object(view, "title", title));
     let content = match &load.source {
         Source::Own { bytes, kind } => Some((bytes.clone(), kind.clone())),
         Source::Simulated { .. } => Some((answer.bytes.clone(), kind.clone())),
         Source::Request => None,
     };
+    if pages::takes(&kind) {
+        let entry = history::Entry {
+            request: load.request,
+            title: 0,
+            initial_url: url,
+            content: content.clone(),
+        };
+        show::clear(view, &String::from_utf8_lossy(&answer.bytes));
+        changing(view, "title", || property_set_object(view, "title", super::text("")));
+        history::record(view, entry, load.change);
+        let given = web_pages::given_from(answer.response, answer.bytes);
+        if let Some(load) = pages::show(load, given) {
+            fail_shown(load);
+        }
+        return;
+    }
+    web_pages::close(view);
+    let title = show::content(view, &kind, &answer.bytes);
+    let title = string::make(&title);
+    changing(view, "title", || property_set_object(view, "title", title));
     history::record(
         view,
         history::Entry {
@@ -618,12 +482,47 @@ fn commit(load: Load, answer: Answer) {
     );
     counted::release(title);
     scripts::page_shown(view, &kind, &answer.bytes);
+    page_came(load);
+}
+
+/// Everything of a page is there: the load is done.
+pub(super) fn page_came(load: Load) {
+    let view = load.view;
+    if !load.is_current() {
+        return;
+    }
     set_progress(view, 1.0);
     end_current(view);
     tell(
         load.delegate(),
         "webView:didFinishNavigation:",
         &[view, load.navigation],
+    );
+}
+
+/// How much of a page that is on its way has come.
+pub(super) fn page_progress(view: Id, share: f64) {
+    if share > property_get(view, PROGRESS_KEY).map_or(0.0, f64::from_bits) && share < 1.0 {
+        set_progress(view, share);
+    }
+}
+
+/// A page stopped after the app was told that it is shown.
+pub(super) fn page_stopped(load: &Load) {
+    if load.is_current() {
+        set_progress(load.view, 1.0);
+        end_current(load.view);
+    }
+}
+
+/// The phone's viewer didn't take a page.
+fn fail_shown(load: Load) {
+    page_stopped(&load);
+    let error = super::error("WebKitErrorDomain", INTERRUPTED, "Frame load interrupted");
+    tell(
+        load.delegate(),
+        "webView:didFailNavigation:withError:",
+        &[load.view, load.navigation, error],
     );
 }
 
@@ -655,6 +554,7 @@ fn later_failed(view: Id, navigation: Id, code: isize) {
 
 extern "C" fn stop_loading(this: Id, _: Sel) {
     scheme_tasks::stop_all(this);
+    pages::stop(this);
     if end_current(this) {
         later_failed(this, 0, URL_CANCELLED);
     }

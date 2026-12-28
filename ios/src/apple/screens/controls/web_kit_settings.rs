@@ -15,11 +15,13 @@ use super::{web_kit_scripts, web_kit_store};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::layer_picture;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::web_pages;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 /// `WKErrorUnknown`.
 const UNKNOWN_ERROR: isize = 1;
@@ -311,6 +313,20 @@ fn bounds_of(view: Id) -> Rect {
 
 /// Draws the view into a picture and hands it over later: `void (^)(UIImage *, NSError *)`.
 extern "C" fn take_snapshot(this: Id, _: Sel, configuration: Id, handler: usize) {
+    if !web_pages::is_open(this) {
+        return snapshot_now(this, configuration, handler);
+    }
+    let held = [this, configuration].into_iter().filter(|&object| object != 0);
+    let held: Vec<Id> = held.map(counted::retain).collect();
+    let handler = block_copy(handler as *mut BlockHeader) as usize;
+    web_pages::take_picture(this, move || {
+        snapshot_now(this, configuration, handler);
+        block_release(handler as *mut BlockHeader);
+        held.into_iter().for_each(counted::release);
+    });
+}
+
+fn snapshot_now(this: Id, configuration: Id, handler: usize) {
     let bounds = bounds_of(this);
     let asked = if configuration == 0 {
         NULL_RECT

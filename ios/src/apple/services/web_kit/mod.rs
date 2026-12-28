@@ -5,7 +5,8 @@
 //!
 //! Main parts, in order: the parts of the module, `register`, and helpers for objects, errors and answers.
 //!
-//! No web engine runs here: a page shows as text or as a picture, and scripts run without a page tree.
+//! In the phone app a page shows in Android's web viewer (`pages`). Without one, as on the PC, it shows
+//! as text or as a picture, and scripts run without a page tree.
 
 mod content_rules;
 mod cookies;
@@ -15,6 +16,7 @@ mod extensions;
 mod history;
 mod loading;
 mod missing_methods;
+mod pages;
 mod proxies;
 mod scheme_tasks;
 mod scripts;

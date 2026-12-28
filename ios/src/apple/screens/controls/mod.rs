@@ -106,11 +106,13 @@ mod video_editor;
 mod view_extras;
 pub mod virtual_pad;
 mod visual_effects;
+mod web_alerts;
 mod web_kit_calls;
 mod web_kit_scripts;
 mod web_kit_settings;
 mod web_kit_store;
 mod web_loading;
+mod web_view_pages;
 mod web_views;
 mod wheel_motion;
 mod wheel_picker;
@@ -185,7 +187,7 @@ pub(crate) use tint::{chosen_tint, tint_moved, tint_of};
 pub use web_views::show_page as show_web_page;
 /// The content controller's handlers and scripts, for running them.
 pub mod script_content {
-    pub use super::web_kit_scripts::{handler, handler_names, scripts_of_view, world_of_pages};
+    pub use super::web_kit_scripts::{handler, handler_names, handlers_of_view, scripts_of_view, world_of_pages};
 }
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, replace_selection, same_path,
