@@ -17,6 +17,7 @@ use crate::apple::screens::controls::{call_block_later, tell};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::readers::class_is;
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
@@ -60,7 +61,6 @@ pub(super) fn register(registry: &mut Registry) {
     methods(
         mail,
         &[
-            ("init", mail_init as usize),
             ("mailComposeDelegate", mail_delegate as usize),
             ("setMailComposeDelegate:", mail_set_delegate as usize),
             ("setSubject:", stubs::ignore_object as usize),
@@ -88,7 +88,6 @@ pub(super) fn register(registry: &mut Registry) {
     methods(
         message,
         &[
-            ("init", message_init as usize),
             ("messageComposeDelegate", message_delegate as usize),
             ("setMessageComposeDelegate:", message_set_delegate as usize),
             ("setBody:", stubs::ignore_object as usize),
@@ -97,6 +96,21 @@ pub(super) fn register(registry: &mut Registry) {
             ("gamebridgeAnswerShown", message_answer_shown as usize),
         ],
     );
+    for compose in [mail, message] {
+        methods(
+            compose,
+            &[
+                ("init", compose_init as usize),
+                ("initWithCoder:", compose_init_with_one as usize),
+                ("initWithRootViewController:", compose_init_with_one as usize),
+                ("initWithNibName:bundle:", compose_init_with_two as usize),
+                (
+                    "initWithNavigationBarClass:toolbarClass:",
+                    compose_init_with_two as usize,
+                ),
+            ],
+        );
+    }
 }
 
 define_property!(mail_delegate, mail_set_delegate, "mailComposeDelegate", assign, 0);
@@ -108,29 +122,41 @@ define_property!(
     0
 );
 
-/// The `init` of a compose screen: the navigation controller's while something can send, else the screen is let
-/// go and the answer is nil.
-fn screen_if(this: Id, can_send: bool) -> Id {
-    if !can_send {
+/// Any initializer of a compose screen: the navigation controller's while something can send, else the screen
+/// is let go and the answer is nil.
+fn screen_if(this: Id, selector: Sel, parts: [usize; 2]) -> Id {
+    let question = if class_is(this, "MFMailComposeViewController") {
+        "can_mail"
+    } else {
+        "can_text"
+    };
+    if !super::compose_phone::can(question) {
         counted::release(this);
         return 0;
     }
     let class = runtime::class_named("UINavigationController");
-    let selector = runtime::sel("init");
     let found = runtime::lock().lookup(class, selector);
     match found {
-        // SAFETY: an `init` takes the object and its selector and answers the object.
-        Some(init) => unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Id>(init)(this, selector) },
+        // SAFETY: an initializer takes the object, its selector and at most these two words, and answers the
+        // object; one that takes fewer leaves the rest unread.
+        Some(init) => unsafe {
+            let init: extern "C" fn(Id, Sel, usize, usize) -> Id = std::mem::transmute(init);
+            init(this, selector, parts[0], parts[1])
+        },
         None => this,
     }
 }
 
-extern "C" fn mail_init(this: Id, _: Sel) -> Id {
-    screen_if(this, super::compose_phone::can("can_mail"))
+extern "C" fn compose_init(this: Id, selector: Sel) -> Id {
+    screen_if(this, selector, [0, 0])
 }
 
-extern "C" fn message_init(this: Id, _: Sel) -> Id {
-    screen_if(this, super::compose_phone::can("can_text"))
+extern "C" fn compose_init_with_one(this: Id, selector: Sel, first: usize) -> Id {
+    screen_if(this, selector, [first, 0])
+}
+
+extern "C" fn compose_init_with_two(this: Id, selector: Sel, first: usize, second: usize) -> Id {
+    screen_if(this, selector, [first, second])
 }
 
 /// Notifies the mail delegate with `MFMailComposeResultCancelled` when presented.

@@ -11,9 +11,10 @@
 //! Main parts, in order: `register`, which links may go, `canOpenURL:` and `openURL:`, and a link that comes in.
 
 use crate::apple::core_data::plist::Value;
+use crate::apple::core_data::run_loop::later::call_block_on_main_queue;
 use crate::apple::core_data::system_version::{app_info, sdk_of_app};
 use crate::apple::core_data::{collections, run_loop, string};
-use crate::apple::screens::controls::{call_block_later, tell};
+use crate::apple::screens::controls::tell;
 use crate::apple::screens::touch;
 use crate::apple::services::app;
 use crate::apple::services::phone_services::{self, News};
@@ -158,7 +159,7 @@ extern "C" fn open_with_options(_this: Id, _: Sel, url: Id, options: Id, handler
         value != 0 && runtime::send(value, "boolValue", &[]) & 0xFF != 0
     };
     let opened = !only_apps && open_link(url);
-    call_block_later(handler, [usize::from(opened), 0, 0]);
+    call_block_on_main_queue(handler, [usize::from(opened), 0, 0]);
 }
 
 // ----- A link that comes in -----

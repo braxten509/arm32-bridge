@@ -3,7 +3,7 @@
 //! Used by every framework that answers a game later. Uses `super::{post, Work}` and
 //! `crate::apple_system::mach` for blocks.
 //!
-//! Main parts, in order: `later`, `call_block_later` and `call_block_later_releasing`.
+//! Main parts, in order: `later`, `call_block_later`, `call_block_later_releasing` and `call_block_on_main_queue`.
 
 use super::{post, Work};
 use crate::apple_objects::runtime::{self, Id};
@@ -39,4 +39,21 @@ pub fn call_block_later_releasing(block: usize, arguments: [usize; 3], made: Vec
         block_release(block as *mut _);
         release_made();
     });
+}
+
+/// As `call_block_later`, but as work of the main dispatch queue.
+///
+/// It waits for the main queue block that is running now to return, even when that block turns the run loop
+/// meanwhile. Apple answers some calls that way, such as `openURL:options:completionHandler:`.
+pub fn call_block_on_main_queue(block: usize, arguments: [usize; 3]) {
+    if block == 0 {
+        return;
+    }
+    let block = block_copy(block as *mut _) as usize;
+    post(Work::Queue(Box::new(move || {
+        let header = block as *const BlockHeader;
+        let invoke: extern "C" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(block, arguments[0], arguments[1], arguments[2]);
+        block_release(block as *mut _);
+    })));
 }

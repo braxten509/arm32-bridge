@@ -40,7 +40,11 @@ const FILLING: [&str; 7] = [
     "GKTurnBasedMatchmakerViewController",
 ];
 /// Screens that come beside what they belong to on an iPad.
-const BESIDE: [&str; 2] = ["UIActivityViewController", "UIAlertController"];
+const BESIDE: [&str; 2] = [SHARE, "UIAlertController"];
+/// The share sheet, which on an iPhone says it is a form.
+const SHARE: &str = "UIActivityViewController";
+/// The screen for choosing files, which says it is a form.
+const FILES: &str = "UIDocumentPickerViewController";
 /// `UIUserInterfaceSizeClassCompact`.
 const COMPACT: usize = 1;
 /// How far up a controller's parents are looked at.
@@ -69,8 +73,15 @@ pub(super) fn style_of(screen: Id) -> isize {
     if let Some(style) = set.filter(|&style| style != AUTOMATIC) {
         return style;
     }
+    if class_is(screen, FILES) {
+        return FORM;
+    }
     if BESIDE.iter().any(|name| class_is(screen, name)) {
-        return if is_pad() { POPOVER } else { OVER };
+        return match (is_pad(), class_is(screen, SHARE)) {
+            (true, _) => POPOVER,
+            (false, true) => FORM,
+            (false, false) => OVER,
+        };
     }
     let has_sheets = sdk_of_app().is_some_and(|sdk| sdk >= FIRST_WITH_SHEETS);
     if has_sheets && !FILLING.iter().any(|name| class_is(screen, name)) {

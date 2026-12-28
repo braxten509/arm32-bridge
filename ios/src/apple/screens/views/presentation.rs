@@ -26,7 +26,7 @@ use super::state::{view_state, window_of};
 use super::window::{
     appeared_at_once, did_appear, did_disappear, disappeared_at_once, key_window, put_on_screen, take_out,
 };
-use crate::apple::core_data::{run_loop, string};
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::screens::controls::presenting;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -394,11 +394,23 @@ fn answer_shown_later(controller: Id) {
     }
 }
 
-extern "C" fn controller_present(this: Id, _selector: Sel, controller: Id, animated: u8) {
+extern "C-unwind" fn controller_present(this: Id, _selector: Sel, controller: Id, animated: u8) {
     controller_present_completion(this, 0, controller, animated, 0);
 }
 
-extern "C" fn controller_present_completion(this: Id, _selector: Sel, controller: Id, animated: u8, completion: usize) {
+extern "C-unwind" fn controller_present_completion(
+    this: Id,
+    _selector: Sel,
+    controller: Id,
+    animated: u8,
+    completion: usize,
+) {
+    if controller == 0 {
+        let target = string::describe_class_of(this);
+        let reason =
+            format!("Application tried to present a nil modal view controller on target <{target}: {this:#x}>.");
+        return collections::raise_named("NSInvalidArgumentException", reason);
+    }
     if present(this, controller, animated != 0, completion) {
         answer_shown_later(controller);
     }

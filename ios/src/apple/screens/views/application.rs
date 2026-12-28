@@ -16,11 +16,12 @@ use std::time::Instant;
 
 use super::screen::current_interface;
 use super::window::{key_window, WINDOWS};
+use crate::apple::core_data::run_loop::later::call_block_on_main_queue;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::define_property;
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs::{
     ignore_bool, ignore_double, ignore_integer, ignore_object, return_false, return_false_for_object, return_nothing,
     return_true,
@@ -192,7 +193,17 @@ define_property!(
     bool,
     false
 );
-define_property!(app_badge, app_set_badge, "badge", isize, 0);
+extern "C" fn app_badge(this: Id, _: Sel) -> isize {
+    property_get(this, "badge").map_or(0, |count| count as isize)
+}
+
+/// A negative number leaves the badge as it was, as on an iPhone.
+extern "C" fn app_set_badge(this: Id, _: Sel, count: isize) {
+    if count >= 0 {
+        property_set(this, "badge", count as u64);
+    }
+}
+
 // There is no status bar on screen here, so its style and activity spinner are only remembered
 // for the game to read back.
 define_property!(
@@ -279,10 +290,10 @@ extern "C" fn app_open_url(_this: Id, _selector: Sel, url: Id) -> bool {
 }
 
 /// `-openURL:options:completionHandler:`: no link can be opened here, universal or not, so the
-/// handler is later told `NO` on the main queue.
+/// handler is told `NO` by the main queue, once the caller's own main queue work is done.
 extern "C" fn app_open_url_with_options(this: Id, selector: Sel, url: Id, _options: Id, handler: usize) {
     app_open_url(this, selector, url);
-    controls::call_block_later(handler, [0; 3]);
+    call_block_on_main_queue(handler, [0; 3]);
 }
 
 extern "C" fn app_scheduled_notifications(_this: Id, _selector: Sel) -> Id {

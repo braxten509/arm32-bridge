@@ -20,6 +20,7 @@ use super::notification_items::{self, retain_self_copy};
 use crate::apple::core_data::collections;
 use crate::apple::media::media;
 use crate::apple::shared::counted;
+use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs;
@@ -30,6 +31,8 @@ const OBJECT_INSTANCE_SIZE: usize = 8;
 const NOTIFICATION_ERROR_DOMAIN: &str = "UNErrorDomain";
 /// `UNErrorCodeNotificationsNotAllowed`.
 const ERROR_NOTIFICATIONS_NOT_ALLOWED: isize = 1;
+/// `UNAuthorizationOptionProvisional`.
+const OPTION_PROVISIONAL: usize = 1 << 6;
 /// `UNAuthorizationStatusDenied`.
 const AUTHORIZATION_STATUS_DENIED: isize = 1;
 /// `UNNotificationSettingDisabled`.
@@ -170,18 +173,16 @@ fn dispatch_global_one_object(handler: usize, argument: Id, release_argument: bo
     mach::dispatch_async(mach::dispatch_get_global_queue(0, 0), work);
 }
 
-extern "C" fn center_request_authorization(_this: Id, _: Sel, _options: usize, completion: usize) {
-    if completion == 0 {
-        return;
-    }
-    let copied = block_copy(completion as *mut BlockHeader) as usize;
-    let work = media::make_callback(copied, |block| {
-        let header = block as *const BlockHeader;
-        let invoke: extern "C" fn(usize, bool, Id) = unsafe { std::mem::transmute((*header).invoke) };
-        invoke(block, false, 0);
-        block_release(block as *mut BlockHeader);
-    });
-    mach::dispatch_async(mach::dispatch_get_global_queue(0, 0), work);
+/// `-requestAuthorizationWithOptions:completionHandler:` where nothing can notify: not granted. Asked for the
+/// quiet, provisional permission, Apple also says why.
+extern "C" fn center_request_authorization(_this: Id, _: Sel, options: usize, completion: usize) {
+    let error = if options & OPTION_PROVISIONAL != 0 {
+        not_allowed()
+    } else {
+        0
+    };
+    let made = if error == 0 { Vec::new() } else { vec![error] };
+    done_blocks::tell_words(completion, [0, error, 0], made);
 }
 
 extern "C" fn center_get_settings(_this: Id, _: Sel, completion: usize) {
@@ -220,8 +221,12 @@ pub(super) extern "C" fn center_set_categories(_this: Id, _: Sel, categories: Id
     }
 }
 
+/// The categories the app set. As on an iPhone none come back while it may not notify.
 extern "C" fn center_get_categories(_this: Id, _: Sel, completion: usize) {
-    let kept = {
+    let allowed = super::notification_store::on_phone() && super::notification_phone::may_notify();
+    let kept = if !allowed {
+        0
+    } else {
         let categories = CATEGORIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if *categories != 0 {
             counted::retain(*categories)

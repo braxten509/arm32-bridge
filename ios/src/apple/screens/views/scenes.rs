@@ -438,7 +438,7 @@ extern "C" fn open_url(_this: Id, _: Sel, url: Id, options: Id, completion: usiz
         runtime::send(app, open, &[url, options, completion]);
     } else {
         // Nothing opened.
-        crate::apple::screens::controls::call_block_later(completion, [0, 0, 0]);
+        crate::apple::core_data::run_loop::later::call_block_on_main_queue(completion, [0, 0, 0]);
     }
 }
 

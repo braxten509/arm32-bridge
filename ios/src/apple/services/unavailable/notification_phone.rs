@@ -426,8 +426,12 @@ extern "C" fn set_categories(this: Id, selector: Sel, categories: Id) {
 }
 
 pub(super) fn set_badge(count: i64) {
+    // A negative number leaves the badge as it was, as on an iPhone.
+    if count < 0 {
+        return;
+    }
     store::with(|store| {
-        store.badge = count.max(0);
+        store.badge = count;
         ((), true)
     });
 }

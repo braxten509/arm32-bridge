@@ -3,6 +3,8 @@
 //! Used by `super::register_late`, after the tables of `super::modern` that stand in for these classes where
 //! there is no phone. Uses the phone service "share" (`IosSharing.kt`) and `core_data`.
 //!
+//! What the initializers keep is the same everywhere, so the picker tells the same mode on a PC.
+//!
 //! The game gets copies of the chosen files in its `tmp`, also when it asked to open them where they are, so
 //! what it writes does not go back to the file the player chose.
 //!
@@ -21,7 +23,9 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-/// `UIDocumentPickerMode`: export a copy, and move.
+/// `UIDocumentPickerMode`: import a copy, open in place, export a copy, and move.
+const IMPORT: u64 = 0;
+const OPEN: u64 = 1;
 const EXPORT: u64 = 2;
 const MOVE: u64 = 3;
 const MODE: &str = "documentPickerMode";
@@ -30,11 +34,10 @@ const SHOWN: &str = "gamebridgeAnswerShown";
 const MOST_SAME_NAMES: usize = 10_000;
 
 pub(super) fn register() {
-    if !phone_share::on_phone() {
-        return;
-    }
+    let picker = runtime::class_named("UIDocumentPickerViewController");
+    let menu = runtime::class_named("UIDocumentMenuViewController");
     methods(
-        runtime::class_named("UIDocumentPickerViewController"),
+        picker,
         &[
             ("initWithDocumentTypes:inMode:", init_types as usize),
             ("initForOpeningContentTypes:", init_content_types as usize),
@@ -43,16 +46,13 @@ pub(super) fn register() {
             ("initWithURLs:inMode:", init_urls as usize),
             ("initForExportingURLs:", init_export as usize),
             ("initForExportingURLs:asCopy:", init_export_copy as usize),
-            (SHOWN, picker_shown as usize),
         ],
     );
-    methods(
-        runtime::class_named("UIDocumentMenuViewController"),
-        &[
-            ("initWithDocumentTypes:inMode:", init_types as usize),
-            (SHOWN, menu_shown as usize),
-        ],
-    );
+    methods(menu, &[("initWithDocumentTypes:inMode:", init_types as usize)]);
+    if phone_share::on_phone() {
+        methods(picker, &[(SHOWN, picker_shown as usize)]);
+        methods(menu, &[(SHOWN, menu_shown as usize)]);
+    }
 }
 
 // ----- What the initializers keep -----
@@ -76,17 +76,22 @@ extern "C" fn init_types(this: Id, _: Sel, types: Id, mode: u64) -> Id {
     this
 }
 
-extern "C" fn init_content_types(this: Id, selector: Sel, types: Id) -> Id {
+/// As `init_types`, for a list of `UTType` rather than of their names.
+fn init_kinds(this: Id, selector: Sel, types: Id, mode: u64) -> Id {
     let names: Vec<Id> = items(types)
         .into_iter()
         .map(|kind| runtime::send(kind, "identifier", &[]))
+        .filter(|&name| name != 0)
         .collect();
-    let names = collections::array_autoreleased(&names);
-    init_types(this, selector, names, 1)
+    init_types(this, selector, collections::array_autoreleased(&names), mode)
 }
 
-extern "C" fn init_content_types_copy(this: Id, selector: Sel, types: Id, _copy: u8) -> Id {
-    init_content_types(this, selector, types)
+extern "C" fn init_content_types(this: Id, selector: Sel, types: Id) -> Id {
+    init_kinds(this, selector, types, OPEN)
+}
+
+extern "C" fn init_content_types_copy(this: Id, selector: Sel, types: Id, copy: u8) -> Id {
+    init_kinds(this, selector, types, if copy & 1 != 0 { IMPORT } else { OPEN })
 }
 
 extern "C" fn init_urls(this: Id, _: Sel, urls: Id, mode: u64) -> Id {

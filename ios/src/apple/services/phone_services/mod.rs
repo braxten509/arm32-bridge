@@ -10,14 +10,37 @@
 //!
 //! # How to add a service
 //!
-//! In Kotlin write a class that implements `PhoneService` (`IosPhoneServices.kt`): its `name`, the Android
-//! `permissions` it needs, and `command` (and `now` for answers the game waits for). Add it in one line to the
-//! list in `IosPhoneServices`, and its permissions to `AndroidManifest.xml`.
+//! A service has one name, such as "share", and two halves: a Kotlin class that does the work on the phone, and
+//! Rust code in `apple` that gives the game Apple's classes. The halves talk only in words, through this module.
 //!
-//! In Rust check `offers("name")` (false: answer as a phone without that service), then use `ask` or
-//! `ask_and_wait_for_news`, and `listen("name", function)` once for news the app sends by itself. News may come
-//! on any thread: the listener moves it to where Apple would call (`run_loop::later::later` for the main thread,
-//! `done_blocks::run` for others). Before using what needs a permission, call `permission::request`.
+//! In Kotlin:
+//!
+//! 1. In a file of its own write a class that is a `PhoneService`. It is made with a `PhoneScreen` (the game's
+//!    activity and folders), and its `name` is the service's name.
+//! 2. Add it to the list in `IosPhoneServices.start` (`IosPhoneServices.kt`).
+//! 3. `command` gets what Rust sent with `ask`, `ask_with_bytes` or `ask_and_wait_for_news`, on the screen's
+//!    thread. `now` gets what Rust sent with `ask_now`, on the game's thread: answer at once, nothing slow.
+//! 4. A `request` other than 0 is owed exactly one `screen.news(name, request, event, words)`; the event
+//!    "cancelled" means there is no answer. News that nobody asked for goes out with request 0.
+//! 5. To open another activity for an answer, use `screen.startForResult` and take the answer in
+//!    `activityResult`.
+//! 6. List the Android permissions it needs in `permissions` and in `AndroidManifest.xml`. The host answers the
+//!    commands "permission" and "allowed" itself.
+//!
+//! In Rust:
+//!
+//! 1. In the kit's `register`, first put in the answers of a phone without the service, then, only when
+//!    `offers(name)`, put your own methods over them. The app has told its services before `register` runs.
+//! 2. When `ask_and_wait_for_news` returns `false`, its function never runs: answer the game yourself. When the
+//!    function gets `None`, the request was cancelled.
+//! 3. For news with request 0, call `listen(name, function)` once, with a plain `fn(&News)`. News that came
+//!    before is kept for it.
+//! 4. News comes on any thread. Don't message the game's objects there: move first, with
+//!    `core_data::run_loop::later::later` (the main thread) or `shared::done_blocks::run` (another queue).
+//! 5. Before using what needs a permission, call `permission::request`: it asks the player once for each game.
+//!
+//! A word can't hold U+001F, which stands between words: Rust turns it into a space, Kotlin code must not send
+//! it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
