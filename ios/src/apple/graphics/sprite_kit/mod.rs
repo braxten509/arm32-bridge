@@ -68,7 +68,6 @@ mod warp_and_reach;
 
 pub(crate) use overlay::{change_overlay, draw_overlay, step_overlay, touch_overlay};
 pub(crate) use physics::PIXELS_PER_METER;
-pub(crate) use physics_fields::swirl_at;
 pub(crate) use physics_shapes::{edges_of, metres, solid_of, BodyShape};
 pub(crate) use saved_files::{open_scene, scene_file};
 pub(crate) use texture::picture_of_texture;

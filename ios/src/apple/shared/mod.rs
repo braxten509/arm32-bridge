@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: 32-bit bridge hooks (`bridge_hooks`), reference counting (`counted`),
 //! simple classes written as tables (`described`), blocks called on another thread (`done_blocks`), the counts of the game's own objects
-//! (`game_objects`), copied handler blocks (`handler_blocks`) and the
+//! (`game_objects`), copied handler blocks (`handler_blocks`), shared rotating simplex noise (`noise_field`), and the
 //! `NSObject` root (`object`).
 //!
 //! Then shared property storage (`properties`), auto-generated SDK constants (`sdk_constants`),
@@ -27,6 +27,7 @@ pub mod done_blocks;
 pub mod game_objects;
 pub mod handler_blocks;
 pub mod held;
+pub(crate) mod noise_field;
 pub mod object;
 pub mod object_tally;
 pub(crate) mod per_object;

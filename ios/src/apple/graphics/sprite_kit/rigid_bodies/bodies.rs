@@ -110,10 +110,15 @@ impl Body {
         }
     }
 
-    /// Notes how long it has been calm; a moving one starts again.
+    /// Notes how long it has been calm; a moving one starts again. Apple adds the steps up in 32-bit
+    /// numbers, so half a second takes 61 steps of 1/120 and not 60.
     pub fn count_calm(&mut self, step: f64) {
         let calm = super::vectors::length(self.velocity) <= CALM_SPEED && self.spin.abs() <= CALM_SPIN;
-        self.calm_for = if calm { self.calm_for + step } else { 0.0 };
+        self.calm_for = if calm {
+            f64::from(self.calm_for as f32 + step as f32)
+        } else {
+            0.0
+        };
     }
 
     pub fn wake(&mut self) {

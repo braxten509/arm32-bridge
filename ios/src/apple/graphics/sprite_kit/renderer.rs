@@ -95,9 +95,8 @@ extern "C" fn renderer_update_at_time(this: Id, _selector: Sel, current_time: f6
     }
     let previous = property_get(this, "lastTime").map(f64::from_bits);
     property_set(this, "lastTime", current_time.to_bits());
-    let delta = previous
-        .map(|last| (current_time - last).max(0.0))
-        .unwrap_or(1.0 / 60.0);
+    // As on Apple, the first update only sets the clock: no time has passed yet.
+    let delta = previous.map_or(0.0, |last| (current_time - last).max(0.0));
     run_scene_frame(scene, current_time, delta);
 }
 

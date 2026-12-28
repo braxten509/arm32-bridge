@@ -1,7 +1,7 @@
 //! What moves and stops a 3D scene's particles: forces, damping, death compaction, and collider bounces.
 //!
 //! Used by `super::particles`. Uses `super::{body_shapes, force_fields, geometry, math, node, particle_settings,
-//! particles, physics, physics_world, solid_bodies}`, `crate::apple::core_data::collections` and
+//! particles, physics, physics_world, solid_bodies, world_step}`, `crate::apple::core_data::collections` and
 //! `crate::apple_objects::runtime`.
 //!
 //! Measured on Apple's: floors and spheres use analytic outward normals, while box and mesh colliders test both
@@ -26,6 +26,7 @@ use super::particles::Particle;
 use super::physics::body_snapshot;
 use super::physics_world::gravity_of;
 use super::solid_bodies::{ray, Place, Shape, Strike, Vector};
+use super::world_step::world_time;
 use crate::apple::core_data::collections;
 use crate::apple_objects::runtime::{self, Id};
 
@@ -69,6 +70,8 @@ pub(super) struct Wall {
 pub(super) struct Around {
     gravity: ScnVector3,
     fields: Vec<Field>,
+    /// How long the world has run, for fields that change with time.
+    time: f64,
 }
 
 /// The first thing a particle bumped into: where, and the contact normal, in simulation space.
@@ -85,6 +88,7 @@ pub(super) fn around_of(root: Id, world: Id) -> Around {
     Around {
         gravity: gravity_of(world),
         fields: fields_among(root),
+        time: world_time(world),
     }
 }
 
@@ -142,7 +146,12 @@ pub(super) fn move_and_pull(
                 charge: f64::from(particle.charge),
                 category: usize::MAX,
             };
-            let more = pull_of_fields(&around.fields, &pulled, matrix4_transform_point(place, particle.at));
+            let more = pull_of_fields(
+                &around.fields,
+                &pulled,
+                matrix4_transform_point(place, particle.at),
+                around.time,
+            );
             pull = vector3_add(pull, matrix4_transform_direction(back, more));
         }
         let damped = vector3_scale(particle.velocity, slower);

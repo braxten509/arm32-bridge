@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use super::bridge::RetainedBlock;
 use super::node::{read_node, with_node_mut};
+use super::physics_engine::world_time;
 use super::physics_fields::pull_at;
 use super::texture::{change_texture, make_texture_of_class, texture_state};
 use super::{physics_world, OBJECT_INSTANCE_SIZE};
@@ -385,6 +386,6 @@ extern "C" fn grid_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn fields_at(this: Id, _: Sel, place: Vector) -> Vector {
     let [x, y, _, _] = numbers(place).map(f64::from);
-    let pull = pull_at(physics_world::scene_of(this), x, y);
+    let pull = pull_at(physics_world::scene_of(this), x, y, world_time(this));
     vector([pull.x as f32, pull.y as f32, 0.0, 0.0])
 }

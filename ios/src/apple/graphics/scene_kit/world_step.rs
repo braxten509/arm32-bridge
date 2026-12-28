@@ -43,17 +43,38 @@ struct Running {
     memory: Memory,
     kept: HashMap<Id, Kept>,
     joints: HashMap<Id, Jointed>,
+    elapsed: f64,
 }
 
 static RUNNING: Mutex<Option<HashMap<Id, Running>>> = Mutex::new(None);
+/// Elapsed simulation time per world, kept readable while a step is running.
+static STEP_TIMES: Mutex<Option<HashMap<Id, f64>>> = Mutex::new(None);
 
 fn running() -> MutexGuard<'static, Option<HashMap<Id, Running>>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Returns the elapsed physics simulation time for `world`, in seconds.
+pub(super) fn world_time(world: Id) -> f64 {
+    STEP_TIMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&world))
+        .copied()
+        .unwrap_or(0.0)
+}
+
 pub(super) fn forget(world: Id) {
     if let Some(running) = running().as_mut() {
         running.remove(&world);
+    }
+    if let Some(table) = STEP_TIMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        table.remove(&world);
     }
 }
 
@@ -83,12 +104,27 @@ pub(super) fn run(world: Id, nodes: &[(Id, Id)], around: &Around, seconds: f64) 
         .get_or_insert_with(HashMap::new)
         .remove(&world)
         .unwrap_or_default();
+    own.memory.whole_step = around.longest;
+    // Steps of the same length, so that a screen of any speed shows even motion.
+    let steps = (seconds / around.longest.max(1e-4) - 0.01).ceil().clamp(1.0, 20.0);
+    let step_seconds = seconds / steps;
+    let first_time = own.elapsed + step_seconds;
     let states: Vec<BodyState> = nodes.iter().map(|&(_, body)| body_snapshot(body)).collect();
-    let mut bodies: Vec<Body> = nodes
-        .iter()
-        .zip(&states)
-        .map(|(&(node, body), state)| taken_in((node, body), state, own.kept.get(&body), around, seconds))
-        .collect();
+    let mut bodies = Vec::with_capacity(nodes.len());
+    let mut base_pulls = Vec::with_capacity(nodes.len());
+    for (&(node, body), state) in nodes.iter().zip(&states) {
+        let (solid, base_pull) = taken_in((node, body), state, own.kept.get(&body), around, seconds, first_time);
+        bodies.push(solid);
+        base_pulls.push(base_pull);
+    }
+    let charges: Vec<f64> = if around.fields.is_empty() {
+        Vec::new()
+    } else {
+        nodes
+            .iter()
+            .map(|&(_, body)| property_get(body, "charge").map_or(0.0, f64::from_bits))
+            .collect()
+    };
     let mut rides = vehicles::rides(around.behaviors, nodes);
     let mut links = joints::links(around.behaviors, nodes, &bodies, &mut own.joints);
     let linked: HashSet<(usize, usize)> = links
@@ -113,14 +149,20 @@ pub(super) fn run(world: Id, nodes: &[(Id, Id)], around: &Around, seconds: f64) 
             Pairing::Ignore
         }
     };
-    own.memory.whole_step = around.longest;
-    // Steps of the same length, so that a screen of any speed shows even motion.
-    let steps = (seconds / around.longest.max(1e-4) - 0.01).ceil().clamp(1.0, 20.0);
     let bumps = (0..steps as usize)
-        .map(|_| {
+        .map(|step_index| {
+            own.elapsed += step_seconds;
+            STEP_TIMES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(world, own.elapsed);
+            if step_index > 0 && !around.fields.is_empty() {
+                apply_step_fields(&mut bodies, &states, &base_pulls, &charges, around.fields, own.elapsed);
+            }
             let carries = |car: usize, other: usize| hits(&states[car], &states[other]);
-            vehicles::drive(&mut rides, &mut bodies, &carries, seconds / steps);
-            let meetings = step(&mut bodies, &mut links, &mut own.memory, seconds / steps, &pairing);
+            vehicles::drive(&mut rides, &mut bodies, &carries, step_seconds);
+            let meetings = step(&mut bodies, &mut links, &mut own.memory, step_seconds, &pairing);
             let heard = meetings
                 .into_iter()
                 .filter(|meeting| is_heard(meeting.first, meeting.second));
@@ -173,7 +215,45 @@ pub(super) fn falls(state: &BodyState) -> bool {
     state.body_type == BODY_DYNAMIC && state.mass > 1e-12 && state.mass.is_finite()
 }
 
-fn taken_in((node, body): (Id, Id), state: &BodyState, kept: Option<&Kept>, around: &Around, seconds: f64) -> Body {
+fn apply_step_fields(
+    bodies: &mut [Body],
+    states: &[BodyState],
+    base_pulls: &[Vector],
+    charges: &[f64],
+    fields: &[Field],
+    time: f64,
+) {
+    for (((solid, state), &base_pull), &charge) in bodies.iter_mut().zip(states).zip(base_pulls).zip(charges) {
+        if solid.ease <= 0.0 {
+            continue;
+        }
+        let pulled = Pulled {
+            velocity: narrow(solid.speed),
+            mass: state.mass,
+            charge,
+            category: state.category_bit_mask,
+        };
+        let extra = wide(pull_of_fields(fields, &pulled, narrow(solid.place.at), time));
+        let combined = base_pull + extra;
+        solid.pull = if combined.is_finite() {
+            combined
+        } else {
+            Vector::default()
+        };
+        if extra != Vector::default() {
+            solid.quiet = 0.0;
+        }
+    }
+}
+
+fn taken_in(
+    (node, body): (Id, Id),
+    state: &BodyState,
+    kept: Option<&Kept>,
+    around: &Around,
+    seconds: f64,
+    first_time: f64,
+) -> (Body, Vector) {
     let matrix = node_world_matrix(node);
     let offset = mass_offset_of(body);
     let stays = kept.filter(|kept| kept.matrix.values == matrix.values);
@@ -210,6 +290,7 @@ fn taken_in((node, body): (Id, Id), state: &BodyState, kept: Option<&Kept>, arou
         quiet: if stays.is_some() { 1.0 } else { 0.0 },
         shape,
     };
+    let mut base_pull = Vector::default();
     if is_falling {
         let same = stays.filter(|kept| {
             let is_pushed = state.accumulated_force != VECTOR3_ZERO
@@ -220,7 +301,7 @@ fn taken_in((node, body): (Id, Id), state: &BodyState, kept: Option<&Kept>, arou
         });
         solid.quiet = same.map_or(0.0, |kept| kept.quiet);
         let scale = place_and_scale(matrix).1;
-        push(&mut solid, body, state, around, scale);
+        base_pull = push(&mut solid, body, state, around, scale, first_time);
         // Other weights and fields wake a body.
         if kept.is_none_or(|kept| kept.pull != solid.pull) {
             solid.quiet = 0.0;
@@ -237,11 +318,11 @@ fn taken_in((node, body): (Id, Id), state: &BodyState, kept: Option<&Kept>, arou
             solid.place = kept.place;
         }
     }
-    solid
+    (solid, base_pull)
 }
 
 /// Gives a body that falls its weight, its speed and everything that pulls at it.
-fn push(solid: &mut Body, body: Id, state: &BodyState, around: &Around, scale: Vector) {
+fn push(solid: &mut Body, body: Id, state: &BodyState, around: &Around, scale: Vector, time: f64) -> Vector {
     let ease = 1.0 / state.mass;
     let inertia = match inertia_given(body) {
         Some(given) => wide(given),
@@ -271,10 +352,11 @@ fn push(solid: &mut Body, body: Id, state: &BodyState, around: &Around, scale: V
             torque += twist;
         }
     }
-    let mut pull = force * ease;
+    let mut base_pull = force * ease;
     if state.affected_by_gravity {
-        pull += wide(around.gravity);
+        base_pull += wide(around.gravity);
     }
+    let mut pull = base_pull;
     if !around.fields.is_empty() {
         let pulled = Pulled {
             velocity: state.velocity,
@@ -282,7 +364,7 @@ fn push(solid: &mut Body, body: Id, state: &BodyState, around: &Around, scale: V
             charge: property_get(body, "charge").map_or(0.0, f64::from_bits),
             category: state.category_bit_mask,
         };
-        pull += wide(pull_of_fields(around.fields, &pulled, narrow(solid.place.at)));
+        pull += wide(pull_of_fields(around.fields, &pulled, narrow(solid.place.at), time));
     }
     let [move_parts, spin_parts] = factors(body).map(wide);
     let spin = spin_of(state.angular_velocity) + turned_by(turned);
@@ -300,6 +382,7 @@ fn push(solid: &mut Body, body: Id, state: &BodyState, around: &Around, scale: V
             real(body, "angularRestingThreshold", 0.1),
         )
     });
+    base_pull
 }
 
 // ----- Handing back -----

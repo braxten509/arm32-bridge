@@ -11,7 +11,8 @@
 use super::behaviors::{add_item_methods, change, read, Kind};
 use super::{regions, sound, sound_point};
 use crate::apple::graphics::geometry::Point;
-use crate::apple::graphics::sprite_kit::{swirl_at, Vector, PIXELS_PER_METER};
+use crate::apple::graphics::sprite_kit::{Vector, PIXELS_PER_METER};
+use crate::apple::shared::noise_field::plane_swirl_at;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -97,10 +98,18 @@ impl Field {
         if !regions::holds(self.region, reach) {
             return none;
         }
+        if !(body.at.x.is_finite() && body.at.y.is_finite()) {
+            return none;
+        }
         let far = out.x.hypot(out.y);
         let unit = if far > 0.0 { out * (1.0 / far) } else { none };
-        let weaker = far.max(self.least_radius / POINTS).powf(-self.falloff);
-        let strength = self.strength * if self.falloff == 0.0 { 1.0 } else { weaker };
+        let strength = if !self.strength.is_finite() || self.strength == 0.0 {
+            0.0
+        } else if self.falloff == 0.0 {
+            self.strength
+        } else {
+            self.strength * far.max(self.least_radius / POINTS).powf(-self.falloff)
+        };
         let lighter = if body.mass > 0.0 { 1.0 / body.mass } else { 0.0 };
         let velocity = body.velocity;
         let speed = velocity.x.hypot(velocity.y);
@@ -108,15 +117,30 @@ impl Field {
             x: self.direction.x,
             y: self.direction.y,
         };
-        let swirl = || swirl_at(out, self.smoothness, time * self.animation_speed);
+        let swirl = || {
+            let (force_x, force_y) = plane_swirl_at(out.x, out.y, self.smoothness, time * self.animation_speed);
+            Vector { x: force_x, y: force_y }
+        };
         match self.way {
             Way::Drag => velocity * -(strength * speed * lighter).min(1.0 / body.seconds),
             Way::Vortex => Vector { x: -unit.y, y: unit.x } * (strength * lighter * lighter),
             Way::RadialGravity => unit * -strength,
             Way::LinearGravity => direction * strength,
             Way::Velocity => (direction - velocity) * (1.0 / body.seconds),
-            Way::Noise => swirl() * (strength * lighter),
-            Way::Turbulence => swirl() * (strength * speed * speed),
+            Way::Noise => {
+                if strength == 0.0 {
+                    none
+                } else {
+                    swirl() * (strength * lighter)
+                }
+            }
+            Way::Turbulence => {
+                if strength == 0.0 || speed == 0.0 {
+                    none
+                } else {
+                    swirl() * (strength * speed * speed)
+                }
+            }
             Way::Spring => unit * (-strength * far * lighter),
             Way::Electric => unit * (strength * body.charge * lighter),
             Way::Magnetic => {

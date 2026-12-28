@@ -1,8 +1,8 @@
 //! `SCNPhysicsField`: forces that pull at the bodies around a node.
 //!
-//! Used by `super::register`, and by `super::{physics_world, particles}` once a step. Uses
+//! Used by `super::register`, and by `super::{physics_world, world_step, particles}` once a step. Uses
 //! `super::{joints, math, node, node_hierarchy}`,
-//! `crate::apple::shared` and `crate::apple_objects::runtime`.
+//! `crate::apple::shared` (including `noise_field`) and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: the class, its vectors, `Field` and `pull_of_fields`, and the methods.
 
@@ -18,6 +18,7 @@ use super::node_hierarchy::collect_subtree_nodes;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Flag, Real, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
+use crate::apple::shared::noise_field::rotating_simplex_force;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -49,6 +50,8 @@ const CLASSES: &[Described] = &[Described {
         ("usesEllipsoidalExtent", Flag(false)),
         ("scope", Whole(0)),
         ("categoryBitMask", Whole(-1)),
+        ("smoothness", Real(0.0)),
+        ("animationSpeed", Real(0.0)),
     ],
     ..BARE
 }];
@@ -126,6 +129,8 @@ pub(super) struct Field {
     strength: f32,
     falloff: f32,
     least: f32,
+    smoothness: f64,
+    animation_speed: f64,
 }
 
 /// What a field pulls at.
@@ -151,7 +156,15 @@ fn read_field((node, field): (Id, Id)) -> Option<Field> {
         return None;
     }
     let world = node_world_matrix(node);
-    let number = |key, usual: f64| property_get(field, key).map_or(usual, f64::from_bits) as f32;
+    let wide_number = |key, usual: f64| {
+        let value = property_get(field, key).map_or(usual, f64::from_bits);
+        if value.is_finite() {
+            value
+        } else {
+            usual
+        }
+    };
+    let number = |key, usual: f64| wide_number(key, usual) as f32;
     let flag = |key| property_get(field, key).is_some_and(|value| value != 0);
     let offset = read(field, OFFSET, VECTOR3_ZERO);
     Some(Field {
@@ -168,11 +181,16 @@ fn read_field((node, field): (Id, Id)) -> Option<Field> {
         strength: number("strength", 1.0),
         falloff: number("falloffExponent", 0.0),
         least: number("minimumDistance", 1e-6).max(1e-6),
+        smoothness: wide_number("smoothness", 0.0),
+        animation_speed: wide_number("animationSpeed", 0.0),
     })
 }
 
 /// How much faster the fields make something at this place in a second.
-pub(super) fn pull_of_fields(fields: &[Field], pulled: &Pulled, at: ScnVector3) -> ScnVector3 {
+pub(super) fn pull_of_fields(fields: &[Field], pulled: &Pulled, at: ScnVector3, time: f64) -> ScnVector3 {
+    if !(at.x.is_finite() && at.y.is_finite() && at.z.is_finite()) {
+        return VECTOR3_ZERO;
+    }
     let mut whole = VECTOR3_ZERO;
     for field in fields.iter().filter(|field| field.mask & pulled.category != 0) {
         let inside = vector3_sub(matrix4_transform_point(field.back, at), field.offset);
@@ -188,7 +206,7 @@ pub(super) fn pull_of_fields(fields: &[Field], pulled: &Pulled, at: ScnVector3) 
         if beyond != field.outside {
             continue;
         }
-        let pull = pull_of(field, pulled, at);
+        let pull = pull_of(field, pulled, at, time);
         if field.exclusive {
             return pull;
         }
@@ -197,7 +215,15 @@ pub(super) fn pull_of_fields(fields: &[Field], pulled: &Pulled, at: ScnVector3) 
     whole
 }
 
-fn pull_of(field: &Field, pulled: &Pulled, at: ScnVector3) -> ScnVector3 {
+fn pull_of(field: &Field, pulled: &Pulled, at: ScnVector3, time: f64) -> ScnVector3 {
+    let base_strength = if field.strength.is_finite() {
+        field.strength
+    } else {
+        0.0
+    };
+    if base_strength == 0.0 {
+        return VECTOR3_ZERO;
+    }
     let away = vector3_sub(at, field.middle);
     let far = vector3_length(away);
     let out = if far > 1e-6 {
@@ -205,30 +231,53 @@ fn pull_of(field: &Field, pulled: &Pulled, at: ScnVector3) -> ScnVector3 {
     } else {
         VECTOR3_ZERO
     };
-    let strength = field.strength * far.max(field.least).powf(-field.falloff);
+    let strength = if field.falloff == 0.0 {
+        base_strength
+    } else {
+        base_strength * far.max(field.least).powf(-field.falloff)
+    };
     let (charge, lighter) = (pulled.charge as f32, (1.0 / pulled.mass.max(1e-6)) as f32);
     match field.kind {
         // No more than stops a body, whatever strength the game gives.
         DRAG => vector3_scale(pulled.velocity, -strength.min(MOST_DRAG)),
-        VORTEX => vector3_scale(vector3_cross(field.way, out), strength),
+        VORTEX => {
+            let tangent = vector3_cross(field.way, away);
+            let tangent_length = vector3_length(tangent);
+            if tangent_length > 1e-6 {
+                vector3_scale(tangent, (strength * far) / tangent_length)
+            } else {
+                VECTOR3_ZERO
+            }
+        }
         RADIAL => vector3_scale(out, -strength),
         LINEAR => vector3_scale(field.way, strength),
         SPRING => vector3_scale(out, -strength * far),
         ELECTRIC => vector3_scale(out, strength * charge * lighter),
         MAGNETIC => vector3_scale(vector3_cross(pulled.velocity, field.way), strength * charge * lighter),
-        NOISE => vector3_scale(swirl(at), strength),
-        TURBULENCE => vector3_scale(swirl(at), strength * vector3_length(pulled.velocity)),
+        NOISE => noise_pull(at, field, f64::from(base_strength) * f64::from(lighter), time),
+        TURBULENCE => {
+            let speed = vector3_length(pulled.velocity);
+            if speed == 0.0 {
+                VECTOR3_ZERO
+            } else {
+                noise_pull(at, field, f64::from(base_strength) * f64::from(speed), time)
+            }
+        }
         _ => VECTOR3_ZERO,
     }
 }
 
-/// A direction that changes smoothly from place to place.
-fn swirl(at: ScnVector3) -> ScnVector3 {
-    let wave = |one: f32, other: f32, shift: f32| ((one * 1.7 + shift).sin() + (other * 2.3 - shift).cos()) * 0.5;
+/// Evaluates Apple's 3D rotating simplex noise at world coordinates `at` without falloff.
+fn noise_pull(at: ScnVector3, field: &Field, scale: f64, time: f64) -> ScnVector3 {
+    let force = rotating_simplex_force(
+        [f64::from(at.x), f64::from(at.y), f64::from(at.z)],
+        field.smoothness,
+        time * field.animation_speed,
+    );
     ScnVector3 {
-        x: wave(at.y, at.z, 0.3),
-        y: wave(at.z, at.x, 1.9),
-        z: wave(at.x, at.y, 4.1),
+        x: (force[0] * scale) as f32,
+        y: (force[1] * scale) as f32,
+        z: (force[2] * scale) as f32,
     }
 }
 
@@ -253,12 +302,27 @@ macro_rules! field_makers {
 field_makers!(drag: DRAG, vortex: VORTEX, radial: RADIAL, linear: LINEAR, spring: SPRING, electric: ELECTRIC,
     magnetic: MAGNETIC);
 
-extern "C" fn noise(class: Class, _: Sel, _smoothness: f64, _speed: f64) -> Id {
-    made(class, NOISE)
+fn finite_real(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
 }
 
-extern "C" fn turbulence(class: Class, _: Sel, _smoothness: f64, _speed: f64) -> Id {
-    made(class, TURBULENCE)
+fn changing(class: Class, kind: u64, smoothness: f64, speed: f64) -> Id {
+    let field = made(class, kind);
+    property_set(field, "smoothness", finite_real(smoothness).to_bits());
+    property_set(field, "animationSpeed", finite_real(speed).to_bits());
+    field
+}
+
+extern "C" fn noise(class: Class, _: Sel, smoothness: f64, speed: f64) -> Id {
+    changing(class, NOISE, smoothness, speed)
+}
+
+extern "C" fn turbulence(class: Class, _: Sel, smoothness: f64, speed: f64) -> Id {
+    changing(class, TURBULENCE, smoothness, speed)
 }
 
 extern "C" fn node_field(this: Id, _: Sel) -> Id {

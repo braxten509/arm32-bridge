@@ -38,12 +38,32 @@ const MOVED: f64 = 1e-6;
 
 /// What each world keeps between frames, with its leftover sub-step time and the gravity it had.
 static MEMORIES: Mutex<Option<HashMap<Id, (Memory, f64, Vector)>>> = Mutex::new(None);
+/// Current elapsed simulation time per world, kept readable while a step is running.
+static STEP_TIMES: Mutex<Option<HashMap<Id, f64>>> = Mutex::new(None);
 
 type Pair = (Id, Id);
+
+/// Returns the elapsed physics simulation time for `world`, in seconds.
+pub(super) fn world_time(world: Id) -> f64 {
+    STEP_TIMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(&world))
+        .copied()
+        .unwrap_or(0.0)
+}
 
 /// Forgets a world that is gone.
 pub(super) fn forget_world(world: Id) {
     if let Some(map) = MEMORIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        map.remove(&world);
+    }
+    if let Some(map) = STEP_TIMES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
@@ -91,8 +111,7 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
     let next_leftover = total - steps as f64 * small;
 
     let nodes = nodes_with_bodies(scene);
-    let fields = fields_of(scene, memory.time);
-    memory.time += steps as f64 * small;
+    let fields = fields_of(scene);
     let (mut bodies, felt) = bodies_of(&nodes, gravity, !fields.is_empty());
     if gravity != old_gravity {
         bodies.iter_mut().for_each(Body::wake);
@@ -101,8 +120,14 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
     let mut touches: HashMap<Pair, PhysicsContactState> = HashMap::new();
     let mut touched_by: HashMap<Id, Vec<Id>> = HashMap::new();
     for _ in 0..steps {
+        memory.time += small;
+        STEP_TIMES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(world, memory.time);
         for felt in &felt {
-            felt.feel(&mut bodies[felt.index], &fields, small);
+            felt.feel(&mut bodies[felt.index], &fields, small, memory.time);
         }
         for touching in step(&mut bodies, &mut joints, &mut memory, small) {
             note_touch(&bodies, &touching, &mut touches, &mut touched_by);
@@ -290,7 +315,7 @@ impl Felt {
     }
 
     /// Sets the body's pull for a small step; an exclusive field does it alone, without gravity.
-    fn feel(&self, body: &mut Body, fields: &[Field], seconds: f64) {
+    fn feel(&self, body: &mut Body, fields: &[Field], seconds: f64, time: f64) {
         let at = body.middle * PIXELS_PER_METER;
         let pulled = Pulled {
             at: body.middle,
@@ -302,7 +327,7 @@ impl Felt {
         };
         body.pull = self.pull;
         for field in fields {
-            let Some(pull) = field.pull(&pulled, Point { x: at.x, y: at.y }) else {
+            let Some(pull) = field.pull(&pulled, Point { x: at.x, y: at.y }, time) else {
                 continue;
             };
             if pull != Vector::default() {
