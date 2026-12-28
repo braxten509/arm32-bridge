@@ -101,6 +101,9 @@ fn system_version_replacement(path: &str) -> Option<CString> {
 // Here the game reads copies of those two files with one line added that
 // sets the limit to the phone screen's top rate (IOS_SCREEN_HZ). The game's
 // own files stay as they are.
+//
+// A game's settings in the app may add one more command (IOS_UNREAL_COMMAND),
+// so a fix for one game needs nothing about that game here.
 
 fn screen_refresh_rate() -> Option<u32> {
     let rate = std::env::var("IOS_SCREEN_HZ").ok()?.trim().parse::<f32>().ok()?;
@@ -109,12 +112,30 @@ fn screen_refresh_rate() -> Option<u32> {
         .then(|| rate.round() as u32)
 }
 
+/// The console commands we add to the game's own, empty when there are none.
+fn added_commands() -> Vec<String> {
+    let frame_limit = screen_refresh_rate().map(|refresh_rate| {
+        format!(
+            "Set Engine MaxSmoothedFrameRate {}",
+            refresh_rate.saturating_add(FRAME_RATE_HEADROOM_HZ)
+        )
+    });
+    let from_settings = std::env::var("IOS_UNREAL_COMMAND")
+        .ok()
+        .map(|command| command.trim().to_string())
+        .filter(|command| !command.is_empty());
+    frame_limit.into_iter().chain(from_settings).collect()
+}
+
 fn unreal_replacement(path: &str) -> Option<CString> {
     let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
     if !path.ends_with(COMMAND_LINE) && name != OUR_COMMANDS {
         return None;
     }
-    let refresh_rate = screen_refresh_rate()?;
+    let commands = added_commands();
+    if commands.is_empty() {
+        return None;
+    }
     if name == OUR_COMMANDS && GAME_COMMANDS.lock().unwrap().is_none() {
         // Asked for before the command line was read: not ours yet.
         return None;
@@ -125,9 +146,9 @@ fn unreal_replacement(path: &str) -> Option<CString> {
         return made.clone();
     }
     let made = if name == OUR_COMMANDS {
-        commands_copy(path, refresh_rate)
+        commands_copy(path, &commands)
     } else {
-        command_line_copy(path, refresh_rate)
+        command_line_copy(path)
     };
     copies.insert(path.to_string(), made.clone());
     made
@@ -168,7 +189,7 @@ fn settings_replacement(path: &str) -> Option<CString> {
 
 /// The game's command line with its -exec= pointing at our command file.
 /// Only when the game has one: a path it merely tries stays missing.
-fn command_line_copy(path: &str, refresh_rate: u32) -> Option<CString> {
+fn command_line_copy(path: &str) -> Option<CString> {
     let original = std::fs::read(path).ok()?;
     let (encoding, text) = decode(&original);
     let (first, rest) = match text.split_once('\n') {
@@ -182,17 +203,15 @@ fn command_line_copy(path: &str, refresh_rate: u32) -> Option<CString> {
         None => first,
     };
     let game_commands = game_commands.map(|name| name.replace('\\', "/")).unwrap_or_default();
-    crate::log!(
-        "Unreal frame limit: set to the screen's {refresh_rate} Hz (the game's own commands: {game_commands:?})"
-    );
+    crate::log!("Unreal commands: ours are added to the game's own ({game_commands:?})");
     *GAME_COMMANDS.lock().unwrap() = Some(game_commands);
     write_copy(path, &encode(encoding, &line))
 }
 
-/// The game's command file with our frame limit added. The game may look
+/// The game's command file with our commands added. The game may look
 /// in more than one folder; only where its own file is (or anywhere, when
 /// it has none) does it find the copy, so the others stay missing as before.
-fn commands_copy(path: &str, refresh_rate: u32) -> Option<CString> {
+fn commands_copy(path: &str, commands: &[String]) -> Option<CString> {
     let game_commands = GAME_COMMANDS.lock().unwrap().clone()?;
     let folder = path.rsplit_once('/').map_or(".", |(folder, _)| folder);
     let original = if game_commands.is_empty() {
@@ -206,17 +225,13 @@ fn commands_copy(path: &str, refresh_rate: u32) -> Option<CString> {
         match std::fs::read(&own) {
             Ok(original) => original,
             Err(error) => {
-                crate::log!("Unreal frame limit: the game's commands {own} can't be read ({error}); left alone there");
+                crate::log!("Unreal commands: the game's commands {own} can't be read ({error}); left alone there");
                 return None;
             }
         }
     };
-    let line = format!(
-        "Set Engine MaxSmoothedFrameRate {}",
-        refresh_rate.saturating_add(FRAME_RATE_HEADROOM_HZ)
-    );
-    crate::log!("Unreal frame limit: the game reads its commands from {folder} with \"{line}\" added");
-    write_copy(path, &append_line(original, &line))
+    crate::log!("Unreal commands: the game reads its commands from {folder} with {commands:?} added");
+    write_copy(path, &append_line(original, &commands.join("\r\n")))
 }
 
 /// Text as UE3 reads it: UTF-16 when it starts with a byte order mark,

@@ -18,16 +18,22 @@ import java.io.File
  * the phone are always on (the iPhone layer's default), so they aren't a setting.
  */
 object GameSettings {
-    /** A setting: its key in the file, what the box shows, and the switches it turns on. */
+    /**
+     * A setting: its key in the file, what the box shows, and the switches it turns on.
+     *
+     * It starts on for the games in `onFor`. With `onlyThere` the other games don't have it at all.
+     */
     class Setting(
         val key: String,
         val title: String,
         val description: String,
         val env: String,
         val onFor: Set<String>,
+        val onlyThere: Boolean = false,
     )
 
     private const val SPELLCRAFT = "com.appyentertainment.spellcraft"
+    private const val INFINITY_BLADE_3 = "com.chairentertainment.IB3"
 
     val settings =
         listOf(
@@ -38,7 +44,20 @@ object GameSettings {
                 "IOS_ANIM_LEAD=1;IOS_ANIM_LEAD_EXTRA_MS=8",
                 setOf(SPELLCRAFT),
             ),
+            // Opening a menu, the game puts scenery pictures away in a list its own memory clean-up can't see,
+            // and crashes on closing the menu if one was cleaned up meanwhile. With no kinds allowed, none go away.
+            Setting(
+                "menu_crash_fix",
+                "Menu crash fix",
+                "Stops a crash that can happen when you close a menu.",
+                "IOS_UNREAL_COMMAND=Set SwordEngine UnloadableTextureGroups ()",
+                setOf(INFINITY_BLADE_3),
+                onlyThere = true,
+            ),
         )
+
+    /** The settings the game has. */
+    fun settingsFor(id: String): List<Setting> = settings.filter { !it.onlyThere || id in it.onFor }
 
     /** The file of the game with CFBundleIdentifier `id`; null for an id that isn't a plain name. */
     private fun file(
@@ -68,7 +87,7 @@ object GameSettings {
         id: String,
     ): Map<String, Boolean> {
         val saved = saved(root, id)
-        return settings.associate { it.key to (saved[it.key] ?: (id in it.onFor)) }
+        return settingsFor(id).associate { it.key to (saved[it.key] ?: (id in it.onFor)) }
     }
 
     /** Turns a setting on or off for the game. */
@@ -90,6 +109,6 @@ object GameSettings {
         id: String,
     ): String {
         val on = choices(root, id)
-        return settings.filter { on[it.key] == true }.joinToString(";") { it.env }
+        return settingsFor(id).filter { on[it.key] == true }.joinToString(";") { it.env }
     }
 }

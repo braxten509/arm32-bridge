@@ -238,7 +238,7 @@ internal fun MainActivity.SettingsDialog(
         title = { Text("${game.label} settings", color = Color(0xFFE8E8EE)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                for (item in GameSettings.settings) {
+                for (item in GameSettings.settingsFor(game.packageName)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(item.title, color = Color(0xFFE8E8EE), fontSize = 15.sp)
