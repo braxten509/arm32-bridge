@@ -12,7 +12,7 @@
 use super::{answer_later, offline_error};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{EmptyList, Itself, Nothing, Whole as WholeAnswer};
+use crate::apple::shared::described::Answer::{EmptyList, Itself, Nothing, Real as RealAnswer, Whole as WholeAnswer};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak, Whole};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
@@ -59,7 +59,16 @@ const EXTENSIONS: &[Described] = &[
     },
     Described {
         name: "GKLeaderboard",
-        properties: &[("activityProperties", Copied), ("leaderboardDescription", Copied)],
+        properties: &[
+            ("activityProperties", Copied),
+            ("leaderboardDescription", Copied),
+            ("activityIdentifier", Copied),
+        ],
+        of_object: &[
+            ("type", WholeAnswer(0)),
+            ("duration", RealAnswer(0.0)),
+            ("releaseState", WholeAnswer(0)),
+        ],
         ..BARE
     },
     Described {

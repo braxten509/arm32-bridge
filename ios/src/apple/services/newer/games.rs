@@ -7,6 +7,7 @@
 
 use crate::apple::screens::controls::later;
 use crate::apple::services::extras;
+use crate::apple::services::game_center::{UNSIGNED_GAME_PLAYER_ID, UNSIGNED_TEAM_PLAYER_ID};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Sent, Tell, Text, Whole as Number};
 use crate::apple::shared::described::Told::{Failure, Whole as Says};
@@ -27,8 +28,8 @@ const PLAYERS: &[Described] = &[
     Described {
         name: "GKPlayer",
         of_object: &[
-            ("gamePlayerID", Text("")),
-            ("teamPlayerID", Text("")),
+            ("gamePlayerID", Text(UNSIGNED_GAME_PLAYER_ID)),
+            ("teamPlayerID", Text(UNSIGNED_TEAM_PLAYER_ID)),
             ("scopedIDsArePersistent", Number(0)),
             ("loadPhotoForSize:withCompletionHandler:", Tell(1, NOTHING)),
         ],
@@ -41,7 +42,6 @@ const PLAYERS: &[Described] = &[
             ("isMultiplayerGamingRestricted", Number(0)),
             ("isPersonalizedCommunicationRestricted", Number(0)),
             ("isPresentingFriendRequestViewController", Number(0)),
-            ("loadFriends:", Tell(0, NOTHING)),
             ("loadFriendsWithIdentifiers:completionHandler:", Tell(1, NOTHING)),
             ("loadFriendsAuthorizationStatus:", Tell(0, NOTHING)),
             ("loadRecentPlayersWithCompletionHandler:", Tell(0, NOTHING)),
@@ -54,9 +54,9 @@ const PLAYERS: &[Described] = &[
                 "setDefaultLeaderboardIdentifier:completionHandler:",
                 Tell(1, &[REFUSED]),
             ),
-            ("saveGameData:withName:completionHandler:", Tell(2, NOTHING)),
             ("fetchSavedGamesWithCompletionHandler:", Tell(0, NOTHING)),
-            ("deleteSavedGamesWithName:completionHandler:", Tell(1, &[REFUSED])),
+            // Deleting needs no player: there is nothing to delete, and no error.
+            ("deleteSavedGamesWithName:completionHandler:", Tell(1, &[Says(0)])),
             (
                 "resolveConflictingSavedGames:withData:completionHandler:",
                 Tell(2, NOTHING),

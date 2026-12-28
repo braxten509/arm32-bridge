@@ -9,9 +9,9 @@
 //! Main parts, in order: `register`, the leaderboard calls, and the values of `GKLeaderboardScore`.
 
 use super::{answer_later, not_signed_in_error, nothing_then_error};
-use crate::apple::core_data::string::Range;
+use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::define_property;
+use crate::apple::shared::properties::{define_property, property_get};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -69,7 +69,8 @@ pub(super) fn register() {
     methods(
         entry,
         &[
-            ("player", player as usize),
+            ("valueForKey:", entry_value_for_key as usize),
+            ("player", entry_player as usize),
             ("rank", entry_rank as usize),
             ("score", entry_score as usize),
             ("formattedScore", entry_formatted_score as usize),
@@ -128,6 +129,26 @@ extern "C" fn load_entries(_this: Id, _: Sel, _players: isize, _time: isize, _ra
 
 extern "C" fn load_entries_of_players(_this: Id, _: Sel, _players: Id, _time: isize, handler: usize) {
     answer_later(handler, [0, 0, not_signed_in_error()]);
+}
+
+/// What an entry holds, which an iPhone's bare entry has no keys for.
+const FILLED_KEYS: [&str; 5] = ["rank", "score", "formattedScore", "context", "date"];
+
+extern "C" fn entry_value_for_key(this: Id, selector: Sel, key: Id) -> Id {
+    if key != 0 && property_get(this, "rank").is_none() && FILLED_KEYS.contains(&string::get(key).as_str()) {
+        return runtime::send(this, "valueForUndefinedKey:", &[key]) as Id;
+    }
+    let root = runtime::class_named("NSObject");
+    let up = runtime::lock().lookup(root, selector);
+    up.map_or(0, |up| {
+        // SAFETY: `NSObject`'s own `valueForKey:`.
+        let up: extern "C" fn(Id, Sel, Id) -> Id = unsafe { std::mem::transmute(up) };
+        up(this, selector, key)
+    })
+}
+
+extern "C" fn entry_player(this: Id, _: Sel) -> Id {
+    property_get(this, "player").map_or_else(super::kept_values::empty_player, |player| player as Id)
 }
 
 define_property!(player, set_player, "player", id, 0);

@@ -53,8 +53,9 @@ const ACCESS_AND_MODELS: &[Described] = &[
             ("delegate", Weak),
             ("active", Flag(false)),
             ("focused", Flag(false)),
-            ("showHighlights", Flag(false)),
-            ("location", WholeKind(0)),
+            ("showHighlights", Flag(true)),
+            // `GKAccessPointLocationTopTrailing`.
+            ("location", WholeKind(1)),
             ("parentWindow", Weak),
         ],
         of_class: &[("shared", Shared)],
@@ -430,7 +431,7 @@ extern "C" fn activity_resume(this: Id, _: Sel) {
     property_set(this, "state", ACTIVITY_STARTED as u64);
 }
 
-extern "C" fn activity_end(this: Id, _: Sel) {
+pub(super) extern "C" fn activity_end(this: Id, _: Sel) {
     accumulate_duration(this);
     let now = extras::date(extras::now_since_2001());
     property_set_object(this, "endDate", now);

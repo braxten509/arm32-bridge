@@ -16,17 +16,21 @@ use super::{
     group_count_then_signed_out, not_signed_in_error, nothing_then_error, one_object_then_signed_out, release_block,
     two_objects_then_signed_out, zero_state,
 };
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
 
-const PEER_TO_PEER_MATCH_TYPE: usize = 0;
-const PEER_TO_PEER_MAX_PLAYERS: usize = 4;
-const HOSTED_OR_TURN_MAX_PLAYERS: usize = 16;
+/// `GKMatchType`: peer to peer, hosted, turn based. Each takes so many players.
+const MATCH_TYPES: usize = 3;
+const MOST_PLAYERS: usize = 16;
+/// What a new `GKMatchRequest` holds.
 const DEFAULT_MIN_PLAYERS: isize = 2;
-const DEFAULT_MAX_PLAYERS: isize = 4;
+const DEFAULT_MAX_PLAYERS: isize = 2;
+const DEFAULT_PLAYER_GROUP: isize = 1;
+const ALL_ATTRIBUTES: isize = 0xFFFF_FFFF;
 
 /// Registers matchmaking, challenge, and turn-based match classes.
 pub(super) fn register() {
@@ -107,9 +111,9 @@ pub(super) fn register() {
     methods(
         challenge,
         &[
-            ("issuingPlayerID", stubs::return_nil as usize),
-            ("receivingPlayerID", stubs::return_nil as usize),
-            ("issuingPlayer", stubs::return_nil as usize),
+            ("issuingPlayerID", gone_player_id as usize),
+            ("receivingPlayerID", gone_player_id as usize),
+            ("issuingPlayer", issuing_player as usize),
             ("receivingPlayer", stubs::return_nil as usize),
             ("state", zero_state as usize),
             ("issueDate", stubs::return_nil as usize),
@@ -219,15 +223,21 @@ pub(super) fn register() {
 
 define_property!(request_min, request_set_min, "minPlayers", isize, DEFAULT_MIN_PLAYERS);
 define_property!(request_max, request_set_max, "maxPlayers", isize, DEFAULT_MAX_PLAYERS);
+define_property!(request_default, request_set_default, "defaultNumberOfPlayers", isize, 0);
 define_property!(
-    request_default,
-    request_set_default,
-    "defaultNumberOfPlayers",
+    request_group,
+    request_set_group,
+    "playerGroup",
     isize,
-    DEFAULT_MIN_PLAYERS
+    DEFAULT_PLAYER_GROUP
 );
-define_property!(request_group, request_set_group, "playerGroup", isize, 0);
-define_property!(request_attributes, request_set_attributes, "playerAttributes", isize, 0);
+define_property!(
+    request_attributes,
+    request_set_attributes,
+    "playerAttributes",
+    isize,
+    ALL_ATTRIBUTES
+);
 define_property!(request_invitees, request_set_invitees, "playersToInvite", assign, 0);
 define_property!(request_recipients, request_set_recipients, "recipients", assign, 0);
 define_property!(request_message, request_set_message, "inviteMessage", assign, 0);
@@ -236,12 +246,19 @@ define_property!(handler_delegate, handler_set_delegate, "delegate", assign, 0);
 define_property!(participant_outcome, participant_set_outcome, "matchOutcome", isize, 0);
 
 extern "C" fn class_maximum_players(_: Class, _: Sel, kind: usize) -> usize {
-    // GKMatchTypePeerToPeer 4, GKMatchTypeHosted 16, GKMatchTypeTurnBased 16.
-    if kind == PEER_TO_PEER_MATCH_TYPE {
-        PEER_TO_PEER_MAX_PLAYERS
+    if kind < MATCH_TYPES {
+        MOST_PLAYERS
     } else {
-        HOSTED_OR_TURN_MAX_PLAYERS
+        0
     }
+}
+
+extern "C" fn issuing_player(_: Id, _: Sel) -> Id {
+    super::kept_values::empty_player()
+}
+
+extern "C" fn gone_player_id(_: Id, _: Sel) -> Id {
+    string::hand_out(super::GONE_PLAYER_ID)
 }
 
 extern "C" fn shared_matchmaker(_: Class, _: Sel) -> Id {

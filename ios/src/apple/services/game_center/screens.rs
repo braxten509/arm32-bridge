@@ -37,6 +37,11 @@ pub(super) fn register() {
             ("setLeaderboardCategory:", set_category as usize),
             ("leaderboardIdentifier", category as usize),
             ("setLeaderboardIdentifier:", set_category as usize),
+            ("initWithState:", init_with_state as usize),
+            ("initWithAchievementID:", init_with_achievement as usize),
+            ("initWithLeaderboardID:playerScope:timeScope:", init_with_board as usize),
+            ("initWithLeaderboardSetID:", init_with_board_set as usize),
+            ("initWithPlayer:", init_with_player as usize),
             ("gamebridgeAnswerShown", game_center_answer_shown as usize),
         ],
     );
@@ -163,7 +168,7 @@ define_property!(
     assign,
     0
 );
-define_property!(category, set_category, "category", assign, 0);
+define_property!(category, set_category, "category", copy, 0);
 define_property!(match_request, set_match_request, "matchRequest", assign, 0);
 define_property!(view_state, set_view_state, "viewState", isize, 0);
 define_property!(
@@ -180,6 +185,40 @@ define_property!(
     bool,
     DEFAULT_SHOW_EXISTING_MATCHES
 );
+
+// The older states a new screen starts on: `GKGameCenterViewControllerState`.
+const LEADERBOARDS_STATE: isize = 0;
+const ACHIEVEMENTS_STATE: isize = 1;
+const PROFILE_STATE: isize = 3;
+
+extern "C" fn init_with_state(this: Id, _: Sel, state: isize) -> Id {
+    set_view_state(this, runtime::sel("setViewState:"), state);
+    this
+}
+
+fn init_on(this: Id, state: isize, key: &'static str, name: Id) -> Id {
+    set_view_state(this, runtime::sel("setViewState:"), state);
+    property_set_held(this, key, name);
+    this
+}
+
+extern "C" fn init_with_achievement(this: Id, _: Sel, identifier: Id) -> Id {
+    init_on(this, ACHIEVEMENTS_STATE, "achievementID", identifier)
+}
+
+extern "C" fn init_with_board(this: Id, _: Sel, identifier: Id, _players: isize, scope: isize) -> Id {
+    set_time_scope(this, runtime::sel("setTimeScope:"), scope);
+    init_on(this, LEADERBOARDS_STATE, "category", identifier)
+}
+
+extern "C" fn init_with_board_set(this: Id, _: Sel, identifier: Id) -> Id {
+    init_on(this, LEADERBOARDS_STATE, "leaderboardSetID", identifier)
+}
+
+extern "C" fn init_with_player(this: Id, _: Sel, _player: Id) -> Id {
+    set_view_state(this, runtime::sel("setViewState:"), PROFILE_STATE);
+    this
+}
 
 /// Notifies a presented Game Center screen's delegate that the screen closed.
 fn finish_screen(this: Id, delegate_key: &'static str, message: &str) {

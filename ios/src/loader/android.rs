@@ -76,6 +76,14 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
         let _ = std::fs::rename(format!("{home}/ios-run.log"), format!("{home}/ios-run.prev.log"));
         std::env::set_var("IOS_LOG_FILE", format!("{home}/ios-run.log"));
     }
+    // Game Center lives on the phone itself, its player file in Game Bridge's own folder (two above the
+    // game's). Set before the test switches, which may turn it off (GAME_CENTER=off).
+    if std::env::var_os("GAME_CENTER").is_none() {
+        std::env::set_var("GAME_CENTER", "local");
+    }
+    if let Some(files) = std::path::Path::new(&home).parent().and_then(std::path::Path::parent) {
+        std::env::set_var("GAME_CENTER_FOLDER", files.join("game-center"));
+    }
     // An Apple feature we do not have yet answers 0, as asking a missing object does on iOS.
     super::trap::KEEP_GOING.store(true, Ordering::Relaxed);
     // Test switches for the game screen override the defaults above (each property holds 91 chars).

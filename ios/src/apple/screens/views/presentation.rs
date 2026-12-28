@@ -201,6 +201,7 @@ fn run_pending_modal(action: PendingModal) {
         } => {
             let shown = property_get(presenter, "presented").unwrap_or(0) as Id;
             if shown != 0 {
+                refuse(next);
                 release_copied_block(copied_completion);
             } else {
                 start_present(source, presenter, next, animated, copied_completion, false);
@@ -236,6 +237,13 @@ fn run_pending_modal(action: PendingModal) {
     }
 }
 
+/// Tells a screen of ours that asks to hear it that it will not be shown, so its completion is never called.
+fn refuse(controller: Id) {
+    if runtime::responds(controller, "gamebridgePresentationRefused") {
+        runtime::send(controller, "gamebridgePresentationRefused", &[]);
+    }
+}
+
 /// Links `controller` as presented by `source`, or queues when dismissing/presenting on modern UIKit.
 fn present(source: Id, controller: Id, animated: bool, completion: usize) -> bool {
     let this = if controller == 0 {
@@ -256,6 +264,7 @@ fn present(source: Id, controller: Id, animated: bool, completion: usize) -> boo
             return true;
         }
         crate::log!("Warning: Attempt to present {controller:#x} on {this:#x} which is already presenting {shown:#x}");
+        refuse(controller);
         return false;
     }
     if controller != 0
@@ -275,6 +284,7 @@ fn present(source: Id, controller: Id, animated: bool, completion: usize) -> boo
     }
     if controller != 0 && is_busy(this) {
         crate::log!("Warning: Attempt to present {controller:#x} on {this:#x} while a presentation is in progress!");
+        refuse(controller);
         return false;
     }
     start_present(source, this, controller, animated, copy_block(completion), true);

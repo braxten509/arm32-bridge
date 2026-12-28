@@ -1059,7 +1059,7 @@
 - dismissalTransitionWillBegin v@: UIPresentationController
 - displayGamut q@: UITraitCollection
 - displayIfNeeded v@: CALayer
-- displayName @@: CSSearchableItemAttributeSet GKLocalPlayer GKSession MCPeerID
+- displayName @@: CSSearchableItemAttributeSet GKLocalPlayer GKPlayer GKSession MCPeerID
 - displayNameForPeer: @@:@ GKSession
 - displayUsingSystemFont B@: UIFontPickerViewControllerConfiguration
 - displayedPerson ^v@: ABNewPersonViewController
@@ -2721,7 +2721,8 @@
 - playInputClick v@: UIDevice
 - playableDuration d@: MPMoviePlayerController
 - playbackState Q@: MPNowPlayingInfoCenter
-- playerID @@: GKLocalPlayer GKTurnBasedParticipant
+- player @@: GKAchievement GKScore
+- playerID @@: GKAchievement GKLocalPlayer GKPlayer GKScore GKTurnBasedParticipant
 - playerIDs @@: GKMatch GKVoiceChat
 - playerItem @@: AVSynchronizedLayer
 + playerItemWithAsset: @@:@ AVPlayerItem

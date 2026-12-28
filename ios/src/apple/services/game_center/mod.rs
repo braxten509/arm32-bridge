@@ -11,6 +11,9 @@
 //! `register`, shared error/callback helpers, and common offline completion stubs.
 
 mod activities;
+mod answered_at_once;
+mod kept_values;
+mod local;
 mod matches;
 mod missing_methods;
 mod newer_leaderboards;
@@ -28,6 +31,10 @@ use crate::apple::core_data::run_loop::{post, Work};
 use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple::shared::counted;
+use crate::apple::shared::described::Answer::Tell;
+use crate::apple::shared::described::Kind::Copied;
+use crate::apple::shared::described::Told::{Failure, Whole};
+use crate::apple::shared::described::{self, Described, BARE};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach;
 use crate::loader::symbols::{leak, Registry};
@@ -38,11 +45,45 @@ pub use player::ask_authenticate_handler_again;
 pub(super) const COMMUNICATIONS_FAILURE: isize = 3;
 /// `GKErrorNotAuthenticated`.
 const NOT_AUTHENTICATED: isize = 6;
+/// What iOS gives for the old player number where there is no player to name.
+const GONE_PLAYER_ID: &str = "playerID is no longer available";
+/// The numbers a player nobody signed in as has; an iPhone gives such a player numbers too, not nil.
+pub(in crate::apple::services) const UNSIGNED_GAME_PLAYER_ID: &str =
+    "8306CB1151920B7C94AE358D98F6A8279D0E6BED09364326EDA591694BD15F25";
+pub(in crate::apple::services) const UNSIGNED_TEAM_PLAYER_ID: &str =
+    "AA3328D4850780BEA3ECF2A440C3EB407A8745E1603862B6560C544CCB0D8682";
 const SELF_NAMED_CONSTANTS: &[&str] = &[
     "GKPlayerAuthenticationDidChangeNotificationName",
     "GKPlayerDidChangeNotificationName",
     "GKVoiceChatServiceErrorDomain",
 ];
+
+/// A saved game. Signed out there are none, so a game only ever makes an empty one.
+const SAVED_GAMES: &[Described] = &[Described {
+    name: "GKSavedGame",
+    properties: &[("name", Copied), ("deviceName", Copied), ("modificationDate", Copied)],
+    of_object: &[(
+        "loadDataWithCompletionHandler:",
+        Tell(
+            0,
+            &[
+                Whole(0),
+                Failure(
+                    "GKErrorDomain",
+                    NOT_AUTHENTICATED,
+                    "The local player has not been authenticated.",
+                ),
+            ],
+        ),
+    )],
+    ..BARE
+}];
+
+/// Switches to the Game Center of this phone, if it is wanted. Called once the game is loaded, before
+/// any of its code runs; the signed-out answers stay when it is not.
+pub fn start() {
+    local::start();
+}
 
 /// Registers GameKit string constants and all classes across player, screen, match, and voice modules.
 pub fn register(registry: &mut Registry) {
@@ -55,6 +96,9 @@ pub fn register(registry: &mut Registry) {
         registry.data(name, leak(string::make(name)));
     }
     player::register();
+    kept_values::register();
+    answered_at_once::register();
+    described::describe(SAVED_GAMES);
     newer_leaderboards::register();
     activities::register();
     screens::register();
