@@ -201,7 +201,8 @@ internal fun PanelRow(
                 modifier = Modifier.padding(end = 16.dp).size(24.dp),
             )
         }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        // With a value, the label takes only its own width and the value gets the rest.
+        Row(if (value == null) Modifier.weight(1f) else Modifier, verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text,
                 color = if (enabled) color else Muted,
@@ -218,7 +219,7 @@ internal fun PanelRow(
                 color = Muted,
                 fontSize = 15.sp,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.StartEllipsis,
                 textAlign = TextAlign.End,
                 modifier = Modifier.padding(start = 12.dp).weight(1f),
             )
