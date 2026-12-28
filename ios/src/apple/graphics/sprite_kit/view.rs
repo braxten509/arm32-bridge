@@ -295,10 +295,10 @@ fn present_frame(view: Id, scene: Id, transition: Option<ActiveTransition>, allo
         return;
     }
     let scale = scale.min(MOST_PAINTED_SCALE);
-    let incoming = render_scene(scene, view_size, scale, allows_transparency);
+    let incoming = render_scene(view, scene, view_size, scale, allows_transparency);
     let frame = match &transition {
         Some(transition) => {
-            let outgoing = render_scene(transition.outgoing_scene, view_size, scale, allows_transparency);
+            let outgoing = render_scene(view, transition.outgoing_scene, view_size, scale, allows_transparency);
             blend_transition(outgoing, incoming, transition)
         }
         None => incoming,

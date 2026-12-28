@@ -19,6 +19,7 @@ use super::{
 };
 use crate::apple::graphics::drawing::{Bitmap, Layout, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{self, Rect, Size, Transform};
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::Id;
 
 /// A mask hides where it is not more opaque than this.
@@ -136,15 +137,27 @@ impl FrameBuffer {
     }
 }
 
-/// The color behind `scene`; only a see-through view lets its alpha count.
-pub(super) fn background_of(scene: Id, allows_transparency: bool) -> [f64; 4] {
+/// The property of a view that draws over the camera, as an `ARSKView` does.
+const OVER_CAMERA: &str = "skOverCamera";
+
+/// Has a view leave its scenes' background color out, so that what lies behind it shows, or brings it back.
+pub fn show_camera_through(view: Id, through: bool) {
+    property_set(view, OVER_CAMERA, u64::from(through));
+}
+
+/// The color behind `scene` in `view`; only a see-through view lets its alpha count.
+pub(super) fn background_of(view: Id, scene: Id, allows_transparency: bool) -> [f64; 4] {
+    if property_get(view, OVER_CAMERA) == Some(1) {
+        return [0.0; 4];
+    }
     let [red, green, blue, alpha] = scene_state(scene).background_color;
     [red, green, blue, if allows_transparency { alpha } else { 1.0 }]
 }
 
 /// Renders `scene` into a `FrameBuffer` sized `view_size * scale` pixels.
-pub(super) fn render_scene(scene: Id, view_size: Size, scale: f64, allows_transparency: bool) -> FrameBuffer {
-    render_scene_over(scene, view_size, scale, background_of(scene, allows_transparency))
+pub(super) fn render_scene(view: Id, scene: Id, view_size: Size, scale: f64, allows_transparency: bool) -> FrameBuffer {
+    let background = background_of(view, scene, allows_transparency);
+    render_scene_over(scene, view_size, scale, background)
 }
 
 /// Renders `scene` over one color instead of its own background.

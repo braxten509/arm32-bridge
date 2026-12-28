@@ -25,6 +25,8 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -39,6 +41,7 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -49,6 +52,7 @@ internal class IosCameraNews(
     val photo: (number: Long, jpeg: ByteArray?) -> Unit,
     val failed: (session: Long, problem: String) -> Unit,
     val away: (session: Long, away: Boolean) -> Unit,
+    val exposure: (session: Long, seconds: Double, sensitivity: Int, aperture: Float) -> Unit,
 )
 
 /**
@@ -71,6 +75,10 @@ internal class IosCamera(
         const val REQUEST = 7311
         private const val JPEG_QUALITY = 95
         private const val PICTURES = 2
+        private const val NANOSECONDS = 1e9
+
+        /** The exposure is told anew once it has changed by this share. */
+        private const val EXPOSURE_STEP = 0.08
 
         /** Half the side of the square around a tapped point, as a share of the picture. */
         private const val FOCUS_REACH = 0.05f
@@ -321,9 +329,29 @@ internal class IosCamera(
             }
             settle(request)
             if (light) request.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
-            running.setRepeatingRequest(request.build(), null, null)
+            running.setRepeatingRequest(request.build(), hearExposure(now.session), Handler(activity.mainLooper))
         }.onFailure { android.util.Log.w("GameBridge", "camera: $it") }
     }
+
+    /** Tells the game how the pictures are exposed, whenever that changes enough to matter (ARKit's light). */
+    private fun hearExposure(session: Long) =
+        object : CameraCaptureSession.CaptureCallback() {
+            private var told = 0.0
+
+            override fun onCaptureCompleted(
+                captured: CameraCaptureSession,
+                request: CaptureRequest,
+                result: TotalCaptureResult,
+            ) {
+                val time = result[CaptureResult.SENSOR_EXPOSURE_TIME] ?: return
+                val sensitivity = result[CaptureResult.SENSOR_SENSITIVITY] ?: return
+                val gathered = time.toDouble() * sensitivity
+                if (abs(gathered - told) <= told * EXPOSURE_STEP) return
+                told = gathered
+                val aperture = result[CaptureResult.LENS_APERTURE] ?: 0f
+                news.exposure(session, time / NANOSECONDS, sensitivity, aperture)
+            }
+        }
 
     /** Zoom and focus, which photos have too. */
     private fun settle(request: CaptureRequest.Builder) {

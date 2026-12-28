@@ -8,14 +8,17 @@
 //!
 //! Main parts, in order: `cameras` (the phone's side and the player's answer), `devices`, `session`
 //! (inputs, outputs and connections), `preview`, `frames`, `codes`, `photos`, `microphone_device`,
-//! `sound_output` (the microphone's sound), `movie_output` (films), and `register`.
+//! `sound_output` (the microphone's sound), `movie_output` (films), `lens_facts` (for ARKit), `ownership` (which
+//! session has the camera), and `register`.
 
 mod cameras;
 mod codes;
 mod devices;
 mod frames;
+mod lens_facts;
 mod microphone_device;
 mod movie_output;
+mod ownership;
 mod photos;
 mod preview;
 mod session;
@@ -23,6 +26,7 @@ mod sound_output;
 
 pub use cameras::{android_answered, has_camera, has_light, request, set_cameras};
 pub use frames::{frame_came, Planes};
+pub use lens_facts::{back_lens, back_picture_sizes, exposed, exposure_of, holds_camera, live_picture, Exposure, Lens};
 pub use photos::photo_came;
 pub use session::{failed, interrupted};
 

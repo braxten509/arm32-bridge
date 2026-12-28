@@ -28,7 +28,7 @@ mod motion_tests;
 #[cfg(feature = "own_tests")]
 pub(crate) use motion_tests::MOTION_TEST_LOCK;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -54,6 +54,8 @@ const DEFAULT_UPDATE_INTERVAL: f64 = 1.0 / 60.0;
 const MINIMUM_UPDATE_INTERVAL: f64 = 1.0 / 100.0;
 /// Low-pass filter weight separating sustained gravity from quick user motion when no rotation vector exists.
 const GRAVITY_LOW_PASS_ALPHA: f64 = 0.8;
+/// The attitudes kept for `attitude_near`: a good half second of them.
+const KEPT_ATTITUDES: usize = 64;
 /// Maximum queued CoreMotion handler operations allowed per channel so suspended queues stay bounded.
 const MAX_IN_FLIGHT_DELIVERIES: usize = 2;
 
@@ -133,6 +135,8 @@ pub(super) struct MotionHub {
     game_attitude: Option<(Quaternion, f64)>,
     magnetic_attitude: Option<(Quaternion, f64)>,
     attitude_sequence: u64,
+    /// The attitudes just past, oldest first: the quaternion, whether it knows north, and when.
+    recent_attitudes: VecDeque<(Quaternion, bool, f64)>,
     gravity_filter: Option<Triple>,
     pending_shake_peak: Option<(f64, f64)>,
     device_motion_sequence: u64,
@@ -280,10 +284,35 @@ pub fn deliver_attitude(x: f64, y: f64, z: f64, w: f64, magnetic: bool, timestam
         } else {
             hub.game_attitude = Some((Quaternion { x, y, z, w }, timestamp));
         }
+        if hub.recent_attitudes.len() >= KEPT_ATTITUDES {
+            hub.recent_attitudes.pop_front();
+        }
+        hub.recent_attitudes
+            .push_back((Quaternion { x, y, z, w }, magnetic, timestamp));
         hub.attitude_sequence = hub.attitude_sequence.wrapping_add(1);
         hub.device_motion_sequence = hub.device_motion_sequence.wrapping_add(1);
     }
     schedule_flush();
+}
+
+/// Whether the phone can tell which way it is turned as it turns.
+pub fn has_rotation_sensor() -> bool {
+    let hardware = lock_hub().hardware;
+    hardware.device_motion && (hardware.gyroscope || hardware.magnetic_attitude)
+}
+
+/// The phone's attitude (`x, y, z, w`, from its own axes to east, north and up) nearest to `time`, such as
+/// when a camera picture was taken. `magnetic` asks for one that knows north; the other kind stands in.
+pub fn attitude_near(magnetic: bool, time: f64) -> Option<[f64; 4]> {
+    let hub = lock_hub();
+    let nearest = |wanted: Option<bool>| {
+        hub.recent_attitudes
+            .iter()
+            .filter(|(_, knows_north, _)| wanted.is_none_or(|wanted| *knows_north == wanted))
+            .min_by(|first, second| (first.2 - time).abs().total_cmp(&(second.2 - time).abs()))
+    };
+    let (quaternion, ..) = nearest(Some(magnetic)).or_else(|| nearest(None))?;
+    Some([quaternion.x, quaternion.y, quaternion.z, quaternion.w])
 }
 
 /// Clears transient sensor history and cancels any active shake when the game moves to background.
@@ -291,6 +320,7 @@ pub fn on_app_paused() {
     {
         let mut hub = lock_hub();
         hub.gravity_filter = None;
+        hub.recent_attitudes.clear();
         hub.pending_shake_peak = None;
         for manager in hub.managers.values_mut() {
             manager.accelerometer.last_delivered_timestamp = None;

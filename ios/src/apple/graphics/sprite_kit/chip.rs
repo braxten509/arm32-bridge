@@ -104,7 +104,7 @@ impl Drawing<'_> {
     ) -> Option<()> {
         let (width, height) = (target.width(), target.height());
         let pieces = |scene: Id| scene_pieces(scene, frame.size, (width, height), frame.scale);
-        let background = |scene: Id| Some(multiplied(background_of(scene, frame.see_through)));
+        let background = |scene: Id| Some(multiplied(background_of(frame.view, scene, frame.see_through)));
         let Some(transition) = transition else {
             return self.draw(&pieces(scene), target, (0.0, 0.0), background(scene));
         };

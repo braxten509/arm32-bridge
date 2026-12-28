@@ -22,6 +22,9 @@ static LAST_PICTURES: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
 /// The property of a layer that shows something the phone app draws itself: its path in the list.
 const PHONE_PICTURE: &str = "phonePicture";
 
+/// The property of a layer that shows such a thing behind its own contents, as ARKit's views do the camera.
+const PHONE_BACKDROP: &str = "phoneBackdrop";
+
 /// Whether any layer has one, so that drawing the others costs nothing.
 static HAS_PHONE_PICTURES: AtomicBool = AtomicBool::new(false);
 
@@ -32,6 +35,25 @@ pub fn set_phone_picture(layer: Id, path: &str) {
     }
     let text = if path.is_empty() { 0 } else { string::hand_out(path) };
     property_set_object(layer, PHONE_PICTURE, text);
+}
+
+/// Has the phone app draw `path` where a layer is, behind the layer's own contents; an empty path ends that.
+pub fn set_phone_backdrop(layer: Id, path: &str) {
+    if !path.is_empty() {
+        HAS_PHONE_PICTURES.store(true, Ordering::Relaxed);
+    }
+    let text = if path.is_empty() { 0 } else { string::hand_out(path) };
+    property_set_object(layer, PHONE_BACKDROP, text);
+}
+
+/// The path of what the phone app draws behind a layer's contents.
+pub fn phone_backdrop(layer: Id) -> Option<String> {
+    if !HAS_PHONE_PICTURES.load(Ordering::Relaxed) {
+        return None;
+    }
+    property_get(layer, PHONE_BACKDROP)
+        .filter(|&text| text != 0)
+        .map(|text| string::get(text as Id))
 }
 
 /// The path of what the phone app draws where a layer is.

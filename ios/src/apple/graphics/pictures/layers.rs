@@ -209,6 +209,9 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
         let whole = Rect::new(0.0, 0.0, size.width, size.height);
         out.push(plain(format!("{CG_IMAGE_PREFIX}{sheet:x}"), whole));
     }
+    if let Some(path) = pieces::phone_backdrop(layer) {
+        out.push(plain(path, Rect::new(0.0, 0.0, size.width, size.height)));
+    }
     // A running contents animation's picture of the moment (an image view
     // shows its own animation pictures, `snapshot`).
     let animated = animation::presented_contents_at(layer, now).filter(|_| {

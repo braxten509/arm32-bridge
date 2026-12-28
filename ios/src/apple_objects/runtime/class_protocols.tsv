@@ -24,7 +24,6 @@ ARGeometryElement	NSCoding NSSecureCoding
 ARGeometrySource	NSCoding NSSecureCoding
 ARImageAnchor	ARTrackable
 ARMeshGeometry	NSCoding NSSecureCoding
-ARObjectAnchor	ARTrackable
 ARPlaneExtent	NSCoding NSSecureCoding
 ARPlaneGeometry	NSCoding NSSecureCoding
 ARPointCloud	NSCoding NSSecureCoding

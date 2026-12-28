@@ -3,7 +3,7 @@
 //! The app's calls arrive here straight from Java (IosPhoneViews.kt). Uses `super::android` to call the activity
 //! and `crate::apple::media::video_assets::capture`.
 //!
-//! Main parts, in order: the start, what the game asks of the camera, answers, pictures and photos.
+//! Main parts, in order: the start, what the game asks of the camera, answers, exposure, pictures and photos.
 
 use jni_sys::*;
 
@@ -77,6 +77,24 @@ unsafe fn plane<'a>(environment: *mut JNIEnv, buffer: jobject) -> &'a [u8] {
         return &[];
     }
     std::slice::from_raw_parts(start as *const u8, length as usize)
+}
+
+/// How the camera of a session exposes its pictures from now on.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosCameraNatives_exposure(
+    _environment: *mut JNIEnv,
+    _natives: jobject,
+    session: jlong,
+    seconds: jdouble,
+    sensitivity: jint,
+    aperture: jfloat,
+) {
+    let exposure = capture::Exposure {
+        seconds,
+        sensitivity: f64::from(sensitivity),
+        aperture: f64::from(aperture),
+    };
+    capture::exposed(session as u64, exposure);
 }
 
 /// A picture for session `session`: its size, and brightness, blue and red with the bytes from one row to

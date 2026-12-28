@@ -201,54 +201,6 @@ const WALLET: &[Described] = &[
 
 const REALITY_AND_SPEECH: &[Described] = &[
     Described {
-        name: "ARConfiguration",
-        properties: &[
-            ("worldAlignment", Kind::Whole(0)),
-            ("lightEstimationEnabled", Flag(true)),
-            ("providesAudioData", Flag(false)),
-        ],
-        of_class: &[
-            ("isSupported", Whole(NO)),
-            ("supportsFrameSemantics:", Whole(NO)),
-            ("supportedVideoFormats", EmptyList),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "ARWorldTrackingConfiguration",
-        parent: "ARConfiguration",
-        properties: &[("planeDetection", Kind::Whole(0)), ("autoFocusEnabled", Flag(true))],
-        ..BARE
-    },
-    Described {
-        name: "AROrientationTrackingConfiguration",
-        parent: "ARConfiguration",
-        ..BARE
-    },
-    Described {
-        name: "ARFaceTrackingConfiguration",
-        parent: "ARConfiguration",
-        ..BARE
-    },
-    Described {
-        name: "ARImageTrackingConfiguration",
-        parent: "ARConfiguration",
-        ..BARE
-    },
-    Described {
-        name: "ARSession",
-        properties: &[("delegate", Weak), ("delegateQueue", Strong), ("configuration", Copied)],
-        of_object: &[
-            ("runWithConfiguration:", Fill(&["configuration"])),
-            ("runWithConfiguration:options:", Fill(&["configuration"])),
-            ("pause", Nothing),
-            ("currentFrame", Nothing),
-            ("addAnchor:", Nothing),
-            ("removeAnchor:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
         name: "AVSpeechSynthesisVoice",
         properties: &[("language", Copied), ("identifier", Copied), ("name", Copied)],
         of_class: &[

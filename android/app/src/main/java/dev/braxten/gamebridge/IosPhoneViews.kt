@@ -69,6 +69,13 @@ internal object IosCameraNatives {
         away: Boolean,
     )
 
+    external fun exposure(
+        session: Long,
+        seconds: Double,
+        sensitivity: Int,
+        aperture: Float,
+    )
+
     fun picture(
         session: Long,
         time: Long,
@@ -135,7 +142,7 @@ internal class IosPhoneViews(
     ) {
         if (isClosed) return
         val news =
-            IosCameraNatives.run { IosCameraNews(::answer, ::picture, ::photo, ::failed, ::away) }
+            IosCameraNatives.run { IosCameraNews(::answer, ::picture, ::photo, ::failed, ::away, ::exposure) }
         val camera =
             pictures.phoneCamera ?: IosCamera(activity, pictures, news, isAway).also { pictures.phoneCamera = it }
         camera.command(command, words.split(IosWebPages.BETWEEN))

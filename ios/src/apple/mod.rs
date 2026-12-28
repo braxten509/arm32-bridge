@@ -169,6 +169,7 @@ pub fn register(registry: &mut Registry) {
     screens::pencil_kit::register(registry);
     services::capture_and_vision_kit::register(registry);
     media::video_assets::capture::register();
+    services::augmented_reality::register(registry);
     services::photos_ui::camera_screen::register();
     // After every table that answers for a phone without a microphone.
     media::recording::register();

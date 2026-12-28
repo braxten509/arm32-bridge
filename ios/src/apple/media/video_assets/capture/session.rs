@@ -8,13 +8,12 @@
 //! app.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use super::super::{AUDIO, ERROR_DOMAIN, ERROR_NOT_AUTHORIZED, VIDEO};
 use super::cameras::{ask_app, request, status, ALLOWED, DENIED, NOT_ASKED};
 use super::devices::{camera_of, chosen_size, frames_for, size_for};
 use super::sound_output::{is_sound_connection, sound_connection_of};
-use super::{microphone_device, movie_output, preview, sound_output};
+use super::{microphone_device, movie_output, ownership, preview, sound_output};
 use crate::apple::core_data::foundation::notifications;
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{collections, string};
@@ -36,18 +35,6 @@ pub(super) const CONNECTION: &str = "connection";
 /// An output's connection to the microphone, and the mark that connection carries.
 pub(super) const SOUND_CONNECTION: &str = "soundConnection";
 pub(super) const OF_SOUND: &str = "connectionSound";
-
-/// The session the camera runs for: its number, and the session as a weak reference.
-struct Now {
-    number: u64,
-    session: Box<Id>,
-}
-
-static NOW: Mutex<Option<Now>> = Mutex::new(None);
-
-fn now() -> MutexGuard<'static, Option<Now>> {
-    NOW.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 pub(super) fn register() {
     let input = runtime::class_named("AVCaptureDeviceInput");
@@ -83,6 +70,7 @@ pub(super) fn register() {
             ("startRunning", start as usize),
             ("stopRunning", stop as usize),
             ("isRunning", is_running as usize),
+            ("isInterrupted", is_interrupted as usize),
         ],
     );
     methods(
@@ -536,20 +524,14 @@ pub(super) fn number_of(session: Id) -> u64 {
 
 fn session_ended(end: Id) {
     let number = property_get(end, NUMBER).unwrap_or(0);
-    let gone = now().take_if(|now| now.number == number);
-    if let Some(mut gone) = gone {
-        counted::store_weak(&mut *gone.session, 0);
-        ask_app("stop", &[&number.to_string()]);
-    }
+    ownership::leave_camera(number);
     sound_output::stop(number);
     items(end, OUTPUTS).into_iter().for_each(leave_session);
 }
 
-/// The running session of this number, held until the caller releases it.
+/// The session with the camera if it has this number, held until the caller releases it.
 pub(super) fn held_session(number: u64) -> Option<Id> {
-    let now = now();
-    let now = now.as_ref().filter(|now| now.number == number)?;
-    Some(counted::load_weak_retained(&*now.session)).filter(|&session| session != 0)
+    ownership::held_owner(number)
 }
 
 /// The size of moving pictures a session's camera gives.
@@ -559,7 +541,11 @@ pub(super) fn size_now(session: Id, device: Id) -> Option<(u32, u32)> {
 }
 
 /// Has the app run the camera as the session is set up now; it changes only what is different.
-fn run_camera(session: Id) {
+pub(super) fn run_camera(session: Id) {
+    // An interrupted session leaves the camera to the one that has it.
+    if ownership::owner() != Some(number_of(session)) {
+        return;
+    }
     if status() != ALLOWED {
         return crate::log!("AVCaptureSession: runs without pictures until the player allows the camera");
     }
@@ -598,8 +584,7 @@ fn changed(session: Id) {
 
 /// The player allowed the microphone while a session had started.
 pub(super) fn sound_allowed() {
-    let number = now().as_ref().map(|now| now.number);
-    if let Some(number) = number {
+    if let Some(number) = ownership::owner() {
         later_with(number, sound_output::refresh);
     }
 }
@@ -614,8 +599,7 @@ pub(super) fn output_changed(output: Id) {
 
 /// A camera's format or speed changed.
 pub(super) fn device_changed(device: Id) {
-    let number = now().as_ref().map(|now| now.number);
-    if let Some(session) = number.and_then(held_session) {
+    if let Some(session) = ownership::owner().and_then(held_session) {
         if device_of(session) == Some(device) {
             changed(session);
         }
@@ -627,7 +611,7 @@ pub(super) extern "C" fn is_running(this: Id, _: Sel) -> bool {
     flag(this, RUNNING, false)
 }
 
-fn post_later(name: &'static str, session: Id, info: Id) {
+pub(super) fn post_later(name: &'static str, session: Id, info: Id) {
     for object in [session, info].into_iter().filter(|&object| object != 0) {
         counted::retain(object);
     }
@@ -645,14 +629,9 @@ extern "C" fn start(this: Id, _: Sel) {
     }
     let number = number_of(this);
     // One camera at a time: a session that starts takes it from the one before.
-    let mut entry = Now {
-        number,
-        session: Box::new(0),
-    };
-    counted::store_weak(&mut *entry.session, this);
-    let before = now().replace(entry);
-    if let Some(mut before) = before {
-        counted::store_weak(&mut *before.session, 0);
+    if let Some(displaced) = ownership::take(number, this) {
+        ownership::interrupt_for_another(displaced);
+        counted::release(displaced);
     }
     changing(this, RUNNING, || property_set(this, RUNNING, 1));
     run_camera(this);
@@ -666,19 +645,29 @@ extern "C" fn stop(this: Id, _: Sel) {
         return;
     }
     let number = number_of(this);
-    let gone = now().take_if(|now| now.number == number);
-    if let Some(mut gone) = gone {
-        counted::store_weak(&mut *gone.session, 0);
-        ask_app("stop", &[&number.to_string()]);
-    }
     changing(this, RUNNING, || property_set(this, RUNNING, 0));
     preview::refresh(this);
     sound_output::stop(number);
-    outputs_of(this)
+    end_movies(this);
+    post_later("AVCaptureSessionDidStopRunningNotification", this, 0);
+    ownership::leave_camera(number);
+}
+
+pub(super) fn end_movies(session: Id) {
+    outputs_of(session)
         .into_iter()
         .filter(|&output| movie_output::is_movie_output(output))
         .for_each(movie_output::interrupted);
-    post_later("AVCaptureSessionDidStopRunningNotification", this, 0);
+}
+
+/// Whether a session runs while another one has the camera.
+extern "C" fn is_interrupted(this: Id, _: Sel) -> bool {
+    is_running(this, 0) && !has_camera_now(this)
+}
+
+/// Whether this running session is the one with the camera.
+pub(super) fn has_camera_now(session: Id) -> bool {
+    is_running(session, 0) && ownership::owner() == Some(number_of(session))
 }
 
 // ----- News of the app -----
@@ -695,7 +684,7 @@ fn later_with(number: u64, work: impl FnOnce(Id) + Send + 'static) {
 
 /// The player allowed the camera after a session had started.
 pub(super) fn allowed_now() {
-    if let Some(number) = now().as_ref().map(|now| now.number) {
+    if let Some(number) = ownership::owner() {
         later_with(number, run_camera);
     }
 }
@@ -712,6 +701,8 @@ pub fn failed(number: u64, problem: &str) {
         changing(session, RUNNING, || property_set(session, RUNNING, 0));
         notifications::post("AVCaptureSessionRuntimeErrorNotification", session, info);
         counted::release(info);
+        // It no longer runs, so whoever waits gets the camera.
+        ownership::leave_camera(number);
     });
 }
 
