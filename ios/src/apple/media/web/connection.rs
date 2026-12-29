@@ -14,13 +14,14 @@
 
 use std::sync::OnceLock;
 
-use gamebridge_offline::{global_mode, OfflineMode, Response};
+use gamebridge_offline::{global_mode, OfflineMode, Request, Response};
 
 use super::connection_schedule as schedule;
+use super::redirects::{ask_connection_delegate, connection_goes_on, go_on_unasked, CURRENT_REQUEST, WILL_SEND};
 use super::request::request_url;
 use super::transport::{
-    build_ns_http_response, execute_http, extract_ns_url_request, extract_url_string, fetch_request_object,
-    offline_error,
+    build_ns_http_response, execute_http, execute_http_asking, extract_ns_url_request, extract_url_string,
+    fetch_request_object, offline_error,
 };
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::counted;
@@ -69,7 +70,7 @@ pub(super) fn register() {
                 connection_init_start as usize,
             ),
             ("start", connection_start as usize),
-            ("currentRequest", connection_request as usize),
+            ("currentRequest", connection_current_request as usize),
             ("originalRequest", connection_request as usize),
             ("cancel", connection_cancel as usize),
             ("scheduleInRunLoop:forMode:", schedule::add as usize),
@@ -120,7 +121,7 @@ fn disconnect(connection: Id) {
     }
 }
 
-fn is_cancelled(connection: Id) -> bool {
+pub(super) fn is_cancelled(connection: Id) -> bool {
     property_get(connection, "cancelled").unwrap_or(0) != 0 || property_get(connection, "delegate").unwrap_or(0) == 0
 }
 
@@ -167,6 +168,22 @@ fn start_connection(connection: Id) {
         return;
     }
     let request_object = property_get(connection, "request").unwrap_or(0) as Id;
+    let delegate = property_get(connection, "delegate").unwrap_or(0) as Id;
+    if delegate == 0 || !runtime::responds(delegate, WILL_SEND) {
+        load(connection, request_object, false);
+        return;
+    }
+    // Apple asks such a delegate before the first question too, with no response yet.
+    schedule::deliver(connection, move || {
+        match ask_connection_delegate(connection, request_object, 0) {
+            Some(request) if !is_cancelled(connection) => load(connection, request, true),
+            _ => disconnect(connection),
+        }
+    });
+}
+
+/// Sends a connection's request; one that `asks` has a delegate that decides about redirects.
+fn load(connection: Id, request_object: Id, asks: bool) {
     if super::url_protocol::try_start_protocol(
         connection,
         request_object,
@@ -193,8 +210,18 @@ fn start_connection(connection: Id) {
     let extracted = (global_mode() != OfflineMode::Off)
         .then(|| extract_ns_url_request(request_object))
         .flatten();
+    // Kept until the answer is here: a new connection could otherwise get the place of a stopped one,
+    // and its answer.
+    let held = schedule::Held::new(connection);
     let worker = move || {
-        let (url_object, response) = extracted.map_or((0, None), |(url, request)| (url, execute_http(&request)));
+        let connection = held.0;
+        let goes_on = |address: &str, answer: &Response, next: Request| match asks {
+            true => connection_goes_on(connection, request_object, address, answer, next),
+            false => go_on_unasked(connection, request_object, next),
+        };
+        let (url_object, response) = extracted.map_or((0, None), |(url, request)| {
+            (url, execute_http_asking(&request, goes_on))
+        });
         schedule::deliver(connection, move || {
             deliver_delegate_outcome(DelegateOutcome {
                 connection,
@@ -203,7 +230,8 @@ fn start_connection(connection: Id) {
             });
         });
     };
-    if global_mode().reaches_internet() {
+    // One that asks waits for the game's answers, which come on this very thread.
+    if asks || global_mode().reaches_internet() {
         std::thread::spawn(worker);
     } else {
         worker();
@@ -289,6 +317,14 @@ extern "C" fn connection_cancel(this: Id, _selector: Sel) {
 extern "C" fn connection_with_request(class: Class, selector: Sel, request: Id, delegate: Id) -> Id {
     let object = runtime::alloc_instance(class);
     connection_init(object, selector, request, delegate)
+}
+
+/// The request the connection was made with, or the one its delegate chose since.
+extern "C" fn connection_current_request(this: Id, selector: Sel) -> Id {
+    match property_get(this, CURRENT_REQUEST).unwrap_or(0) as Id {
+        0 => connection_request(this, selector),
+        current => current,
+    }
 }
 
 /// Returns the request the connection was made with.

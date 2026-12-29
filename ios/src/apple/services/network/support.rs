@@ -101,7 +101,7 @@ struct ClosureDescriptor {
 #[repr(C)]
 struct ClosureBlock {
     header: BlockHeader,
-    closure: *mut Option<Box<dyn FnOnce() + Send>>,
+    closure: *mut Option<Box<dyn FnOnce(usize) + Send>>,
 }
 
 static ERROR_CLASS: OnceLock<Class> = OnceLock::new();
@@ -293,11 +293,18 @@ fn clean_up_error(object_id: Id) {
 }
 
 pub fn allocate_closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
-    extern "C" fn invoke_closure(block: *mut ClosureBlock) {
+    allocate_answer_block(Box::new(move |_| work()))
+}
+
+/// A heap block that runs `work` once, with the first argument it is called with.
+///
+/// The caller owns one hold on it; what `work` keeps goes away with the last hold.
+pub fn allocate_answer_block(work: Box<dyn FnOnce(usize) + Send>) -> usize {
+    extern "C" fn invoke_closure(block: *mut ClosureBlock, argument: usize) {
         let closure_slot = unsafe { (*block).closure };
         if !closure_slot.is_null() {
             if let Some(action) = unsafe { (*closure_slot).take() } {
-                action();
+                action(argument);
             }
         }
     }

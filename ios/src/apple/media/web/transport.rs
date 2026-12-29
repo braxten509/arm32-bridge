@@ -13,7 +13,7 @@
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
 
-use super::conversation::{converse, Jar};
+use super::conversation::{converse, converse_asking, follow, Jar};
 use super::session_transfer::Failure;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
@@ -184,6 +184,25 @@ pub(super) fn execute_http_or_why(request: &Request) -> Result<Response, Option<
             let live = converse(request, Jar::shared(), perform_live).map_err(Some)?;
             let _ = record_global_exchange(request, &live);
             Ok(live)
+        }
+    }
+}
+
+/// Runs `request` where `goes_on` is asked at every answer that points elsewhere.
+pub(super) fn execute_http_asking(
+    request: &Request,
+    goes_on: impl Fn(&str, &Response, Request) -> Option<Request>,
+) -> Option<Response> {
+    match global_mode() {
+        OfflineMode::Off => None,
+        OfflineMode::Offline => {
+            let ask = |asked: &Request| answer_global(asked).ok_or(Failure::Offline);
+            follow(request, ask, goes_on).ok()
+        }
+        OfflineMode::Record | OfflineMode::Online => {
+            let live = converse_asking(request, Jar::shared(), perform_live, goes_on).ok()?;
+            let _ = record_global_exchange(request, &live);
+            Some(live)
         }
     }
 }

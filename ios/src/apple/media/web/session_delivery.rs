@@ -12,7 +12,6 @@
 //! a task, and closing a session.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard};
 
 use gamebridge_offline::{global_mode, OfflineMode, Request, Response};
@@ -22,10 +21,11 @@ use super::session_transfer::{self, Download, Failure, Policy};
 use super::stream_task::{url_error, CANCELLED, CANNOT_CONNECT, NOT_CONNECTED};
 use super::transport::{build_ns_http_response, response_object};
 use crate::apple::core_data::{data, operations, string};
+use crate::apple::services::network::support::allocate_answer_block;
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
-use crate::apple_system::mach::{block_release, BlockHeader, MALLOC_BLOCK_CLASS};
+use crate::apple_system::mach::{block_release, BlockHeader};
 
 pub(super) const TASK_STATE_RUNNING: usize = 0;
 pub(super) const TASK_STATE_SUSPENDED: usize = 1;
@@ -40,9 +40,9 @@ const ENDED: &str = "URLSession:task:didCompleteWithError:";
 const WAITS: &str = "URLSession:taskIsWaitingForConnectivity:";
 const BODY_SENT: &str = "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:";
 const RESPONSE_MESSAGE: &str = "URLSession:dataTask:didReceiveResponse:completionHandler:";
+const REDIRECTED: &str = "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:";
 /// `NSURLSessionResponseCancel`.
-const ANSWER_CANCEL: isize = 0;
-const BLOCK_IS_GLOBAL: i32 = 1 << 28;
+const ANSWER_CANCEL: usize = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TaskKind {
@@ -153,7 +153,7 @@ pub(super) fn on_queue(session: Id, work: impl FnOnce() + Send + 'static) {
 }
 
 /// Runs `work` later on the queue of the task's session, once the task's earlier work is over.
-fn tell_later(task: Id, work: impl FnOnce() + Send + 'static) {
+pub(super) fn tell_later(task: Id, work: impl FnOnce() + Send + 'static) {
     let idle = with_task(task, |record| {
         record.news.push_back(Box::new(work));
         let idle = !std::mem::replace(&mut record.telling, true);
@@ -195,6 +195,30 @@ fn tell(delegate: Id, message: &str, arguments: &[usize]) {
     if delegate != 0 && runtime::responds(delegate, message) {
         runtime::send(delegate, message, arguments);
     }
+}
+
+// ----- Answers that point elsewhere -----
+
+/// The session of a task whose delegate wants to be asked about such an answer.
+pub(super) fn redirect_listener(task: Id) -> Option<Id> {
+    let session = with_task(task, |record| record.session)?;
+    let configuration = property_get(session, "configuration").unwrap_or(0) as Id;
+    // A background session follows every redirect without a question; only such a one has a name.
+    if configuration != 0 && runtime::send(configuration, "identifier", &[]) != 0 {
+        return None;
+    }
+    let delegate = listener(session, task, REDIRECTED);
+    // A 32-bit game can't call a block of ours yet, so it isn't asked.
+    let can_answer = crate::loader::try_loaded().is_some();
+    (can_answer && delegate != 0 && runtime::responds(delegate, REDIRECTED)).then_some(session)
+}
+
+pub(super) fn tell_redirect(session: Id, task: Id, answer: Id, request: Id, block: usize) {
+    tell(
+        listener(session, task, REDIRECTED),
+        REDIRECTED,
+        &[session, task, answer, request, block],
+    );
 }
 
 // ----- The response -----
@@ -282,11 +306,10 @@ fn tell_response(task: Id, response: Id, body: Vec<u8>, error: Id) {
                 record.state = TASK_STATE_SUSPENDED;
             }
         });
-        runtime::send(
-            delegate,
-            RESPONSE_MESSAGE,
-            &[session, task, response, response_choice(task)],
-        );
+        let block = response_choice(task);
+        runtime::send(delegate, RESPONSE_MESSAGE, &[session, task, response, block]);
+        // The game made its own copy if it answers later.
+        block_release(block as *mut BlockHeader);
     } else {
         give_data(task);
     }
@@ -294,28 +317,10 @@ fn tell_response(task: Id, response: Id, body: Vec<u8>, error: Id) {
 
 /// The block a game calls with what to do after the response.
 fn response_choice(task: Id) -> usize {
-    #[repr(C)]
-    struct Choice {
-        header: BlockHeader,
-        task: Id,
-    }
-    extern "C" fn chosen(block: *const Choice, answer: isize) {
-        let task = unsafe { (*block).task };
-        if answer == ANSWER_CANCEL {
-            cancel(task);
-        } else {
-            tell_later(task, move || give_data(task));
-        }
-    }
-    static DESCRIPTOR: [usize; 4] = [0, std::mem::size_of::<Choice>(), 0, 0];
-    let header = BlockHeader {
-        isa: MALLOC_BLOCK_CLASS.load(Ordering::Relaxed),
-        flags: BLOCK_IS_GLOBAL,
-        reserved: 0,
-        invoke: chosen as usize,
-        descriptor: &DESCRIPTOR,
-    };
-    Box::into_raw(Box::new(Choice { header, task })) as usize
+    allocate_answer_block(Box::new(move |answer| match answer {
+        ANSWER_CANCEL => cancel(task),
+        _ => tell_later(task, move || give_data(task)),
+    }))
 }
 
 // ----- The data -----

@@ -7,7 +7,7 @@
 //! `super::cookie_lines` and `gamebridge_offline`.
 //!
 //! Main parts, in order: `Jar` (which cookies a session sends and keeps), `converse`, the headers an
-//! iPhone adds by itself, and the next request after an answer that points elsewhere.
+//! iPhone adds by itself, `follow`, and the next request after an answer that points elsewhere.
 
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{Request, Response};
@@ -65,28 +65,58 @@ pub(super) fn converse(
     jar: Jar,
     once: impl Fn(&Request) -> Result<Response, Failure>,
 ) -> Result<Response, Failure> {
-    let own_cookies = request
-        .headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("Cookie"));
-    let mut current = request.clone();
-    in_pool(|| add_usual_headers(&mut current));
-    for step in 0..=MOST_REDIRECTS {
-        let address = address_of(&current);
+    converse_asking(request, jar, once, |_, _, next| Some(next))
+}
+
+/// The same, where `goes_on` is asked at every answer that points elsewhere.
+///
+/// It gets the address asked, the answer and the next request, and gives what to ask instead, or
+/// nothing to stay with this answer.
+pub(super) fn converse_asking(
+    request: &Request,
+    jar: Jar,
+    once: impl Fn(&Request) -> Result<Response, Failure>,
+    goes_on: impl Fn(&str, &Response, Request) -> Option<Request>,
+) -> Result<Response, Failure> {
+    let ask = |current: &Request| {
+        let address = address_of(current);
         let mut asked = current.clone();
+        in_pool(|| add_usual_headers(&mut asked));
+        let own_cookies = asked
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("Cookie"));
         if jar.sends && jar.storage != 0 && !own_cookies {
             if let Some(cookies) = in_pool(|| cookies_to_send(jar.storage, &address)) {
                 asked.headers.push(("Cookie".into(), cookies));
             }
         }
-        let mut answer = once(&asked)?;
+        let answer = once(&asked)?;
         if jar.keeps && jar.storage != 0 {
             in_pool(|| keep_cookies(jar.storage, &address, &answer.headers));
         }
-        match in_pool(|| next_request(&current, &address, &answer)) {
+        Ok(answer)
+    };
+    follow(request, ask, goes_on)
+}
+
+/// Goes from answer to answer for as long as they point elsewhere and `goes_on` agrees.
+pub(super) fn follow(
+    request: &Request,
+    ask: impl Fn(&Request) -> Result<Response, Failure>,
+    goes_on: impl Fn(&str, &Response, Request) -> Option<Request>,
+) -> Result<Response, Failure> {
+    let mut current = request.clone();
+    for step in 0..=MOST_REDIRECTS {
+        let address = address_of(&current);
+        let mut answer = ask(&current)?;
+        let next = in_pool(|| next_request(&current, &address, &answer));
+        match next.and_then(|next| goes_on(&address, &answer, next)) {
             Some(next) => current = next,
             None => {
-                answer.url = (step > 0).then_some(address);
+                if step > 0 {
+                    answer.url = Some(address);
+                }
                 return Ok(answer);
             }
         }
@@ -170,14 +200,14 @@ fn game_and_system() -> String {
     }
 }
 
-fn in_pool<Answer>(work: impl FnOnce() -> Answer) -> Answer {
+pub(super) fn in_pool<Answer>(work: impl FnOnce() -> Answer) -> Answer {
     let mark = counted::pool_mark();
     let answer = work();
     counted::pool_drain(mark);
     answer
 }
 
-fn address_of(request: &Request) -> String {
+pub(super) fn address_of(request: &Request) -> String {
     let usual = effective_port(&request.scheme, 0);
     let port = match request.port == usual {
         true => String::new(),
@@ -214,13 +244,15 @@ fn next_request(asked: &Request, address: &str, answer: &Response) -> Option<Req
             .headers
             .retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
     }
-    if !host.eq_ignore_ascii_case(&asked.host) {
+    let port = effective_port(&scheme, port);
+    if !host.eq_ignore_ascii_case(&asked.host) || port != asked.port || scheme != asked.scheme {
         // Meant for the first server only.
+        let own = ["Authorization", "Cookie", "Host"];
         request
             .headers
-            .retain(|(name, _)| !name.eq_ignore_ascii_case("Authorization") && !name.eq_ignore_ascii_case("Host"));
+            .retain(|(name, _)| !own.iter().any(|kept_back| name.eq_ignore_ascii_case(kept_back)));
     }
-    request.port = effective_port(&scheme, port);
+    request.port = port;
     request.scheme = scheme;
     request.host = host;
     request.uri = uri;

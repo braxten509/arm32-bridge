@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+use super::redirects::CURRENT_REQUEST;
 use super::session_delivery::{
     add_task, answer_arrived, cancel, close_when_done, open_tasks, protocol_answered, queue_of, set_queue, with_task,
     TaskKind, TaskRecord, TASK_STATE_COMPLETED, TASK_STATE_RUNNING, TASK_STATE_SUSPENDED,
@@ -108,7 +109,7 @@ pub(super) fn register() {
             ("state", task_state as usize),
             ("taskIdentifier", task_identifier as usize),
             ("originalRequest", task_request as usize),
-            ("currentRequest", task_request as usize),
+            ("currentRequest", task_current_request as usize),
             ("response", task_response as usize),
             ("error", task_error as usize),
         ],
@@ -422,6 +423,14 @@ extern "C" fn task_state(this: Id, _selector: Sel) -> usize {
 
 extern "C" fn task_identifier(this: Id, _selector: Sel) -> usize {
     with_task(this, |record| record.identifier).unwrap_or(0)
+}
+
+/// The first request, or the one a redirect led to.
+extern "C" fn task_current_request(this: Id, selector: Sel) -> Id {
+    match property_get(this, CURRENT_REQUEST).unwrap_or(0) as Id {
+        0 => task_request(this, selector),
+        current => current,
+    }
 }
 
 extern "C" fn task_request(this: Id, _selector: Sel) -> Id {

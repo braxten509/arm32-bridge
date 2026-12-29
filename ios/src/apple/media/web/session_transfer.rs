@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
 
-use super::conversation::{converse, Jar};
+use super::conversation::{converse_asking, follow, Jar};
 use super::film_fetch;
+use super::redirects::task_goes_on;
 use super::session_delivery::{self, TaskKind};
 use crate::apple::core_data::foundation;
 use crate::apple::services::connectivity;
@@ -173,10 +174,12 @@ fn transfer(task: Id, kind: TaskKind, request: &Request, policy: Policy) -> Resu
         idle: policy.idle,
         resource,
     };
+    let goes_on = |address: &str, answer: &Response, next: Request| task_goes_on(task, address, answer, next);
     match global_mode() {
         OfflineMode::Off => Err(Failure::Offline),
         OfflineMode::Offline => {
-            let answer = answer_global(request).ok_or(Failure::Offline)?;
+            let ask = |asked: &Request| answer_global(asked).ok_or(Failure::Offline);
+            let answer = follow(request, ask, goes_on)?;
             if kind == TaskKind::Download {
                 let (download, mut file) = Download::new()?;
                 let length = copy_response(task, &answer, &mut file, started, policy.resource)?;
@@ -190,9 +193,8 @@ fn transfer(task: Id, kind: TaskKind, request: &Request, policy: Policy) -> Resu
             if kind == TaskKind::Download {
                 let (download, file) = Download::new()?;
                 drop(file);
-                let mut answer = converse(request, policy.jar, |asked| {
-                    live(asked, limits, Some(download.path()), task)
-                })?;
+                let ask = |asked: &Request| live(asked, limits, Some(download.path()), task);
+                let mut answer = converse_asking(request, policy.jar, ask, goes_on)?;
                 let length = std::fs::metadata(download.path())
                     .map_err(|_| Failure::WriteFile)?
                     .len();
@@ -202,7 +204,8 @@ fn transfer(task: Id, kind: TaskKind, request: &Request, policy: Policy) -> Resu
                     session_delivery::download_arrived(task, answer, download, length);
                 }
             } else {
-                let answer = converse(request, policy.jar, |asked| live(asked, limits, None, task))?;
+                let ask = |asked: &Request| live(asked, limits, None, task);
+                let answer = converse_asking(request, policy.jar, ask, goes_on)?;
                 if !session_delivery::cancelled(task) {
                     let _ = record_global_exchange(request, &answer);
                     session_delivery::answer_arrived(task, Some(answer));

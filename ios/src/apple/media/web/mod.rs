@@ -28,6 +28,7 @@ mod network_service_discovery;
 mod network_services;
 mod protection_space;
 mod proxy_support;
+mod redirects;
 mod request;
 mod response;
 mod service_text_records;
