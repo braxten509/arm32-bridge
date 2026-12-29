@@ -1,13 +1,13 @@
-//! OpenGL ES 3 fixed-function state, FBO attachment/clear/resolve, and vertex format helpers.
+//! OpenGL ES 3 fixed-function state, FBO clear/resolve, and vertex format helpers.
 //!
 //! Used by `super::gles_draw` to apply `ColorAttachmentBlend` and `DepthStencilSpec` states,
-//! attach/clear/resolve render-pass FBO targets, and decode `MTLPrimitiveType`/`MTLVertexFormat`.
+//! clear/resolve render-pass FBO targets, and decode `MTLPrimitiveType`/`MTLVertexFormat`.
 //!
 //! Uses `super::{backend, constants, gles_backend, gles_symbols, gles_textures}` and
 //! `crate::apple::graphics::opengl`.
 //!
 //! Main parts, in order: GL constants, `DrawAbilities`, `apply_blend_states`, `apply_depth_stencil_state`,
-//! FBO attach/clear/resolve helpers, and primitive/vertex-format decoders.
+//! FBO clear/resolve helpers, and primitive/vertex-format decoders.
 
 use super::backend::{ColorAttachmentBlend, DepthStencilSpec, RenderAttachmentSpec, RenderPassSpec, StencilOpSpec};
 use super::constants::{
@@ -23,12 +23,10 @@ use super::constants::{
     STORE_ACTION_MULTISAMPLE_RESOLVE, STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE,
 };
 use super::gles_backend::GlesState;
-use super::gles_joined_depth::{holds_both, is_joined};
 use super::gles_repack::quantize_clear_float;
 use super::gles_symbols::{
-    glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glDrawBuffers,
-    glPolygonOffset, glStencilFuncSeparate, glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func,
-    GL_TEXTURE_TWO_DIMENSIONAL,
+    glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glPolygonOffset,
+    glStencilFuncSeparate, glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func,
 };
 use super::gles_textures::attach_texture_raw;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -41,16 +39,12 @@ const GL_COLOR: Enum = 0x1800;
 const GL_DEPTH: Enum = 0x1801;
 const GL_STENCIL: Enum = 0x1802;
 const GL_DEPTH_STENCIL: Enum = 0x84F9;
-const GL_DEPTH_ATTACHMENT: Enum = 0x8D00;
-const GL_STENCIL_ATTACHMENT: Enum = 0x8D20;
-const GL_DEPTH_STENCIL_ATTACHMENT: Enum = 0x821A;
 const GL_RED_INTEGER: Enum = 0x8D94;
 const GL_RG_INTEGER: Enum = 0x8228;
 const GL_RGBA_INTEGER: Enum = 0x8D99;
 const GL_BYTE: Enum = 0x1400;
 const GL_SHORT: Enum = 0x1402;
 const GL_INT: Enum = 0x1404;
-const GL_NONE_ATTACHMENT: Enum = 0;
 
 /// Blend calls that set one color target of several, from OpenGL ES 3.2.
 #[derive(Clone, Copy)]
@@ -405,121 +399,6 @@ fn gl_stencil_operation(operation: usize) -> Enum {
         STENCIL_DECREMENT_WRAP => 0x8508,
         STENCIL_KEEP => 0x1E00,
         _ => 0x1E00,
-    }
-}
-
-/// Attaches a Metal render-pass texture attachment to `target` at `attachment_point` with a layer offset.
-fn attach_to_fbo_at(
-    state: &GlesState,
-    target: Enum,
-    attachment_point: Enum,
-    attachment: &RenderAttachmentSpec,
-    layer_offset: usize,
-) {
-    if let Some(texture) = state.textures.get(&attachment.texture_handle) {
-        attach_texture_raw(
-            target,
-            attachment_point,
-            texture.gl_name,
-            texture.target,
-            attachment.level,
-            attachment.slice + layer_offset,
-        );
-    }
-}
-
-/// Binds the color attachments of `pass` at `layer_offset` onto the active framebuffer.
-pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec, layer_offset: usize) {
-    // What an earlier pass left in a further slot would cut this pass to its own size.
-    let left_over = state.colors_attached.saturating_sub(pass.color_attachments.len());
-    let slots = pass
-        .color_attachments
-        .iter()
-        .chain(std::iter::repeat_n(&None, left_over));
-    state.colors_attached = pass
-        .color_attachments
-        .iter()
-        .rposition(Option::is_some)
-        .map_or(0, |last| last + 1);
-    let mut draw_buffers = Vec::with_capacity(pass.color_attachments.len() + left_over);
-    for (slot, attachment) in slots.enumerate() {
-        let color_slot = opengl::COLOR_ATTACHMENT0 + slot as Enum;
-        if let Some(attachment) = attachment {
-            attach_to_fbo_at(state, opengl::FRAMEBUFFER, color_slot, attachment, layer_offset);
-            draw_buffers.push(color_slot);
-        } else {
-            unsafe {
-                opengl::glFramebufferTexture2D(opengl::FRAMEBUFFER, color_slot, GL_TEXTURE_TWO_DIMENSIONAL, 0, 0);
-            }
-            draw_buffers.push(GL_NONE_ATTACHMENT);
-        }
-    }
-    // Some chips take only 4 entries, so the list ends at the last slot in use.
-    while draw_buffers.len() > 1 && draw_buffers.last() == Some(&GL_NONE_ATTACHMENT) {
-        draw_buffers.pop();
-    }
-    // A new framebuffer draws to its first slot until it is told otherwise.
-    if draw_buffers.is_empty() {
-        draw_buffers.push(GL_NONE_ATTACHMENT);
-    }
-    unsafe { glDrawBuffers(draw_buffers.len() as i32, draw_buffers.as_ptr()) };
-}
-
-/// Binds the depth and stencil attachments of `pass` at `layer_offset` onto the active framebuffer.
-pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec, layer_offset: usize) {
-    unsafe {
-        opengl::glFramebufferTexture2D(
-            opengl::FRAMEBUFFER,
-            GL_DEPTH_STENCIL_ATTACHMENT,
-            GL_TEXTURE_TWO_DIMENSIONAL,
-            0,
-            0,
-        );
-        opengl::glFramebufferTexture2D(
-            opengl::FRAMEBUFFER,
-            GL_DEPTH_ATTACHMENT,
-            GL_TEXTURE_TWO_DIMENSIONAL,
-            0,
-            0,
-        );
-        opengl::glFramebufferTexture2D(
-            opengl::FRAMEBUFFER,
-            GL_STENCIL_ATTACHMENT,
-            GL_TEXTURE_TWO_DIMENSIONAL,
-            0,
-            0,
-        );
-    }
-    let texture_of = |attachment: &RenderAttachmentSpec| state.textures.get(&attachment.texture_handle);
-    match (&pass.depth_attachment, &pass.stencil_attachment) {
-        (Some(depth), stencil) => {
-            // A stencil that another texture's passes left beside this depth is not this pass's.
-            let foreign = stencil.is_none() && texture_of(depth).is_some_and(is_joined);
-            let together = !foreign && texture_of(depth).is_some_and(holds_both);
-            let point = if together {
-                GL_DEPTH_STENCIL_ATTACHMENT
-            } else {
-                GL_DEPTH_ATTACHMENT
-            };
-            attach_to_fbo_at(state, opengl::FRAMEBUFFER, point, depth, layer_offset);
-            if let Some(stencil) = stencil.as_ref().filter(|_| !together) {
-                attach_to_fbo_at(state, opengl::FRAMEBUFFER, GL_STENCIL_ATTACHMENT, stencil, layer_offset);
-            }
-        }
-        (None, Some(stencil)) => {
-            let mut stencil = stencil.clone();
-            if let Some(holder) = state.depth_pairs.holder(state.views.owner(stencil.texture_handle)) {
-                stencil.texture_handle = holder;
-            }
-            attach_to_fbo_at(
-                state,
-                opengl::FRAMEBUFFER,
-                GL_STENCIL_ATTACHMENT,
-                &stencil,
-                layer_offset,
-            );
-        }
-        (None, None) => {}
     }
 }
 

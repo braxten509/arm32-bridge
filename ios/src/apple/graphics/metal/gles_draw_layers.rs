@@ -19,7 +19,8 @@ use super::gles_compute::{
     BUFFER_WRITE_BARRIER_BITS, GL_SHADER_IMAGE_ACCESS_BARRIER_BIT, GL_SHADER_STORAGE_BARRIER_BIT,
     GL_TEXTURE_FETCH_BARRIER_BIT, GL_UNIFORM_BARRIER_BIT, GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT, IMAGE_WRITE_BARRIER_BITS,
 };
-use super::gles_state::{attach_colors, attach_depth_stencil, decode_vertex_format};
+use super::gles_framebuffers::bind_targets;
+use super::gles_state::decode_vertex_format;
 use super::gles_symbols::{
     glBufferData, glDepthRangef, glDisableVertexAttribArray, glEnableVertexAttribArray, glGenBuffers,
     glVertexAttribDivisor, glVertexAttribIPointer, glVertexAttribPointer, GL_ARRAY_BUFFER, GL_DYNAMIC_DRAW,
@@ -191,8 +192,7 @@ pub(super) fn run_layered_draw<Emit: FnMut()>(
     }
     for layer in 0..layers {
         if layers > 1 {
-            attach_colors(state, pass, layer);
-            attach_depth_stencil(state, pass, layer);
+            let _ = bind_targets(state, pass, layer);
         }
         if pipeline.target_layer_location >= 0 {
             unsafe { opengl::glUniform1i(pipeline.target_layer_location, layer as i32) };
@@ -215,8 +215,7 @@ pub(super) fn run_layered_draw<Emit: FnMut()>(
         }
     }
     if layers > 1 {
-        attach_colors(state, pass, 0);
-        attach_depth_stencil(state, pass, 0);
+        let _ = bind_targets(state, pass, 0);
     }
     if viewport_count > 1 {
         if let Some(first) = viewports.first() {

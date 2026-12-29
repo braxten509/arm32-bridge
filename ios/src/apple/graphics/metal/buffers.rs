@@ -256,15 +256,25 @@ impl BufferState {
 
 /// Uploads CPU-accessible `MTLBuffer` bytes to the backend GPU buffer before GPU execution.
 pub(super) fn sync_buffer_to_gpu(object: Id) {
-    let payload = {
+    sync_buffers_to_gpu(std::iter::once(object));
+}
+
+/// Uploads the bytes of several buffers at once, straight from the game's memory.
+pub(super) fn sync_buffers_to_gpu(objects: impl Iterator<Item = Id>) {
+    let updates: Vec<(u64, usize, &[u8])> = {
         let guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.get(&object).and_then(|state| {
-            (state.keeps_own_copy() && state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0)
-                .then(|| (state.handle, state.as_slice().to_vec()))
-        })
+        objects
+            .filter_map(|object| guard.get(&object))
+            .filter(|state| state.keeps_own_copy() && state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0)
+            // SAFETY: work that reads a buffer keeps it, and so its memory, until the work is done.
+            .map(|state| {
+                let bytes = unsafe { std::slice::from_raw_parts(state.raw_pointer().cast_const(), state.length) };
+                (state.handle, 0, bytes)
+            })
+            .collect()
     };
-    if let Some((handle, bytes)) = payload {
-        backend().update_buffer(handle, 0, &bytes);
+    if !updates.is_empty() {
+        backend().update_buffers(&updates);
     }
 }
 

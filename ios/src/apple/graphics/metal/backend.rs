@@ -554,6 +554,14 @@ pub(super) trait MetalBackend: Send + Sync {
     }
 
     fn update_buffer(&self, handle: u64, offset: usize, bytes: &[u8]);
+
+    /// Several updates, each of a buffer from an offset on, for less than one at a time costs.
+    fn update_buffers(&self, updates: &[(u64, usize, &[u8])]) {
+        for (handle, offset, bytes) in updates {
+            self.update_buffer(*handle, *offset, bytes);
+        }
+    }
+
     fn read_buffer(&self, handle: u64, offset: usize, output: &mut [u8]);
     fn destroy_buffer(&self, handle: u64);
 

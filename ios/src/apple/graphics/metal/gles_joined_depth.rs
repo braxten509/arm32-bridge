@@ -22,6 +22,7 @@ use super::constants::{
     PIXEL_FORMAT_DEPTH32_FLOAT_STENCIL8,
 };
 use super::gles_backend::{GlesState, GlesTexture};
+use super::gles_framebuffers::delete_texture;
 use super::gles_shaders::compile_and_link_render_program;
 use super::gles_symbols::{
     glClearBufferfi, glClearBufferiv, glDeleteTextures, glDepthFunc, glDepthMask, glDepthRangef, glDrawBuffers,
@@ -262,7 +263,7 @@ fn make_joined(state: &mut GlesState, handle: u64, loads: bool) -> bool {
     texture.spec = spec;
     state.textures.insert(handle, texture);
     gles_views::remake_shared(state, handle);
-    unsafe { glDeleteTextures(1, &source.0) };
+    delete_texture(state, source.0);
     true
 }
 

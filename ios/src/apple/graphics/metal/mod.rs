@@ -40,6 +40,7 @@ mod gles_context;
 mod gles_corners;
 mod gles_draw;
 mod gles_draw_layers;
+mod gles_framebuffers;
 mod gles_groups;
 mod gles_held;
 mod gles_images;

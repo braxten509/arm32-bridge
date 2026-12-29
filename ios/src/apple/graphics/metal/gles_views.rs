@@ -17,6 +17,7 @@ use super::backend::{TextureSpec, OWN_CHANNELS};
 use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_compute::{GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT};
+use super::gles_framebuffers::delete_texture;
 use super::gles_joined_depth::{is_joined, joined_spec};
 use super::gles_state::extension_function;
 use super::gles_symbols::{
@@ -203,7 +204,7 @@ pub(super) fn remake_shared(state: &mut GlesState, parent: u64) {
     for (handle, spec, place) in views {
         if let Some((texture, _)) = make_view(state, &spec, place) {
             if let Some(old) = state.textures.insert(handle, texture) {
-                unsafe { super::gles_symbols::glDeleteTextures(1, &old.gl_name) };
+                delete_texture(state, old.gl_name);
             }
             remake_shared(state, handle);
         }

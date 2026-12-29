@@ -24,6 +24,7 @@ use super::gles_compute::{
 };
 use super::gles_context::EglContextGuard;
 use super::gles_corners::TurnedDraws;
+use super::gles_framebuffers::{delete_texture, Framebuffers};
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
 use super::gles_joined_depth::{give_back_stencils, DepthPairs};
@@ -32,11 +33,12 @@ use super::gles_samplers::{PixelFlag, Samplers};
 use super::gles_shaders::UnitLimits;
 use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
-    glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glDeleteTextures, glGenBuffers,
-    EGL_CONTEXT_CLIENT_VERSION, EGL_HEIGHT, EGL_NONE, EGL_WIDTH, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW,
-    GL_MAJOR_VERSION, GL_MAP_READ_BIT, GL_MINOR_VERSION, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+    glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glGenBuffers, EGL_CONTEXT_CLIENT_VERSION,
+    EGL_HEIGHT, EGL_NONE, EGL_WIDTH, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW, GL_MAJOR_VERSION,
+    GL_MAP_READ_BIT, GL_MINOR_VERSION, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, upload_texture_with_current_context};
+use super::gles_uniforms::UniformStream;
 use super::gles_views::{add_mirror, add_shared, make_view, refresh, written, ViewPlace, Views};
 use super::gles_visibility::Visibility;
 use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
@@ -144,9 +146,7 @@ pub(super) struct GlesState {
     pub samplers: Samplers,
     pub render_pipelines: HashMap<u64, Arc<CompiledRenderPipeline>>,
     pub compute_pipelines: HashMap<u64, CompiledComputePipeline>,
-    pub render_fbo: u32,
-    /// How many color slots of `render_fbo` the last pass left something in.
-    pub colors_attached: usize,
+    pub framebuffers: Framebuffers,
     pub read_fbo: u32,
     pub draw_fbo: u32,
     pub draw_vao: u32,
@@ -164,6 +164,7 @@ pub(super) struct GlesState {
     pub views: Views,
     pub visibility: Visibility,
     pub scratch_ubos: Vec<u32>,
+    pub uniform_stream: UniformStream,
     pub scratch_vbos: Vec<u32>,
     pub present_program: u32,
     pub present_turn_uniform: i32,
@@ -206,8 +207,7 @@ impl GlesState {
             samplers: Samplers::default(),
             render_pipelines: HashMap::new(),
             compute_pipelines: HashMap::new(),
-            render_fbo: 0,
-            colors_attached: 0,
+            framebuffers: Framebuffers::default(),
             read_fbo: 0,
             draw_fbo: 0,
             draw_vao: 0,
@@ -223,6 +223,7 @@ impl GlesState {
             views: Views::default(),
             visibility: Visibility::default(),
             scratch_ubos: Vec::new(),
+            uniform_stream: UniformStream::default(),
             scratch_vbos: Vec::new(),
             present_program: 0,
             present_turn_uniform: -1,
@@ -239,7 +240,6 @@ impl GlesState {
                 state.gles_major = major;
                 state.gles_minor = minor;
                 state.ubo_alignment = align.max(1) as usize;
-                opengl::glGenFramebuffers(1, &mut state.render_fbo);
                 opengl::glGenFramebuffers(1, &mut state.read_fbo);
                 opengl::glGenFramebuffers(1, &mut state.draw_fbo);
                 opengl::glGenVertexArrays(1, &mut state.draw_vao);
@@ -330,6 +330,26 @@ impl GlesBackend {
     }
 }
 
+/// Puts bytes into one buffer, up to its end; Metal's context is current.
+fn write_buffer(state: &mut GlesState, handle: u64, offset: usize, bytes: &[u8]) {
+    let Some(buffer) = state.buffers.get(&handle) else {
+        return;
+    };
+    let gl_name = buffer.gl_name;
+    let max_copy = buffer.length.saturating_sub(offset).min(bytes.len());
+    if max_copy == 0 {
+        return;
+    }
+    state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
+    state.turned_draws.forget(handle);
+    state.held_copies.update(handle, offset, &bytes[..max_copy]);
+    unsafe {
+        opengl::glBindBuffer(GL_ARRAY_BUFFER, gl_name);
+        glBufferSubData(GL_ARRAY_BUFFER, offset as isize, max_copy as isize, bytes.as_ptr());
+        opengl::glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+}
+
 impl MetalBackend for GlesBackend {
     fn create_buffer(&self, length: usize, initial_bytes: Option<&[u8]>) -> u64 {
         self.with_state(|state| {
@@ -365,25 +385,16 @@ impl MetalBackend for GlesBackend {
         if bytes.is_empty() {
             return;
         }
+        self.update_buffers(&[(handle, offset, bytes)]);
+    }
+
+    fn update_buffers(&self, updates: &[(u64, usize, &[u8])]) {
         self.with_state(|state| {
-            let Some(buffer) = state.buffers.get(&handle) else {
-                return;
-            };
-            let gl_name = buffer.gl_name;
-            let max_copy = buffer.length.saturating_sub(offset).min(bytes.len());
-            if max_copy == 0 {
-                return;
-            }
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return;
             };
-            state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
-            state.turned_draws.forget(handle);
-            state.held_copies.update(handle, offset, &bytes[..max_copy]);
-            unsafe {
-                opengl::glBindBuffer(GL_ARRAY_BUFFER, gl_name);
-                glBufferSubData(GL_ARRAY_BUFFER, offset as isize, max_copy as isize, bytes.as_ptr());
-                opengl::glBindBuffer(GL_ARRAY_BUFFER, 0);
+            for (handle, offset, bytes) in updates {
+                write_buffer(state, *handle, *offset, bytes);
             }
         });
     }
@@ -524,7 +535,7 @@ impl MetalBackend for GlesBackend {
             if let Some(texture) = state.textures.remove(&handle) {
                 if guard.is_some() {
                     state.views.forget(handle);
-                    unsafe { glDeleteTextures(1, &texture.gl_name) };
+                    delete_texture(state, texture.gl_name);
                 }
             }
         });

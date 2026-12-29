@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 
 use super::super::backend::{backend, PresentRequest, RecordedCommand};
-use super::super::buffers::{sync_buffer_from_gpu, sync_buffer_to_gpu};
+use super::super::buffers::{sync_buffer_from_gpu, sync_buffers_to_gpu};
 use super::super::command_order::run_in_order;
 use super::super::constants::{COMMAND_STATUS_COMPLETED, COMMAND_STATUS_ERROR, COMMAND_STATUS_SCHEDULED};
 use super::super::handlers::{self, When};
@@ -160,9 +160,7 @@ pub(in crate::apple::graphics::metal) fn run_committed(this: Id) {
     // The chip reads what the processor wrote up to here; a buffer the chip writes is read back
     // whole, so it needs the processor's bytes first too.
     let written_only = turn.sync_out.iter().filter(|&id| !turn.sync_in.contains(id));
-    for &buffer in turn.sync_in.iter().chain(written_only) {
-        sync_buffer_to_gpu(buffer);
-    }
+    sync_buffers_to_gpu(turn.sync_in.iter().chain(written_only).copied());
     linear_textures::follow();
     let result = if turn.failed {
         Ok(())

@@ -26,6 +26,7 @@ use super::gles_draw_layers::{
     apply_scissor, apply_viewport, bind_vertex_attributes, note_draw_shader_writes, read_sample_positions,
     run_layered_draw, set_first_vertex, sync_draw_barriers,
 };
+use super::gles_framebuffers::bind_targets;
 use super::gles_groups::Settings;
 use super::gles_held::{bind_held, StageBindings};
 use super::gles_images::bind_written_image;
@@ -33,8 +34,8 @@ use super::gles_indexed_draw::{draw_indexed, turned_draw, IndexedDraw};
 use super::gles_joined_depth::join_depth_and_stencil;
 use super::gles_samplers::bind_texture;
 use super::gles_state::{
-    apply_blend_states, apply_depth_stencil_state, apply_pass_clears, attach_colors, attach_depth_stencil,
-    gl_primitive_mode, resolve_attachments, resolve_target, GL_BACK, GL_FRONT,
+    apply_blend_states, apply_depth_stencil_state, apply_pass_clears, gl_primitive_mode, resolve_attachments,
+    resolve_target, GL_BACK, GL_FRONT,
 };
 use super::gles_symbols::{
     glBlendColor, glCullFace, glDepthMask, glDepthRangef, glDrawArraysInstanced, glDrawElementsInstanced, glFrontFace,
@@ -123,17 +124,12 @@ pub(super) fn execute_render_pass(
     }
     join_depth_and_stencil(state, pass);
     let layer_count = pass.render_target_array_length.max(1);
-    unsafe { opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.render_fbo) };
     for layer in (0..layer_count).rev() {
-        attach_colors(state, pass, layer);
-        attach_depth_stencil(state, pass, layer);
-        let status = unsafe { opengl::glCheckFramebufferStatus(opengl::FRAMEBUFFER) };
-        if status != opengl::FRAMEBUFFER_COMPLETE {
+        if let Err(status) = bind_targets(state, pass, layer) {
             static TOLD: std::sync::Once = std::sync::Once::new();
             TOLD.call_once(|| {
                 crate::log!("Metal: the chip refuses a pass's targets ({status:#x}); skipping its draws")
             });
-            unsafe { opengl::glBindFramebuffer(opengl::FRAMEBUFFER, 0) };
             return Ok(());
         }
         apply_pass_clears(state, pass);
@@ -445,7 +441,7 @@ fn apply_render_action(
             state.sync_writes(u32::MAX);
             super::gles_compute::execute_compute_actions(state, actions);
             unsafe {
-                opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.render_fbo);
+                opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.framebuffers.current);
                 opengl::glBindVertexArray(state.draw_vao);
                 if let Some(pipeline) = state.render_pipelines.get(&bindings.pipeline_handle) {
                     opengl::glUseProgram(pipeline.program);
@@ -528,7 +524,6 @@ pub(super) fn prepare_draw(
         }
         bind_uniform_block(
             state,
-            slot_index,
             stage_buffers.get(&block.metal_index),
             block.binding_point,
             block.byte_size,
