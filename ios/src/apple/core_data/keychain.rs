@@ -377,12 +377,26 @@ extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
     })
 }
 
+/// How many items a query wants at most (`kSecMatchLimit`): one, all or a number, and one when it says nothing.
+fn most_wanted(query: &[(String, Id)]) -> usize {
+    let limit = query
+        .iter()
+        .find(|(key, _)| key == "m_Limit")
+        .map_or(0, |(_, value)| *value);
+    if collections::is_number(limit) {
+        // Apple's own "no limit" is a negative number.
+        usize::try_from(collections::number_as_i64(limit)).unwrap_or(usize::MAX)
+    } else if string::is_string(limit) && string::get(limit) == "m_LimitAll" {
+        usize::MAX
+    } else {
+        1
+    }
+}
+
 /// One look at what a query asks for; `None` when an item changed while the owner was being asked.
 fn copy_once(query: &[(String, Id)], result: *mut Id) -> Option<i32> {
-    let all = query
-        .iter()
-        .any(|(key, value)| key == "m_Limit" && string::get(*value) == "m_LimitAll");
-    let found = match find(query, if all { usize::MAX } else { 1 }) {
+    let most = most_wanted(query);
+    let found = match find(query, most) {
         Ok(found) => found,
         Err(code) => return Some(code),
     };
@@ -412,7 +426,8 @@ fn copy_once(query: &[(String, Id)], result: *mut Id) -> Option<i32> {
             return Some(code);
         }
     }
-    let value = if all {
+    // Any limit but one is answered with a list, also when only one item was found.
+    let value = if most != 1 {
         let list: Vec<Id> = opened.iter().map(|item| result_for(item, query)).collect();
         let array = collections::array_from(&list);
         // The array retains each element now; drop our temporary ownership.
