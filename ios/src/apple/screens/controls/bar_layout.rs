@@ -20,6 +20,7 @@ use super::modern::symbols::{
     is_symbol as is_symbol_image, resolved_with_preferred, symbol_configuration_for_font,
     symbol_configuration_with_scale,
 };
+use super::presenting::is_pad;
 use super::tint::{chosen_tint, tint_of};
 use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
@@ -36,6 +37,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 pub(super) const BAR_HEIGHT: f64 = 44.0;
 /// A navigation bar's row with the looks of iOS 26; a toolbar keeps `BAR_HEIGHT`.
 const NEWER_NAVIGATION_HEIGHT: f64 = 54.0;
+/// A navigation bar's row up to iOS 6 on a phone that lies on its side.
+const OLD_SIDEWAYS_HEIGHT: f64 = 32.0;
 /// Where a bar keeps the pictures a game gave it, for itself and for the shadow at its edge.
 pub(super) const BAR_PICTURE: &str = "barPicture";
 pub(super) const BAR_SHADOW: &str = "barShadow";
@@ -92,12 +95,11 @@ pub(super) fn refresh_bar(bar: Id) {
 /// Applies the appearance's background, explicit `barTintColor`, or the usual translucent fill of `barStyle`.
 pub(super) fn apply_bar_background(bar: Id) {
     if let Some(color) = bar_appearances::background_color(bar) {
-        property_set(bar, "background", color as u64);
-        property_set(bar, "defaultBarFill", 1);
+        fill_as_usual(bar, color);
         return;
     }
     if get_id(bar, BAR_PICTURE) != 0 {
-        if get_flag(bar, "defaultBarFill", false) {
+        if has_usual_fill(bar) {
             property_set(bar, "background", 0);
         }
         return;
@@ -107,7 +109,7 @@ pub(super) fn apply_bar_background(bar: Id) {
         property_set(bar, "background", custom as u64);
         return;
     }
-    if get_id(bar, "background") == 0 || get_flag(bar, "defaultBarFill", false) {
+    if get_id(bar, "background") == 0 || has_usual_fill(bar) {
         // The newer toolbar is its buttons' glass alone.
         let rgba = if newer_looks() && class_is(bar, "UIToolbar") {
             [0.0; 4]
@@ -116,9 +118,20 @@ pub(super) fn apply_bar_background(bar: Id) {
         } else {
             LIGHT_BAR_RGBA
         };
-        property_set(bar, "background", colored(rgba) as u64);
-        property_set(bar, "defaultBarFill", 1);
+        fill_as_usual(bar, colored(rgba));
     }
+}
+
+fn fill_as_usual(bar: Id, color: Id) {
+    property_set(bar, "background", color as u64);
+    property_set(bar, "defaultBarFill", color as u64);
+}
+
+/// Whether the bar still shows the fill it got here. Up to iOS 6 a color the app set since then takes its place;
+/// later the bar's own fill lies over that color.
+fn has_usual_fill(bar: Id) -> bool {
+    let fill = get_id(bar, "defaultBarFill");
+    fill != 0 && (!built_for_ios6() || get_id(bar, "background") == fill)
 }
 
 fn is_dark_bar(bar: Id) -> bool {
@@ -343,10 +356,13 @@ fn button_font(is_strong: bool) -> Id {
     fonts::font(name, TITLE_FONT_SIZE)
 }
 
-/// How high a navigation bar's row of buttons is.
+/// How high a navigation bar's row of buttons is. Up to iOS 6 it is lower on a phone that lies on its side.
 pub(super) fn navigation_height() -> f64 {
+    let (width, height, _) = screen_points();
     if newer_looks() {
         NEWER_NAVIGATION_HEIGHT
+    } else if built_for_ios6() && width > height && !is_pad() {
+        OLD_SIDEWAYS_HEIGHT
     } else {
         BAR_HEIGHT
     }

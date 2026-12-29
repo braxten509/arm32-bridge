@@ -29,6 +29,7 @@ mod transition;
 
 pub(in crate::apple::screens) use hiding::{hide, unlink, Leaving};
 pub(in crate::apple::screens) use showing::{is_shown_so, show};
+pub(in crate::apple::screens::controls) use styles::is_pad;
 pub(in crate::apple::screens) use styles::{is_plain, presenter_for};
 pub(in crate::apple::screens) use transition::{accompany, blocks_touches, go_along, is_busy, over};
 

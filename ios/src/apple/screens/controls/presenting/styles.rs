@@ -91,7 +91,8 @@ pub(super) fn style_of(screen: Id) -> isize {
     }
 }
 
-fn is_pad() -> bool {
+/// Whether the device is told to be an iPad.
+pub(in crate::apple::screens::controls) fn is_pad() -> bool {
     let device = runtime::send(runtime::class_named("UIDevice"), "currentDevice", &[]);
     runtime::send(device, "userInterfaceIdiom", &[]) == 1
 }

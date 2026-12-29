@@ -19,8 +19,11 @@ const PAGE: usize = 4096;
 /// Of the 64 bits the system tells of a page: it is in memory, or was moved out to save room.
 const IN_USE: u64 = 1 << 63 | 1 << 62;
 const PAGES_AT_ONCE: usize = 4096;
-/// Memory of the graphics driver and of Java, neither of which knows our objects.
-const FOREIGN: [&str; 4] = ["/dev/", "dalvik", "/memfd:", "[vvar"];
+/// How the names of memory begin that belongs to the graphics driver and the system, which know none of our objects.
+/// Only the beginning counts: the program itself may lie in a folder called `dev`.
+const FOREIGN: [&str; 3] = ["/dev/", "/memfd:", "[vvar"];
+/// Stands somewhere in the names of Java's memory.
+const JAVA: &str = "dalvik";
 
 /// Whether this process may look through its own memory.
 pub(super) fn can_read() -> bool {
@@ -100,7 +103,9 @@ fn areas() -> Option<Vec<(usize, usize)>> {
         let mut parts = line.split_ascii_whitespace();
         let (start, end) = parts.next()?.split_once('-')?;
         let rights = parts.next()?;
-        if !rights.starts_with("rw") || FOREIGN.iter().any(|name| line.contains(name)) {
+        // After the offset, the device and the file's number.
+        let name = parts.nth(3).unwrap_or_default();
+        if !rights.starts_with("rw") || name.contains(JAVA) || FOREIGN.iter().any(|begin| name.starts_with(begin)) {
             return None;
         }
         Some((
@@ -200,7 +205,8 @@ mod tests {
         list[PIECE_WORDS + 7] = std::hint::black_box(WORD_IN_LIST);
         let on_stack = [std::hint::black_box(WORD_IN_LIST) + 1; 1];
         KEPT.store(std::hint::black_box(WORD_IN_LIST) + 2, Ordering::Relaxed);
-        std::hint::black_box((&list, &on_stack));
+        // The static too: one that nobody reads would be left out of the program.
+        std::hint::black_box((&list, &on_stack, &KEPT));
         assert!(each_word_between(WORD_IN_LIST, WORD_IN_LIST + 2, found).is_some());
         std::hint::black_box((&list, &on_stack));
         for count in &FOUND {

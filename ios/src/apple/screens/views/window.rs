@@ -336,10 +336,15 @@ pub(super) fn appearing(view: Id) -> Vec<Id> {
         .collect()
 }
 
+/// Tells the controllers `appearing` returned that they are shown. A container among them hears it too: a
+/// program may put a navigation controller's view on the screen by hand, with no root controller around it.
 pub(super) fn appeared(controllers: Vec<Id>) {
     for controller in controllers {
         if property_get(controller, "appearing") == Some(1) {
             appeared_at_once(controller);
+            if stands_alone(controller) {
+                put_on_screen(controller);
+            }
         }
     }
 }
@@ -353,7 +358,17 @@ pub(super) fn disappearing(view: Id) -> Vec<Id> {
 }
 
 pub(super) fn disappeared(controllers: Vec<Id>) {
-    controllers.into_iter().for_each(disappeared_at_once);
+    for controller in controllers {
+        disappeared_at_once(controller);
+        if stands_alone(controller) {
+            property_set(controller, "onScreen", 0);
+        }
+    }
+}
+
+/// Whether no container looks after `controller`, so nobody else tells it when it is on the screen.
+fn stands_alone(controller: Id) -> bool {
+    property_get(controller, "parentController").unwrap_or(0) == 0
 }
 
 /// Removes `view` from its superview while delivering UIKit move and appearance callbacks.

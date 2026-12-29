@@ -78,6 +78,7 @@ fn ensure_builtin_families() {
     static REGISTERED: Once = Once::new();
     REGISTERED.call_once(|| {
         register_family(Arc::new(crate::storm8::Storm8Factory));
+        register_family(Arc::new(crate::playmesh::PlaymeshFactory));
     });
 }
 

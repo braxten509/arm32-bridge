@@ -20,6 +20,7 @@ pub mod http;
 pub mod matching;
 pub mod native_http;
 pub mod pack;
+pub mod playmesh;
 pub mod privacy;
 pub mod response_reader;
 pub mod socket_http;

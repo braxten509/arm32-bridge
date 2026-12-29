@@ -3,7 +3,7 @@
 //! Used by `super::register` during UIKit control setup and by `screens::views` when presenting
 //! or setting root navigation controllers (`gamebridgeShown`).
 //!
-//! Uses `super::{bars, helpers}`, `core_data::{collections, string}`, `graphics::geometry`,
+//! Uses `super::{bars, helpers, page_box}`, `core_data::{collections, string}`, `graphics::geometry`,
 //! `screens::views`, `shared::{counted, object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, `UIViewController` extra property/method handlers, and
@@ -13,6 +13,7 @@ use super::bar_items::large_titles;
 use super::bars::{navigation_height, refresh_bar, BAR_HEIGHT};
 use super::helpers::{get_flag, get_id, later, new_view, new_view_named, set_frame, tell, OBJECT_INSTANCE_SIZE};
 use super::navigation_items::register_controller_extensions;
+use super::page_box;
 use super::presenting::navigation_motion::{self, Change};
 use super::tabs::covered_below;
 use crate::apple::core_data::{collections, string};
@@ -130,10 +131,10 @@ fn shows_bar(this: Id) -> bool {
     bar != 0 && view_state(bar).superview == get_id(this, "view") && !get_flag(bar, "hidden", false)
 }
 
-/// Where the top screen's view belongs in the container. Content that does not scroll starts under a large
+/// Where the top screen's view belongs in its holder. Content that does not scroll starts under a large
 /// title or a search bar.
 fn hosted_place(this: Id) -> Rect {
-    let size = view_state(get_id(this, "view")).frame.size;
+    let size = view_state(page_box::holder_of(this)).frame.size;
     let below = match shows_bar(this) && large_titles::content_scroll(get_id(this, "hostedView")) == 0 {
         true => large_titles::full_extra(get_id(this, "navigationBar")),
         false => 0.0,
@@ -148,6 +149,7 @@ fn layout_hosted_view(this: Id) {
         return;
     }
     let size = view_state(container).frame.size;
+    page_box::fit(this);
     let hosted = get_id(this, "hostedView");
     if hosted != 0 && !get_flag(this, "isMoving", false) {
         let content_frame = hosted_place(this);
@@ -157,7 +159,7 @@ fn layout_hosted_view(this: Id) {
     }
     let bar = get_id(this, "navigationBar");
     if bar != 0 && view_state(bar).superview == container {
-        let bar_frame = large_titles::bar_frame(bar, size.width);
+        let bar_frame = page_box::bar_place(bar, large_titles::bar_frame(bar, size.width));
         if view_state(bar).frame != bar_frame {
             set_frame(bar, bar_frame);
             refresh_bar(bar);
@@ -251,18 +253,19 @@ fn sync_top_view(this: Id) {
     if nav_stack(this).last().copied().unwrap_or(0) != top {
         return;
     }
+    let holder = page_box::holder_of(this);
     let old_view = get_id(this, "hostedView");
     if old_view != 0 && old_view != new_view {
         property_set(this, "hostedView", 0);
-        if view_state(old_view).superview == container {
+        if view_state(old_view).superview == holder {
             runtime::send(old_view, "removeFromSuperview", &[]);
         }
     }
     if new_view != 0 {
         property_set(this, "hostedView", new_view as u64);
         layout_hosted_view(this);
-        if view_state(new_view).superview != container {
-            runtime::send(container, "insertSubview:atIndex:", &[new_view, 0]);
+        if view_state(new_view).superview != holder {
+            runtime::send(holder, "insertSubview:atIndex:", &[new_view, 0]);
         }
     }
     sync_bars(this);
@@ -454,6 +457,10 @@ fn move_to(this: Id, (from, to): (Id, Id), goes_back: bool, done: impl FnOnce(bo
         place: hosted_place(this),
         done: Box::new(move |is_finished| {
             property_set(this, "isMoving", 0);
+            if is_finished && get_id(this, "pageBox") != 0 {
+                // The box may have grown meanwhile, by a toolbar that went.
+                layout_hosted_view(this);
+            }
             done(is_finished);
             counted::release(this);
         }),

@@ -72,6 +72,16 @@ From PROTOCOL.md (~/dev/arm32-bridge-games/farmstory) and the recorded traffic:
 - State is saved after every change to <app files>/gamebridge-offline/<host>.json
   (write to .tmp, then rename).
 
+### 4b. PlayMesh stand-in (offline_engine/src/playmesh, 2026-12-29)
+
+For the iPhone tank game Fishies, whose server grow.playmesh.com is gone:
+- The game does every action itself, then sends the list; the stand-in repeats it on the saved
+  state and answers with what only a server decides (levels, quests, baby fish, luck coins).
+- Prices, rules, texts and the pictures only the old server had are not in the code. They are
+  in the game's offline data as recorded answers: `/api_fish/catalog` and `/images/...` of
+  grow.playmesh.com. "Import offline data" puts them, the three host routes and Offline mode in place.
+- Nothing is recorded from a live server, so there is no fingerprint.
+
 ### 5. Offline pack (data, never in git)
 
 The recorded answers and the mirrored CDN pictures belong to the game's maker, so they stay

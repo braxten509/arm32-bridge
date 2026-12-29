@@ -68,6 +68,7 @@ mod navigation_items;
 mod newer_views;
 mod notifications;
 mod page_and_split;
+mod page_box;
 pub(in crate::apple::screens) mod page_control;
 mod phone_documents;
 pub mod phone_share;
@@ -129,6 +130,8 @@ mod alerts_tests;
 mod buttons_tests;
 #[cfg(feature = "own_tests")]
 mod controls_drawing_tests;
+#[cfg(feature = "own_tests")]
+mod page_box_tests;
 #[cfg(feature = "own_tests")]
 mod scroll_drag_tests;
 #[cfg(feature = "own_tests")]

@@ -15,6 +15,7 @@ use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::controls::helpers::{
     colored, frame_of, get_flag, get_id, new_object, new_view_named, set_frame, tell,
 };
+use crate::apple::screens::controls::page_box::holder_of;
 use crate::apple::screens::controls::scroll_gestures::{goes_first, GOES_FIRST};
 use crate::apple::screens::views::{
     add_view_transition, did_appear, did_disappear, drain_modal_queue, leaves_after_all, may_animate, stays_after_all,
@@ -84,7 +85,7 @@ pub(in crate::apple::screens::controls) fn change(change: Change, bars: impl FnO
         place,
         done,
     } = change;
-    let holder = get_id(navigation, "view");
+    let holder = holder_of(navigation);
     let (from_view, to_view) = (runtime::send(from, "view", &[]), runtime::send(to, "view", &[]));
     let start = frame_of(from_view);
     let (animator, steering) = movers(navigation, from, to, goes_back);
