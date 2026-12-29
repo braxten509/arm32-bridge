@@ -168,6 +168,9 @@ system! {
     glBeginQuery(target: Enum, query: u32);
     glEndQuery(target: Enum);
     glGetQueryObjectuiv(query: u32, name: Enum, out: *mut u32);
+    glFenceSync(condition: Enum, flags: u32) -> usize;
+    glClientWaitSync(fence: usize, flags: u32, nanoseconds: u64) -> Enum;
+    glDeleteSync(fence: usize);
 }
 
 /// Waits for all submitted OpenGL ES commands on the current context to finish on the GPU.

@@ -123,6 +123,7 @@ pub(super) fn execute_render_pass(
         refresh(state, target);
     }
     join_depth_and_stencil(state, pass);
+    state.uniform_stream.rest_full_pieces();
     let layer_count = pass.render_target_array_length.max(1);
     for layer in (0..layer_count).rev() {
         if let Err(status) = bind_targets(state, pass, layer) {
@@ -524,6 +525,7 @@ pub(super) fn prepare_draw(
         }
         bind_uniform_block(
             state,
+            slot_index,
             stage_buffers.get(&block.metal_index),
             block.binding_point,
             block.byte_size,

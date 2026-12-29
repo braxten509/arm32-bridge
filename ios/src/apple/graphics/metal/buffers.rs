@@ -12,7 +12,7 @@
 //! and `MTLBuffer` Objective-C method handlers.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::backend::backend;
 use super::constants::{
@@ -33,7 +33,7 @@ const PURGEABLE_STATE_NON_VOLATILE: usize = 2;
 
 /// The bytes behind a buffer. Owned memory is kept as a raw pointer because the game writes to it.
 enum BufferMemory {
-    Owned(*mut [u8]),
+    Owned(Arc<OwnedBytes>),
     /// The very bytes the chip reads, where the way offers them: nothing is copied over.
     Mapped(*mut u8),
     External {
@@ -44,16 +44,36 @@ enum BufferMemory {
 
 unsafe impl Send for BufferMemory {}
 
-impl Drop for BufferMemory {
+/// Bytes that go when the buffer and every upload that reads them are done with them.
+struct OwnedBytes(*mut [u8]);
+
+unsafe impl Send for OwnedBytes {}
+unsafe impl Sync for OwnedBytes {}
+
+impl Drop for OwnedBytes {
     fn drop(&mut self) {
-        if let Self::Owned(bytes) = *self {
-            drop(unsafe { Box::from_raw(bytes) });
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
+/// What an upload reads after the table of buffers is free for others again.
+enum UploadBytes {
+    Kept(Arc<OwnedBytes>),
+    /// Memory of the game's own may go at any time once the game lets go of the buffer.
+    Copied(Vec<u8>),
+}
+
+impl UploadBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Kept(bytes) => unsafe { &*bytes.0 },
+            Self::Copied(bytes) => bytes,
         }
     }
 }
 
 fn owned_memory(bytes: Vec<u8>) -> BufferMemory {
-    BufferMemory::Owned(Box::into_raw(bytes.into_boxed_slice()))
+    BufferMemory::Owned(Arc::new(OwnedBytes(Box::into_raw(bytes.into_boxed_slice()))))
 }
 
 /// The chip's own bytes where the processor can see them, and a copy of `bytes` where it cannot.
@@ -82,7 +102,7 @@ struct BufferState {
 impl BufferState {
     fn raw_pointer(&self) -> *mut u8 {
         match &self.memory {
-            BufferMemory::Owned(bytes) => bytes.cast::<u8>(),
+            BufferMemory::Owned(bytes) => bytes.0.cast::<u8>(),
             BufferMemory::Mapped(pointer) => *pointer,
             BufferMemory::External { pointer, .. } => *pointer,
         }
@@ -259,21 +279,27 @@ pub(super) fn sync_buffer_to_gpu(object: Id) {
     sync_buffers_to_gpu(std::iter::once(object));
 }
 
-/// Uploads the bytes of several buffers at once, straight from the game's memory.
+/// Uploads the bytes of several buffers at once, straight from the memory they share with the game.
 pub(super) fn sync_buffers_to_gpu(objects: impl Iterator<Item = Id>) {
-    let updates: Vec<(u64, usize, &[u8])> = {
+    let uploads: Vec<(u64, UploadBytes)> = {
         let guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         objects
             .filter_map(|object| guard.get(&object))
             .filter(|state| state.keeps_own_copy() && state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0)
-            // SAFETY: work that reads a buffer keeps it, and so its memory, until the work is done.
             .map(|state| {
-                let bytes = unsafe { std::slice::from_raw_parts(state.raw_pointer().cast_const(), state.length) };
-                (state.handle, 0, bytes)
+                let bytes = match &state.memory {
+                    BufferMemory::Owned(bytes) => UploadBytes::Kept(bytes.clone()),
+                    _ => UploadBytes::Copied(state.as_slice().to_vec()),
+                };
+                (state.handle, bytes)
             })
             .collect()
     };
-    if !updates.is_empty() {
+    if !uploads.is_empty() {
+        let updates: Vec<_> = uploads
+            .iter()
+            .map(|(handle, bytes)| (*handle, 0, bytes.as_slice()))
+            .collect();
         backend().update_buffers(&updates);
     }
 }
