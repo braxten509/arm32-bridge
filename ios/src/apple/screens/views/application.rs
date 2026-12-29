@@ -3,7 +3,7 @@
 //! Used by `views::mod` (`register`, `register_notifications`, and `ignoring_touches` re-export)
 //! and `screens::touch` (checking `ignoring_touches`).
 //!
-//! Uses `super::{screen, view, window}`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::{helper_direction, screen, view, window}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::geometry`, `crate::apple::screens::controls`,
 //! `crate::apple::services::app`, `crate::apple::shared::{object, properties, stubs}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
@@ -14,6 +14,7 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
+use super::helper_direction;
 use super::screen::current_interface;
 use super::window::{key_window, WINDOWS};
 use crate::apple::core_data::run_loop::later::call_block_on_main_queue;
@@ -253,7 +254,7 @@ extern "C" fn app_background_refresh(_this: Id, _selector: Sel) -> isize {
 }
 
 extern "C" fn app_status_bar_orientation(_this: Id, _selector: Sel) -> isize {
-    current_interface().orientation
+    helper_direction::direction()
 }
 
 /// `-statusBarOrientationAnimationDuration`: seconds the status bar takes to make a quarter turn

@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use super::geometry;
 use crate::apple::core_data::{foundation, run_loop};
 use crate::apple::graphics::geometry::{Rect, Size, Transform, IDENTITY};
-use crate::apple::screens::views::{key_window, screen_points, send_rect, turn_interface, windows};
+use crate::apple::screens::views::{key_window, screen_direction, screen_points, send_rect, turn_interface, windows};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
@@ -46,7 +46,7 @@ fn application() -> Id {
 // ----- Which ways are allowed -----
 
 pub(super) fn current() -> isize {
-    runtime::send(application(), "statusBarOrientation", &[]) as isize
+    screen_direction()
 }
 
 /// The root view controller of a window and everything presented over it.

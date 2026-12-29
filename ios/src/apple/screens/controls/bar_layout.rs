@@ -28,7 +28,7 @@ use crate::apple::graphics::drawing::{symbol_picture, SIDE_PER_POINT};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::traits::{is_dark_for, shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{
-    built_for_ios6, image_changed, image_info, image_points, screen_points, view_state,
+    built_for_ios6, faces_sideways, image_changed, image_info, image_points, screen_points, view_state,
 };
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -361,7 +361,7 @@ pub(super) fn navigation_height() -> f64 {
     let (width, height, _) = screen_points();
     if newer_looks() {
         NEWER_NAVIGATION_HEIGHT
-    } else if built_for_ios6() && width > height && !is_pad() {
+    } else if built_for_ios6() && (width > height || faces_sideways()) && !is_pad() {
         OLD_SIDEWAYS_HEIGHT
     } else {
         BAR_HEIGHT

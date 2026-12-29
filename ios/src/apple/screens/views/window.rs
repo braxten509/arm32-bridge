@@ -367,7 +367,7 @@ pub(super) fn disappeared(controllers: Vec<Id>) {
 }
 
 /// Whether no container looks after `controller`, so nobody else tells it when it is on the screen.
-fn stands_alone(controller: Id) -> bool {
+pub(super) fn stands_alone(controller: Id) -> bool {
     property_get(controller, "parentController").unwrap_or(0) == 0
 }
 
@@ -532,7 +532,7 @@ fn forwards_to_children(controller: Id) -> bool {
 }
 
 /// Returns the controller whose own `view` is `view`, or `0` if none.
-fn owner_of(view: Id) -> Id {
+pub(super) fn owner_of(view: Id) -> Id {
     let controller = property_get(view, "viewController").unwrap_or(0) as Id;
     if controller != 0 && property_get(controller, "view") == Some(view as u64) {
         controller

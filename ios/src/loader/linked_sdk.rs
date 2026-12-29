@@ -1,12 +1,15 @@
-//! Which iOS SDK the loaded 64-bit game was built with.
+//! Which iOS SDK the running game was built with.
 //!
 //! Some Apple functions keep their old behaviour for programs built before a given iOS version,
-//! so a stand-in asks here. Used by `crate::apple::core_data::crypto` and `crate::apple_system::mach`. Uses `super::load`.
+//! so a stand-in asks here. Used by `crate::apple::core_data::crypto` and `crate::apple_system::mach`. Uses `super::load`
+//! and `core_data::system_version`.
 //!
 //! The answer is read from the game's own Mach-O header, which is loaded at the start of its
 //! memory.
 //!
 //! Main parts, in order: the load command layout, the public question, and reading the header.
+
+use crate::apple::core_data::system_version::sdk_of_app;
 
 /// The load commands that name the SDK, and where in them it is. The oldest system comes just before.
 const LC_VERSION_MIN_IPHONEOS: u32 = 0x25;
@@ -19,12 +22,15 @@ const COMMAND_COUNT_OFFSET: usize = 16;
 /// Versions are packed as major (16 bits), minor, and patch.
 const MAJOR_VERSION_SHIFT: u32 = 16;
 
-/// Whether the game was built with the SDK of iOS `major` or later; yes when it does not say.
+/// Whether the game was built with the SDK of iOS `major` or later; yes when nothing says.
+///
+/// A 32-bit game is not loaded the way a 64-bit one is, so its `Info.plist` answers for it.
 pub fn built_with_sdk_at_least(major: u32) -> bool {
-    let Some(loaded) = super::try_loaded() else {
-        return true;
-    };
-    unsafe { versions_of(loaded.start as *const u8) }.is_none_or(|(_, sdk)| sdk >> MAJOR_VERSION_SHIFT >= major)
+    super::try_loaded()
+        .and_then(|loaded| unsafe { versions_of(loaded.start as *const u8) })
+        .map(|(_, sdk)| sdk >> MAJOR_VERSION_SHIFT)
+        .or_else(sdk_of_app)
+        .is_none_or(|sdk| sdk >= major)
 }
 
 /// The oldest iOS the game runs on, and the SDK it was built with; zeros when it does not say.

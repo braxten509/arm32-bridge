@@ -238,6 +238,11 @@ pub(super) fn current_interface() -> Interface {
     current_geometry().interface
 }
 
+/// The way the screen itself faces, whatever a game that turns its own pages is told (`helper_direction`).
+pub(in crate::apple::screens) fn screen_direction() -> isize {
+    current_interface().orientation
+}
+
 /// Turns the told screen size to the app's starting orientation (upright apps get it tall).
 pub(super) fn oriented_screen(screen: (f64, f64, f64), info: Option<&plist::Value>) -> (f64, f64, f64) {
     let (long, short) = (screen.0.max(screen.1), screen.0.min(screen.1));
