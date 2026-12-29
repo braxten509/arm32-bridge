@@ -17,13 +17,15 @@ const MAX_BAD_OBJECT_LOGS: usize = 20;
 /// Kind of one variadic argument consumed by a printf-style or Foundation format string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FormatArg {
-    /// Four guest bytes, sign-extended into an 8-byte slot (`%d`, `%u`, `%x`, `%c`, `%ld`, `%zu`, `%hd`).
+    /// Four guest bytes, sign-extended into an 8-byte slot (`%d`, `%c`, `%ld`, `%hd`).
     Int,
+    /// Four guest bytes without a sign (`%u`, `%x`, `%lu`, `%zu`): the upper half of the slot is zero.
+    Unsigned,
     /// Eight guest bytes (`%lld`, `%qd`, `%jd`, and floating-point specifiers).
     Long,
     /// Objective-C object (`%@`, or predicate key-path `%K`).
     Object,
-    /// Guest pointer translated to a host address (`%s`, `%S`, `%p`).
+    /// Guest pointer translated to a host address (`%s`, `%S`, `%p`, `%n`).
     Pointer,
 }
 
@@ -58,7 +60,8 @@ pub(super) fn format_kinds(format: &str) -> Vec<FormatArg> {
             i = digits_start;
             None
         };
-        while i < bytes.len() && b"-+ #0'".contains(&bytes[i]) {
+        // `'` is no flag in Foundation's texts: `%'d` is written out as it is.
+        while i < bytes.len() && b"-+ #0".contains(&bytes[i]) {
             i += 1;
         }
         let mut parse_width = |index: &mut usize| {
@@ -87,10 +90,13 @@ pub(super) fn format_kinds(format: &str) -> Vec<FormatArg> {
         let kind = match conversion {
             // %K names a key path in an NSPredicate format string.
             b'@' | b'K' => FormatArg::Object,
-            b's' | b'S' | b'p' => FormatArg::Pointer,
+            b's' | b'S' | b'p' | b'n' => FormatArg::Pointer,
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => FormatArg::Long,
-            _ if longs >= 2 => FormatArg::Long,
-            _ => FormatArg::Int,
+            b'd' | b'i' | b'D' | b'u' | b'x' | b'X' | b'o' | b'O' | b'U' if longs >= 2 => FormatArg::Long,
+            b'u' | b'x' | b'X' | b'o' | b'O' => FormatArg::Unsigned,
+            b'd' | b'i' | b'D' | b'U' | b'c' | b'C' => FormatArg::Int,
+            // Written out as it is, like on an iPhone: `%&` takes no argument.
+            _ => continue,
         };
         match place {
             Some(place) if place > 0 => {
@@ -136,6 +142,7 @@ pub(super) fn format_slots(
     for kind in format_kinds(text) {
         slots.push(match kind {
             FormatArg::Int => next() as i32 as i64 as u64,
+            FormatArg::Unsigned => u64::from(next()),
             FormatArg::Long => {
                 let low = next();
                 u64::from(low) | u64::from(next()) << 32

@@ -1,7 +1,7 @@
 //! Darwin 32-bit BSD sorting, extended strings, resource limits, `confstr`, and filesystem helpers.
 //!
 //! Used by `super::register` to provide BSD `qsort_r`/`mergesort`/`heapsort`, `strlcat`,
-//! `strcasestr`, `memmem`, `vasprintf`, `getrusage`, `getrlimit`/`setrlimit`, `confstr`,
+//! `strcasestr`, `strnstr`, `memmem`, `vasprintf`, `getrusage`, `getrlimit`/`setrlimit`, `confstr`,
 //! `truncate`, `realpath`, `readlink`, `symlink`, `link`, `mkdtemp`, `futimes`, `chflags`,
 //! and `fchflags`.
 //!
@@ -124,6 +124,31 @@ pub(super) fn register() {
                 }
             }
             Ret::U32(0)
+        })
+        .unwrap(),
+    );
+    function(
+        "strnstr",
+        handler!(|_uc, args| {
+            let (haystack, needle, length) = (args.u32(), args.u32(), args.u32());
+            if haystack == 0 || needle == 0 {
+                return Ret::U32(0);
+            }
+            let memory = mem();
+            let need = memory.string(needle).into_bytes();
+            if need.is_empty() {
+                return Ret::U32(haystack);
+            }
+            // The text may go on past `length` without an end of its own.
+            let hay: Vec<u8> = (0..length)
+                .map(|offset| memory.read_u8(haystack + offset))
+                .take_while(|&byte| byte != 0)
+                .collect();
+            let found = hay
+                .windows(need.len())
+                .position(|part| part == need)
+                .map_or(0, |offset| haystack + offset as u32);
+            Ret::U32(found)
         })
         .unwrap(),
     );
