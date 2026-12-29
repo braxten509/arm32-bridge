@@ -18,8 +18,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Two uses. Record mode, when the user turns it on for an iPhone game, so Game Bridge can
          capture its web requests once; the user turns Network OFF afterwards for Offline Play. And
-         automatic updates (Updates.kt), which ask GitHub for a newer Game Bridge once a day on
-         Wi-Fi until the user turns them off. -->
+         app updates (Updates.kt), checked on Refresh or automatically once a day on Wi-Fi
+         when automatic updates are on. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- iPhone games that make the phone vibrate. -->
     <!-- Asked for only when an iPhone game wants to use the camera. -->

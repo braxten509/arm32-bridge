@@ -442,10 +442,14 @@ internal fun MainActivity.Screen() {
                     true
             }
             Spacer(Modifier.width(8.dp))
+            val refreshing = searching || Updates.checking
             RefreshButton(
-                enabled = !searching && setup == null,
-                spinning = searching && setup == null,
-                onClick = ::refresh,
+                enabled = !refreshing && setup == null,
+                spinning = refreshing && setup == null,
+                onClick = {
+                    refresh()
+                    Updates.checkNow(applicationContext)
+                },
             )
         }
         // Secondary tabs appear only once Originals or Hidden holds a card.
@@ -457,7 +461,7 @@ internal fun MainActivity.Screen() {
                 MainActivity.activeTab == HomeTab.Hidden && hidden.isNotEmpty() -> HomeTab.Hidden
                 else -> HomeTab.Games
             }
-        val update = Updates.ready
+        val update = Updates.available ?: Updates.ready
         if (update != null && setup == null) UpdateBar(update)
         if (spares.isNotEmpty() || hidden.isNotEmpty()) {
             HomeTabSwitch(spares.size, hidden.size, currentTab) { MainActivity.activeTab = it }

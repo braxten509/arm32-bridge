@@ -1,6 +1,6 @@
 // Keeps Game Bridge itself up to date: finds a newer release on GitHub, downloads it and installs it.
 //
-// Used by MainActivity.kt (start and leaving the app), MainScreen.kt (the bar), LicensesPage.kt (the switch's
+// Used by MainActivity.kt (start and leaving the app), MainScreen.kt (Refresh and the bar), LicensesPage.kt (the switch's
 // link) and UpdateJob.kt (the daily check). Uses Installer.kt to install, and Backups.kt and Conversions.kt to
 // see whether the app is busy.
 //
@@ -66,8 +66,15 @@ object Updates {
     var installing by mutableStateOf(false)
         private set
 
-    /** The switch: off means the app never asks GitHub. */
+    /** The switch controls scheduled checks and unattended installs. */
     var enabled by mutableStateOf(true)
+        private set
+
+    private var offer by mutableStateOf<Release?>(null)
+    internal val available get() = offer?.version
+    internal var checking by mutableStateOf(false)
+        private set
+    internal var downloading by mutableStateOf(false)
         private set
 
     internal const val CHECK_JOB_ID = 4202
@@ -167,6 +174,68 @@ object Updates {
             Backups.restoring || Backups.restoreDialogOpen || Backups.resetting || Installer.underWay > 0 ||
             OpenIphoneGame.shown || Backups.iphoneGameRunning(context)
 
+    /** Checks the same release and refusal history for Refresh and the daily job. */
+    private fun newerRelease(context: Context): Release? {
+        val release = GitHub(context).latestRelease() ?: throw TryTomorrow("no usable release")
+        if (!isNewer(release.version, installedVersion(context))) return null
+        if (release.version == preferences(context).getString(REFUSED_VERSION, null)) {
+            throw TryTomorrow("update previously rejected")
+        }
+        return release
+    }
+
+    /** A tap checks only the release listing, even when automatic updates are off. */
+    internal fun checkNow(context: Context) {
+        if (!working.compareAndSet(false, true)) {
+            Toast.makeText(context, "An update check or install is already in progress.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        checking = true
+        scope.launch {
+            try {
+                val release = withContext(Dispatchers.IO) { newerRelease(context) }
+                offer = release
+                if (release == null) {
+                    Toast.makeText(context, "Game Bridge is up to date.", Toast.LENGTH_SHORT).show()
+                } else {
+                    ready =
+                        release.version.takeIf {
+                            preferences(context).getString(READY_VERSION, null) == it && apk(context, it).isFile
+                        }
+                }
+            } catch (failure: Exception) {
+                Log.w(TAG, "Manual update check failed", failure)
+                Toast.makeText(context, "Couldn’t check for updates.", Toast.LENGTH_SHORT).show()
+            } finally {
+                checking = false
+                working.set(false)
+            }
+        }
+    }
+
+    /** The player chose Download on a release found by Refresh. */
+    internal fun downloadNow(context: Context) {
+        val release = offer ?: return
+        if (!working.compareAndSet(false, true)) {
+            Toast.makeText(context, "An update is already in progress.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloading = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { download(context, release, AtomicBoolean(false)) }
+                ready = release.version
+                installSoon(context)
+            } catch (failure: Exception) {
+                Log.w(TAG, "Manual download failed", failure)
+                Toast.makeText(context, "Couldn’t download the update.", Toast.LENGTH_SHORT).show()
+            } finally {
+                downloading = false
+                working.set(false)
+            }
+        }
+    }
+
     /**
      * Looks for a newer release and downloads it. Not for the main thread.
      *
@@ -180,13 +249,16 @@ object Updates {
         if (!enabled) return true
         if (!working.compareAndSet(false, true)) return false
         return try {
-            val release = GitHub(context).latestRelease()
-            val saved = preferences(context)
-            when {
-                release == null || !isNewer(release.version, installedVersion(context)) -> Unit
-                release.version == saved.getString(REFUSED_VERSION, null) -> Unit
-                release.version == ready && apk(context, release.version).isFile -> installSoon(context)
-                else -> download(context, release, stopped)
+            val release = newerRelease(context) ?: return true
+            if (release.version != ready || !apk(context, release.version).isFile) {
+                download(context, release, stopped)
+            }
+            scope.launch {
+                if (enabled) {
+                    offer = null
+                    ready = release.version
+                    installSoon(context)
+                }
             }
             true
         } catch (failure: Exception) {
@@ -227,18 +299,11 @@ object Updates {
             Log.w(TAG, "Release ${release.version} doesn't hold a newer Game Bridge")
             partial.delete()
             preferences(context).edit().putString(REFUSED_VERSION, release.version).apply()
-            return
+            throw TryTomorrow("invalid update package")
         }
         val finished = apk(context, release.version)
         if (!partial.renameTo(finished)) throw IOException("couldn't keep the download")
         preferences(context).edit().putString(READY_VERSION, release.version).commit()
-        // On the main thread, where the switch is. Turned off during the download: kept for when it is on again.
-        scope.launch {
-            if (enabled) {
-                ready = release.version
-                installSoon(context)
-            }
-        }
     }
 
     /**
@@ -459,10 +524,12 @@ private class GitHub(
     }
 }
 
-/** The bar above the games while an update waits. */
+/** The bar above the games offers a download or installs a verified update. */
 @Composable
 internal fun MainActivity.UpdateBar(version: String) {
     val installing = Updates.installing
+    val downloaded = Updates.ready == version
+    val downloading = Updates.downloading
     Row(
         Modifier
             .fillMaxWidth()
@@ -473,18 +540,29 @@ internal fun MainActivity.UpdateBar(version: String) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            "Game Bridge $version is ready",
+            if (downloaded) "Game Bridge $version is ready" else "Game Bridge $version is available",
             color = Color(0xFFE8E8EE),
             fontSize = 15.sp,
             modifier = Modifier.weight(1f).padding(end = 12.dp),
         )
         Button(
-            onClick = { Updates.installNow(applicationContext) },
-            enabled = !installing,
+            onClick = {
+                if (downloaded) Updates.installNow(applicationContext) else Updates.downloadNow(applicationContext)
+            },
+            enabled = !installing && !downloading && !Updates.checking,
             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
             contentPadding = PaddingValues(horizontal = 14.dp),
             modifier = Modifier.height(36.dp).widthIn(min = 96.dp),
-        ) { Text(if (installing) "Updating" else "Update", fontSize = 13.sp) }
+        ) {
+            val label =
+                when {
+                    installing -> "Updating"
+                    downloading -> "Downloading"
+                    downloaded -> "Update"
+                    else -> "Download"
+                }
+            Text(label, fontSize = 13.sp)
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-// The round button that searches the phone for games again.
+// The round button that looks for games and checks for a Game Bridge update.
 // Used by the title bar in MainScreen.kt. Uses the colors in MainActivity.kt.
 // Main parts: RefreshButton (the button) and RefreshIcon (its turning arrow).
 
@@ -32,7 +32,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import kotlin.math.floor
 
-/** The round "search the phone again" button next to the title; dimmed while a search runs. */
+/** The refresh button beside the title turns while either search runs. */
 @Composable
 internal fun MainActivity.RefreshButton(
     enabled: Boolean,
