@@ -2,7 +2,9 @@
 //
 // Used by OpenIphoneGame.kt (every way into a game goes through it), IphoneGames.kt (a card's Play),
 // IphoneApps.kt (a game's own app), GameIphone.kt (unpacking an .ipa) and GameFolders.kt (moving a game).
-// Uses Android's private preferences, SHA-256, Plist.kt, and Signing.kt with OfflineBridge.kt to check app signers.
+//
+// Uses Android's private preferences, SHA-256, Plist.kt, IosProgramLock.kt, and Signing.kt with OfflineBridge.kt to
+// check app signers.
 // Main parts: Look (what is known about a folder), look, trust, choose, move, and trustExistingApps.
 
 package dev.braxten.gamebridge
@@ -38,10 +40,14 @@ object TrustedGames {
     /** Folders the user just pressed Play on, for OpenIphoneGame; only in memory, so other apps can't add any. */
     private val chosenFolders = HashSet<String>()
 
-    /** A folder's program fingerprint now (null without a program) and the one saved when trusted (null if never). */
+    /**
+     * A folder's program fingerprint now (null without a program), the one saved when trusted (null if
+     * never), and whether the program still has the App Store's lock.
+     */
     class Look(
         val fingerprint: String?,
         val saved: String?,
+        val locked: Boolean,
     ) {
         val trusted get() = fingerprint != null && fingerprint == saved
         val changed get() = fingerprint != null && saved != null && fingerprint != saved
@@ -53,7 +59,8 @@ object TrustedGames {
         folder: File,
     ): Look {
         val saved = preferences(context).getString(key(folder), null)
-        return Look(program(folder)?.let(::fingerprint), saved)
+        val program = program(folder)
+        return Look(program?.let(::fingerprint), saved, program?.let(IosProgramLock::isLocked) ?: false)
     }
 
     /**

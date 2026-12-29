@@ -5,8 +5,8 @@
 // Uses TrustedGames.kt to decide, IosPlaces.kt and IphoneGames.kt to start the game screen, and IosLinks.kt for a
 // game's link names.
 //
-// Main parts: onCreate (checks the folder), decide (open it or ask), ask (the question to the user), and carry
-// (what of the request goes on to the game).
+// Main parts: onCreate (checks the folder), decide (open it or ask), tellLocked (the App Store's lock is still on),
+// ask (the question to the user), and carry (what of the request goes on to the game).
 
 package dev.braxten.gamebridge
 
@@ -86,6 +86,10 @@ open class OpenIphoneGame : Activity() {
                 finish()
             }
 
+            look.locked -> {
+                tellLocked(folder)
+            }
+
             look.trusted -> {
                 open(folder)
             }
@@ -99,6 +103,19 @@ open class OpenIphoneGame : Activity() {
                 ask(folder, look)
             }
         }
+    }
+
+    /** Says that a game can't be opened because the App Store's lock is still on it. */
+    private fun tellLocked(folder: File) {
+        AlertDialog
+            .Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("${TrustedGames.label(folder)} is locked")
+            .setMessage(
+                "This copy still has the App Store's copy protection, so Game Bridge can't open it. " +
+                    "It needs a copy without that lock.",
+            ).setPositiveButton("OK") { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
     }
 
     /** Asks whether to open a game Game Bridge didn't set up, or whose program changed; yes trusts it as it is now. */

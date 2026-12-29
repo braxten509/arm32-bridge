@@ -496,8 +496,8 @@ private const val ENGINE_64_BIT = "gamebridge_ios"
 private const val ENGINE_32_BIT = "gamebridge_ios_32bit"
 
 /** Apple CPU type numbers: 64-bit ARM, and 32-bit ARM. */
-private const val CPU_TYPE_ARM64 = 0x0100000C
-private const val CPU_TYPE_ARM = 0x0000000C
+internal const val CPU_TYPE_ARM64 = 0x0100000C
+internal const val CPU_TYPE_ARM = 0x0000000C
 
 /** The low bits of a CPU subtype that name the chip (the high bits are feature flags). */
 private const val CPU_SUBTYPE_MASK = 0x00FFFFFF
