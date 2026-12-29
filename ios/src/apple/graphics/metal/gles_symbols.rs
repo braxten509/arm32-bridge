@@ -152,6 +152,7 @@ system! {
     glClearBufferiv(buffer: Enum, draw_buffer: i32, value: *const i32);
     glClearBufferuiv(buffer: Enum, draw_buffer: i32, value: *const u32);
     glUniform3ui(location: i32, first: u32, second: u32, third: u32);
+    glUniform4iv(location: i32, count: i32, values: *const i32);
     glDepthFunc(function: Enum);
     glDepthMask(enabled: u8);
     glDepthRangef(near: f32, far: f32);

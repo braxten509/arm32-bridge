@@ -488,6 +488,7 @@ extern "C" fn ios_ffsctl(descriptor: i32, request: u64, _data: *mut libc::c_void
 }
 
 pub(crate) extern "C" fn ios_close(descriptor: i32) -> i32 {
+    super::file_calls::finish_before_close(descriptor);
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
     super::kernel_queue::close(descriptor)
 }
@@ -551,7 +552,6 @@ pub fn register(registry: &mut Registry) {
     registry.function("fflush", libc::fflush as usize);
     registry.function("fwrite", libc::fwrite as usize);
     registry.function("fread", libc::fread as usize);
-    registry.function("fclose", libc::fclose as usize);
     registry.function("fgets", libc::fgets as usize);
     registry.function("fseek", libc::fseek as usize);
     registry.function("ftell", libc::ftell as usize);

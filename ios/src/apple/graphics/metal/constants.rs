@@ -158,6 +158,7 @@ pub(super) const TEXTURE_USAGE_RENDER_TARGET: usize = 4;
 
 // `MTLLoadAction` and `MTLStoreAction`
 pub(super) const LOAD_ACTION_DONT_CARE: usize = 0;
+pub(super) const LOAD_ACTION_LOAD: usize = 1;
 pub(super) const LOAD_ACTION_CLEAR: usize = 2;
 pub(super) const STORE_ACTION_DONT_CARE: usize = 0;
 pub(super) const STORE_ACTION_STORE: usize = 1;

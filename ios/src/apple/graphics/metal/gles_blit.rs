@@ -16,6 +16,7 @@ use super::gles_compute::{
     GL_BUFFER_UPDATE_BARRIER_BIT, GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT,
     GL_TEXTURE_UPDATE_BARRIER_BIT,
 };
+use super::gles_joined_depth::copy_joined_depth;
 use super::gles_readback::read_texture;
 use super::gles_symbols::{
     glBufferSubData, glCopyBufferSubData, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
@@ -181,6 +182,17 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 );
                 refresh(state, *source_handle);
                 refresh(state, *destination_handle);
+                let from = (*source_handle, *source_level, *source_slice, *source_origin);
+                let to = (
+                    *destination_handle,
+                    *destination_level,
+                    *destination_slice,
+                    *destination_origin,
+                );
+                if copy_joined_depth(state, from, to, *source_size) {
+                    written(state, *destination_handle);
+                    continue;
+                }
                 if let (Some(source), Some(destination)) = (
                     state.textures.get(source_handle),
                     state.textures.get(destination_handle),

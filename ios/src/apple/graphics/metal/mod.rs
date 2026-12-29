@@ -44,6 +44,7 @@ mod gles_groups;
 mod gles_held;
 mod gles_images;
 mod gles_indexed_draw;
+mod gles_joined_depth;
 mod gles_present;
 mod gles_readback;
 mod gles_repack;

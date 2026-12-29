@@ -2,8 +2,8 @@
 //!
 //! Used by `super::register`. Provides `SCDynamicStore*` (key builders return real
 //! SystemConfiguration paths while store access returns documented iOS unavailability failures),
-//! `SCError`/`SCErrorString`, and `DNSService*` (`RefSockFD`, `RefDeallocate`, `ProcessResult`,
-//! `NATPortMappingCreate`).
+//! `SCError`/`SCErrorString`, and `DNSServiceNATPortMappingCreate`; the address queries of DNS-SD are in
+//! `super::name_queries`, registered from here.
 //!
 //! Also provides IOKit (`IOServiceMatching`, `IOServiceGetMatchingService`,
 //! `IORegistryEntryCreateCFProperty`, `IOObjectRelease`/`Retain`). Uses
@@ -105,9 +105,7 @@ pub(super) fn register(registry: &mut Registry) {
     }
 
     // DNS-SD (`dns_sd.h`).
-    registry.function("DNSServiceRefSockFD", dns_service_ref_sock_fd as usize);
-    registry.function("DNSServiceRefDeallocate", dns_service_ref_deallocate as usize);
-    registry.function("DNSServiceProcessResult", dns_service_process_result as usize);
+    super::name_queries::register(registry);
     registry.function(
         "DNSServiceNATPortMappingCreate",
         dns_service_nat_port_mapping_create as usize,
@@ -267,20 +265,6 @@ extern "C" fn key_create_network_service_entity(_allocator: Id, domain: Id, serv
 }
 
 // ----- DNSService (`dns_sd.h`) -----
-
-extern "C" fn dns_service_ref_sock_fd(_service_ref: *mut c_void) -> i32 {
-    -1
-}
-
-extern "C" fn dns_service_ref_deallocate(_service_ref: *mut c_void) {}
-
-extern "C" fn dns_service_process_result(service_ref: *mut c_void) -> i32 {
-    if service_ref.is_null() {
-        DNS_SERVICE_ERROR_BAD_PARAMETER
-    } else {
-        DNS_SERVICE_ERROR_NOT_RUNNING
-    }
-}
 
 extern "C" fn dns_service_nat_port_mapping_create(
     service_ref_out: *mut *mut c_void,

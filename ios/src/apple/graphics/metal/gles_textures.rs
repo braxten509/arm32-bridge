@@ -136,6 +136,7 @@ pub(super) fn describe_texture(gl_name: u32, target: Enum, spec: &TextureSpec) -
         srgb: stored_internal == GL_SRGB8_ALPHA8,
         smoothable: is_filterable_stored(stored_internal, &format),
         levels: spec.mipmap_level_count.max(1) as i32,
+        spec: spec.clone(),
     }
 }
 

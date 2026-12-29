@@ -30,6 +30,7 @@ use super::gles_groups::Settings;
 use super::gles_held::{bind_held, StageBindings};
 use super::gles_images::bind_written_image;
 use super::gles_indexed_draw::{draw_indexed, turned_draw, IndexedDraw};
+use super::gles_joined_depth::join_depth_and_stencil;
 use super::gles_samplers::bind_texture;
 use super::gles_state::{
     apply_blend_states, apply_depth_stencil_state, apply_pass_clears, attach_colors, attach_depth_stencil,
@@ -120,6 +121,7 @@ pub(super) fn execute_render_pass(
     for &target in &changed {
         refresh(state, target);
     }
+    join_depth_and_stencil(state, pass);
     let layer_count = pass.render_target_array_length.max(1);
     unsafe { opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.render_fbo) };
     for layer in (0..layer_count).rev() {

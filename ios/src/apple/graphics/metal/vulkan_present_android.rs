@@ -17,7 +17,7 @@ use std::ffi::c_void;
 
 use ash::vk;
 
-use super::backend::{own_backend, MetalBackend, PresentRequest};
+use super::backend::{own_backend, MetalBackend, PresentRequest, TextureSpec};
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_context::EglContextGuard;
 use super::gles_symbols::glDeleteTextures;
@@ -397,6 +397,7 @@ fn make_frame(backend: &VulkanBackend, functions: Functions, width: u32, height:
                 bgra: false,
                 smoothable: true,
                 levels: 1,
+                spec: TextureSpec::default(),
             };
             state.textures.insert(texture, shown);
             (egl_image, gl_name, texture)

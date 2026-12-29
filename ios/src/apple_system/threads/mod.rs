@@ -4,12 +4,13 @@
 //! and `threads_tests`. Uses `crate::apple_system::{host, host_errno, suspend}`,
 //! `crate::apple::graphics::pictures`, and `crate::loader::{report, symbols}`.
 //!
-//! Main parts, in order: job submodules (`address_waits`, `atomics_and_jumps`, `cancellation`, `lifecycle`,
+//! Main parts, in order: job submodules (`address_waits`, `atomics_and_jumps`, `call_stack`, `cancellation`, `lifecycle`,
 //! `locks`, and the files for each newer family), public re-exports for cancellation points and thread tracking, tests, and `register`.
 
 mod address_waits;
 mod atomics_and_jumps;
 mod attributes;
+mod call_stack;
 mod cancellation;
 pub mod lifecycle;
 mod locks;
@@ -40,6 +41,7 @@ pub fn register(registry: &mut Registry) {
     lifecycle::register(registry);
     cancellation::register(registry);
     atomics_and_jumps::register(registry);
+    call_stack::register(registry);
     plain_atomics::register(registry);
     settings::register(registry);
     attributes::register(registry);

@@ -23,6 +23,7 @@ use super::constants::{
     STORE_ACTION_MULTISAMPLE_RESOLVE, STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE,
 };
 use super::gles_backend::GlesState;
+use super::gles_joined_depth::{holds_both, is_joined};
 use super::gles_repack::quantize_clear_float;
 use super::gles_symbols::{
     glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glDrawBuffers,
@@ -489,35 +490,36 @@ pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec, lay
             0,
         );
     }
+    let texture_of = |attachment: &RenderAttachmentSpec| state.textures.get(&attachment.texture_handle);
     match (&pass.depth_attachment, &pass.stencil_attachment) {
-        (Some(depth), Some(stencil)) if depth.texture_handle == stencil.texture_handle => {
+        (Some(depth), stencil) => {
+            // A stencil that another texture's passes left beside this depth is not this pass's.
+            let foreign = stencil.is_none() && texture_of(depth).is_some_and(is_joined);
+            let together = !foreign && texture_of(depth).is_some_and(holds_both);
+            let point = if together {
+                GL_DEPTH_STENCIL_ATTACHMENT
+            } else {
+                GL_DEPTH_ATTACHMENT
+            };
+            attach_to_fbo_at(state, opengl::FRAMEBUFFER, point, depth, layer_offset);
+            if let Some(stencil) = stencil.as_ref().filter(|_| !together) {
+                attach_to_fbo_at(state, opengl::FRAMEBUFFER, GL_STENCIL_ATTACHMENT, stencil, layer_offset);
+            }
+        }
+        (None, Some(stencil)) => {
+            let mut stencil = stencil.clone();
+            if let Some(holder) = state.depth_pairs.holder(state.views.owner(stencil.texture_handle)) {
+                stencil.texture_handle = holder;
+            }
             attach_to_fbo_at(
                 state,
                 opengl::FRAMEBUFFER,
-                GL_DEPTH_STENCIL_ATTACHMENT,
-                depth,
+                GL_STENCIL_ATTACHMENT,
+                &stencil,
                 layer_offset,
             );
         }
-        (depth_option, stencil_option) => {
-            if let Some(depth) = depth_option {
-                let point = if pixel_format_info(depth.texture_spec.pixel_format).is_stencil {
-                    GL_DEPTH_STENCIL_ATTACHMENT
-                } else {
-                    GL_DEPTH_ATTACHMENT
-                };
-                attach_to_fbo_at(state, opengl::FRAMEBUFFER, point, depth, layer_offset);
-            }
-            if let Some(stencil) = stencil_option {
-                let same_as_depth = depth_option.as_ref().is_some_and(|depth| {
-                    depth.texture_handle == stencil.texture_handle
-                        || pixel_format_info(depth.texture_spec.pixel_format).is_stencil
-                });
-                if !same_as_depth {
-                    attach_to_fbo_at(state, opengl::FRAMEBUFFER, GL_STENCIL_ATTACHMENT, stencil, layer_offset);
-                }
-            }
-        }
+        (None, None) => {}
     }
 }
 

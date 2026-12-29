@@ -1,8 +1,8 @@
 //! SystemConfiguration C APIs: DHCP info, dynamic store, network connections, and preferences.
 //!
 //! Used by `super::services::register` alongside `super::reachability`. Coordinates
-//! `dynamic_store` (the store, DNS-SD and IOKit), `interfaces` (interfaces and VLANs) and
-//! `services_sets` (protocols, services, and sets).
+//! `dynamic_store` (the store, DNS-SD and IOKit), `interfaces` (interfaces and VLANs),
+//! `name_queries` (looking up a server's addresses) and `services_sets` (protocols, services, and sets).
 //!
 //! Uses `super::network::support`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
@@ -12,6 +12,7 @@
 
 mod dynamic_store;
 mod interfaces;
+mod name_queries;
 mod services_sets;
 
 use std::collections::HashMap;

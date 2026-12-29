@@ -1,4 +1,4 @@
-//! `FILE *` calls: single characters, stream locks, 64-bit positions and temporary files.
+//! `FILE *` calls: closing, single characters, stream locks, 64-bit positions and temporary files.
 //!
 //! Used by `super::register`. A game's `FILE *` is the host's own. Uses
 //! `crate::apple::core_data::foundation` (the app's `tmp` folder), `crate::loader::symbols`,
@@ -8,7 +8,7 @@
 //! `__swbuf` when there is no room; `getc_unlocked` does the same with `__srget`. Android's `FILE` begins with the same fields as Apple's, so
 //! it works on the phone; the PC build's (glibc) does not, and such a game can't run there.
 //!
-//! Main parts, in order: host declarations, `register`, `__swbuf`, `__srget`, and `tmpfile`.
+//! Main parts, in order: host declarations, `register`, `fclose`, `__swbuf`, `__srget`, and `tmpfile`.
 
 use std::ffi::CString;
 
@@ -27,6 +27,7 @@ extern "C" {
 }
 
 pub(super) fn register(registry: &mut Registry) {
+    registry.function("fclose", ios_fclose as usize);
     registry.function("fgetc", libc::fgetc as usize);
     registry.function("flockfile", flockfile as usize);
     registry.function("funlockfile", funlockfile as usize);
@@ -35,6 +36,15 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__swbuf", ios_swbuf as usize);
     registry.function("__srget", ios_srget as usize);
     registry.function("tmpfile", ios_tmpfile as usize);
+}
+
+/// Closes a stream; no stream at all is an error the game may ignore, as Apple has it. Android's own stops the program.
+unsafe extern "C" fn ios_fclose(file: *mut libc::FILE) -> i32 {
+    if file.is_null() {
+        crate::apple_system::set_host_errno(libc::EFAULT);
+        return libc::EOF;
+    }
+    libc::fclose(file)
 }
 
 /// Writes the character the game's inline `putc` had no room for.

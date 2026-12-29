@@ -203,7 +203,7 @@ pub(super) fn record_current_stack_bounds() {
 }
 
 /// Reads `[saved_x29, saved_x30]` without faulting on an unreadable address (async-signal-safe).
-fn read_frame_safely(frame_pointer: usize) -> Option<[usize; 2]> {
+pub(super) fn read_frame_safely(frame_pointer: usize) -> Option<[usize; 2]> {
     let saved_errno = unsafe { *crate::apple_system::host_errno() };
     let mut pair = [0usize; 2];
     let result = unsafe {

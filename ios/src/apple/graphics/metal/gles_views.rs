@@ -17,6 +17,7 @@ use super::backend::{TextureSpec, OWN_CHANNELS};
 use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_compute::{GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT};
+use super::gles_joined_depth::{is_joined, joined_spec};
 use super::gles_state::extension_function;
 use super::gles_symbols::{
     texture_target_for, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MULTISAMPLE,
@@ -47,13 +48,19 @@ struct Mirror {
     seen: u64,
 }
 
+/// A view that shares its storage with the texture it shows.
+struct Shared {
+    place: ViewPlace,
+    spec: TextureSpec,
+}
+
 /// The views that are mirrors, and how often each texture changed since there are any.
 #[derive(Default)]
 pub(super) struct Views {
     mirrors: HashMap<u64, Mirror>,
     changes: HashMap<u64, u64>,
     /// The views that share their storage, and the texture they show.
-    shared: HashMap<u64, u64>,
+    shared: HashMap<u64, Shared>,
 }
 
 impl Views {
@@ -67,12 +74,18 @@ impl Views {
     }
 
     /// The texture that owns the storage `handle` shows.
-    fn owner(&self, handle: u64) -> u64 {
+    pub(super) fn owner(&self, handle: u64) -> u64 {
         let mut owner = handle;
-        while let Some(&parent) = self.shared.get(&owner) {
-            owner = parent;
+        while let Some(view) = self.shared.get(&owner) {
+            owner = view.place.parent;
         }
         owner
+    }
+
+    /// Whether the storage `owner` has is a mirror, or some mirror repeats it.
+    pub(super) fn has_mirror(&self, owner: u64) -> bool {
+        let repeats = |handle: &u64| *handle == owner || self.mirrored(*handle) == Some(owner);
+        self.mirrors.keys().any(repeats)
     }
 
     /// The owner of the storage that a mirror repeats.
@@ -114,6 +127,15 @@ pub(super) fn make_view(state: &mut GlesState, spec: &TextureSpec, place: ViewPl
             }
         }
     }
+    // Depth that was given room for a stencil can only be shared as what it is now.
+    let asked = spec.clone();
+    if is_joined(shown) && !pixel_format_info(spec.pixel_format).is_stencil {
+        spec = joined_spec(&spec);
+    }
+    let described = |gl_name, target, spec: &TextureSpec| GlesTexture {
+        spec: asked.clone(),
+        ..describe_texture(gl_name, target, spec)
+    };
     let spec = &spec;
     let version = (state.gles_major, state.gles_minor);
     if let Some(address) = extension_function("glTextureView", "texture_view") {
@@ -142,13 +164,13 @@ pub(super) fn make_view(state: &mut GlesState, spec: &TextureSpec, place: ViewPl
         };
         if shared {
             set_first_look(gl_name, target, spec);
-            return Some((describe_texture(gl_name, target, spec), false));
+            return Some((described(gl_name, target, spec), false));
         }
         unsafe { super::gles_symbols::glDeleteTextures(1, &gl_name) };
     }
     state.draw_abilities.copy_image?;
     let (gl_name, target) = allocate_gl_texture(spec, version);
-    Some((describe_texture(gl_name, target, spec), true))
+    Some((described(gl_name, target, spec), true))
 }
 
 /// Remembers a new view that got storage of its own, and fills it.
@@ -163,8 +185,29 @@ pub(super) fn add_mirror(state: &mut GlesState, handle: u64, spec: &TextureSpec,
 }
 
 /// Remembers a new view that shares the storage of what it shows.
-pub(super) fn add_shared(state: &mut GlesState, handle: u64, place: ViewPlace) {
-    state.views.shared.insert(handle, place.parent);
+pub(super) fn add_shared(state: &mut GlesState, handle: u64, spec: &TextureSpec, place: ViewPlace) {
+    let spec = spec.clone();
+    state.views.shared.insert(handle, Shared { place, spec });
+}
+
+/// Makes the views of a texture again, and theirs, after its storage was replaced.
+pub(super) fn remake_shared(state: &mut GlesState, parent: u64) {
+    let of_parent = state
+        .views
+        .shared
+        .iter()
+        .filter(|(_, view)| view.place.parent == parent);
+    let views: Vec<_> = of_parent
+        .map(|(handle, view)| (*handle, view.spec.clone(), view.place))
+        .collect();
+    for (handle, spec, place) in views {
+        if let Some((texture, _)) = make_view(state, &spec, place) {
+            if let Some(old) = state.textures.insert(handle, texture) {
+                unsafe { super::gles_symbols::glDeleteTextures(1, &old.gl_name) };
+            }
+            remake_shared(state, handle);
+        }
+    }
 }
 
 /// Brings a texture up to date before it is read, if it is a mirror.

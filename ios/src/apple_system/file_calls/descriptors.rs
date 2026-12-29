@@ -8,6 +8,7 @@
 
 use gamebridge_offline::socket_http;
 
+use super::background_transfers::finish_before_close;
 use crate::apple::services::paths;
 use crate::apple_system::io::{self, APPLE_OPEN_CREATE, APPLE_OPEN_TRUNCATE, APPLE_OPEN_WRITE_ONLY};
 use crate::apple_system::set_host_errno;
@@ -150,6 +151,9 @@ unsafe extern "C" fn ios_utime(path: *const libc::c_char, times: *const libc::ut
 }
 
 pub(crate) extern "C" fn ios_dup2(from: i32, to: i32) -> i32 {
+    if from != to {
+        finish_before_close(to);
+    }
     let result = crate::apple_system::kernel_queue::duplicate_to(from, to);
     if result >= 0 {
         // The copy of an offline socket is one too, and whatever `to` was is closed.

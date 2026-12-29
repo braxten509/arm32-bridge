@@ -26,6 +26,7 @@ use super::gles_context::EglContextGuard;
 use super::gles_corners::TurnedDraws;
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
+use super::gles_joined_depth::{give_back_stencils, DepthPairs};
 use super::gles_readback::{read_texture, NumberReader};
 use super::gles_samplers::{PixelFlag, Samplers};
 use super::gles_shaders::UnitLimits;
@@ -119,6 +120,8 @@ pub(super) struct GlesTexture {
     /// Whether OpenGL can smooth it.
     pub smoothable: bool,
     pub levels: i32,
+    /// What the game asked for.
+    pub spec: TextureSpec,
 }
 
 /// Metadata stored per backend GLES 3 buffer object.
@@ -155,6 +158,7 @@ pub(super) struct GlesState {
     /// Pending GLES memory barrier bits for incoherent SSBO or image writes not yet synchronized.
     pub pending_barrier_bits: u32,
     pub number_reader: NumberReader,
+    pub depth_pairs: DepthPairs,
     pub turned_draws: TurnedDraws,
     pub held_copies: HeldCopies,
     pub views: Views,
@@ -213,6 +217,7 @@ impl GlesState {
             threaded_driver: false,
             pending_barrier_bits: 0,
             number_reader: NumberReader::default(),
+            depth_pairs: DepthPairs::default(),
             turned_draws: TurnedDraws::default(),
             held_copies: HeldCopies::default(),
             views: Views::default(),
@@ -446,7 +451,7 @@ impl MetalBackend for GlesBackend {
             if is_mirror {
                 add_mirror(state, handle, spec, place);
             } else {
-                add_shared(state, handle, place);
+                add_shared(state, handle, spec, place);
             }
             Some(handle)
         })
@@ -512,8 +517,12 @@ impl MetalBackend for GlesBackend {
 
     fn destroy_texture(&self, handle: u64) {
         self.with_state(|state| {
+            let guard = EglContextGuard::enter(state);
+            if guard.is_some() {
+                give_back_stencils(state, handle);
+            }
             if let Some(texture) = state.textures.remove(&handle) {
-                if let Some(_guard) = EglContextGuard::enter(state) {
+                if guard.is_some() {
                     state.views.forget(handle);
                     unsafe { glDeleteTextures(1, &texture.gl_name) };
                 }

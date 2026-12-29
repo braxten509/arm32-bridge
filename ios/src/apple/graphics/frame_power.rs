@@ -7,8 +7,12 @@
 //! rate can stay there on a half-asleep core. Told how long each frame's work took and how long it
 //! may take, Android raises the speed only while the work runs over, and lowers it again after.
 //!
-//! Main parts, in order: `frame_shown` (the entry), `Pace` (what the frames aim for), the processor
-//! time clocks, and `Session` (Android's side, absent on the PC). `IOS_FRAME_POWER=0` turns it off.
+//! Some games show each frame from another thread of a small group. Android is told of all of them
+//! together, so the session and what it learned stay when the thread changes.
+//!
+//! Main parts, in order: `frame_shown` (the entry), `Power` (the threads), `Pace` (what the frames
+//! aim for), the processor time clocks, and `Session` (Android's side, absent on the PC).
+//! `IOS_FRAME_POWER=0` turns it off.
 
 use crate::apple::core_data::run_loop;
 use std::sync::{Mutex, OnceLock};
@@ -24,14 +28,27 @@ const LONGEST_GAP: f64 = 0.25;
 /// How near the average must be to a whole number of screen refreshes for the game to be holding itself there.
 const HELD_WITHIN: f64 = 0.03;
 
+/// How many threads are told of together.
+const MOST_THREADS: usize = 8;
+/// How Linux makes a clock's number out of a thread's: its complement moved up, then the kind of clock.
+const THREAD_CLOCK_SHIFT: i32 = 3;
+/// The time a scheduler gave to one thread (`CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK`).
+const THREAD_CLOCK_KIND: i32 = 6;
+
 static POWER: Mutex<Option<Power>> = Mutex::new(None);
 
-/// What is known of the thread that shows the frames.
+/// What is known of the threads that show the frames.
 struct Power {
-    thread: i32,
+    /// The main thread and those that showed a frame, newest last.
+    threads: Vec<Worker>,
     pace: Pace,
-    worked: (f64, f64),
     session: Option<Session>,
+}
+
+/// A thread by the kernel's number, and the processor time it had used at the last frame.
+struct Worker {
+    number: i32,
+    seconds: f64,
 }
 
 /// Takes note of a frame just shown by this thread and tells Android how much work it was.
@@ -41,24 +58,51 @@ pub(super) fn frame_shown() {
         return;
     }
     let thread = unsafe { libc::gettid() };
-    let worked = (own_seconds(), main_thread_seconds());
     let mut power = POWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(known) = power.as_mut().filter(|known| known.thread == thread) else {
-        let pace = Pace::new(run_loop::refresh_seconds());
-        let session = Session::start(thread, pace.work_target());
-        *power = Some(Power {
-            thread,
-            pace,
-            worked,
-            session,
+    let known = power.get_or_insert_with(|| Power {
+        threads: Vec::new(),
+        pace: Pace::new(run_loop::refresh_seconds()),
+        session: None,
+    });
+    let work = known.work_since_last_frame();
+    let counts = known.pace.frame(Instant::now());
+    let target = known.pace.work_target();
+    if !known.threads.iter().any(|worker| worker.number == thread) {
+        known.add(thread);
+        known.session = None;
+        known.session = Session::start(&known.threads, target);
+    } else if let Some(session) = known.session.as_mut().filter(|_| counts) {
+        session.report(work, target);
+    }
+}
+
+impl Power {
+    /// The processor time of the thread that worked most since the last frame; threads that ended are forgotten.
+    fn work_since_last_frame(&mut self) -> f64 {
+        let mut most = 0.0f64;
+        self.threads.retain_mut(|worker| {
+            let Some(seconds) = thread_seconds(worker.number) else {
+                return false;
+            };
+            most = most.max(seconds - worker.seconds);
+            worker.seconds = seconds;
+            true
         });
-        return;
-    };
-    let work = (worked.0 - known.worked.0).max(worked.1 - known.worked.1);
-    known.worked = worked;
-    if known.pace.frame(Instant::now()) {
-        if let Some(session) = &mut known.session {
-            session.report(work, known.pace.work_target());
+        most
+    }
+
+    /// Adds a thread that shows frames, and the main thread before it; the one added first makes room.
+    fn add(&mut self, thread: i32) {
+        let main = main_thread_number().filter(|main| !self.threads.iter().any(|worker| worker.number == *main));
+        for number in main.into_iter().chain([thread]) {
+            if self.threads.iter().any(|worker| worker.number == number) {
+                continue;
+            }
+            if self.threads.len() == MOST_THREADS {
+                self.threads.remove(1);
+            }
+            let seconds = thread_seconds(number).unwrap_or(0.0);
+            self.threads.push(Worker { number, seconds });
         }
     }
 }
@@ -100,27 +144,15 @@ impl Pace {
     }
 }
 
-/// Processor time this thread has used, in seconds.
-fn own_seconds() -> f64 {
-    clock_seconds(libc::CLOCK_THREAD_CPUTIME_ID)
-}
-
-/// Processor time the main thread has used, in seconds.
-fn main_thread_seconds() -> f64 {
-    let mut clock = 0;
-    match unsafe { libc::pthread_getcpuclockid(run_loop::main_thread_id() as libc::pthread_t, &mut clock) } {
-        0 => clock_seconds(clock),
-        _ => 0.0,
-    }
-}
-
-fn clock_seconds(clock: libc::clockid_t) -> f64 {
+/// Processor time a thread of this program has used, in seconds; `None` once it ended.
+fn thread_seconds(number: i32) -> Option<f64> {
+    let clock = (!number << THREAD_CLOCK_SHIFT) | THREAD_CLOCK_KIND;
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(clock, &mut time) };
-    time.tv_sec as f64 + time.tv_nsec as f64 / NANOSECONDS_PER_SECOND
+    let known = unsafe { libc::clock_gettime(clock, &mut time) } == 0;
+    known.then_some(time.tv_sec as f64 + time.tv_nsec as f64 / NANOSECONDS_PER_SECOND)
 }
 
-/// Android's hint session for the main thread and the thread that shows the frames.
+/// Android's hint session for the main thread and the threads that show the frames.
 struct Session {
     handle: usize,
     target: i64,
@@ -139,13 +171,11 @@ impl Drop for Session {
 
 impl Session {
     /// Opens a session, or `None` when this device has no performance hints.
-    fn start(thread: i32, target: f64) -> Option<Session> {
+    fn start(workers: &[Worker], target: f64) -> Option<Session> {
         type Manager = unsafe extern "C" fn() -> usize;
         type Create = unsafe extern "C" fn(usize, *const i32, usize, i64) -> usize;
         let target = (target * NANOSECONDS_PER_SECOND) as i64;
-        let main = main_thread_number()?;
-        let threads = [thread, main];
-        let count = if thread == main { 1 } else { threads.len() };
+        let threads: Vec<i32> = workers.iter().map(|worker| worker.number).collect();
         let session = unsafe {
             let library = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
             if library.is_null() {
@@ -160,7 +190,7 @@ impl Session {
             let manager = manager();
             Session {
                 handle: if manager != 0 {
-                    create(manager, threads.as_ptr(), count, target)
+                    create(manager, threads.as_ptr(), threads.len(), target)
                 } else {
                     0
                 },
@@ -179,7 +209,7 @@ impl Session {
         crate::log!(
             "graphics: Android {} how much work each frame is (threads {:?})",
             if session.handle != 0 { "is told" } else { "won't hear" },
-            &threads[..count]
+            threads
         );
         (session.handle != 0).then_some(session)
     }
