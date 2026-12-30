@@ -2,7 +2,7 @@
 //!
 //! Used by Cargo test builds via `super::scroll_drag_tests`. Covers relayout on scroll, pixel
 //! rounding and bounds sync, pan slop and `delaysContentTouches`, enabled buttons retaining
-//! touches, rotated superview dragging, and nested scroll-view axis resolution.
+//! touches, dragging in and of rotated views, and nested scroll-view axis resolution.
 //!
 //! Uses `super::{control, helpers, scroll, scroll_motion}`, `core_data::run_loop`,
 //! `graphics::geometry`, `screens::{touch, typing, views}`, `shared::object`,
@@ -123,6 +123,15 @@ fn scroll_view_in_turned_view_follows_finger_on_screen() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     run_loop::as_main(turned_scroll);
+}
+
+/// A list laid on its side, as old games make a row, moves along a finger that goes sideways.
+#[own_test]
+fn list_on_its_side_follows_sideways_finger() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    run_loop::as_main(list_on_its_side);
 }
 
 /// Nested scroll views let the innermost movable view claim each drag axis.
@@ -278,26 +287,46 @@ fn pressed_button_keeps_finger() {
     deliver_in(window, 766, Phase::Cancelled, Point { x: 100.0, y: 75.0 });
 }
 
+/// Turns a view by 90 degrees: clockwise for 1, the other way for -1.
+fn quarter_turn(view: Id, way: f64) {
+    let selector = runtime::sel("setTransform:");
+    let turn: extern "C" fn(Id, Sel, Transform) =
+        unsafe { std::mem::transmute(runtime::imp_for(view, selector).unwrap()) };
+    let transform = Transform {
+        a: 0.0,
+        b: way,
+        c: -way,
+        d: 0.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+    turn(view, selector, transform);
+}
+
+fn list_on_its_side() {
+    let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
+    let list = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 100.0, 200.0));
+    runtime::send(window, "addSubview:", &[list]);
+    set_content_size(list, 100.0, 1000.0);
+    quarter_turn(list, -1.0);
+    send_point(list, "setCenter:", Point { x: 160.0, y: 240.0 });
+
+    let finger = 791;
+    for (phase, x) in [(Phase::Began, 200.0), (Phase::Moved, 180.0), (Phase::Moved, 150.0)] {
+        deliver_in(window, finger, phase, Point { x, y: 240.0 });
+    }
+    let offset = content_offset_of(list);
+    deliver_in(window, finger, Phase::Ended, Point { x: 150.0, y: 240.0 });
+    assert_eq!((offset.x, offset.y), (0.0, 50.0), "the list went as far as the finger");
+}
+
 fn turned_scroll() {
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
     count_as_shown(window);
     let root = new_view_named("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
     runtime::send(window, "addSubview:", &[root]);
-    let selector = runtime::sel("setTransform:");
-    let turn: extern "C" fn(Id, Sel, Transform) =
-        unsafe { std::mem::transmute(runtime::imp_for(root, selector).unwrap()) };
-    turn(
-        root,
-        selector,
-        Transform {
-            a: 0.0,
-            b: 1.0,
-            c: -1.0,
-            d: 0.0,
-            tx: 0.0,
-            ty: 0.0,
-        },
-    );
+    quarter_turn(root, 1.0);
     send_point(root, "setCenter:", Point { x: 160.0, y: 284.0 });
     let row = new_view_named("UIScrollView", Rect::new(100.0, 100.0, 200.0, 100.0));
     runtime::send(root, "addSubview:", &[row]);
