@@ -15,8 +15,8 @@ android {
         applicationId = "dev.braxten.gamebridge"
         minSdk = 33
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.8.3"
+        versionCode = 12
+        versionName = "0.8.4"
         ndk.abiFilters += "arm64-v8a"
     }
 
