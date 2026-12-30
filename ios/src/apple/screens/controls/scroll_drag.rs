@@ -139,15 +139,13 @@ fn come_to_rest(scroll: Id) {
 
 // ----- Whether a drag may begin -----
 
-/// A way in window points, measured in the view that holds the scroll view.
-fn way_in_parent(scroll: Id, way: Point) -> Point {
-    let parent = view_state(scroll).superview;
-    if parent == 0 {
-        return way;
-    }
+/// A way in window points, measured along the scroll view's own content.
+///
+/// Games lay a table on its side to get a row that scrolls sideways, so its own turn counts too.
+fn way_in_content(scroll: Id, way: Point) -> Point {
     let (start, end) = (
-        touch::point_in_view(parent, Point::default()),
-        touch::point_in_view(parent, way),
+        touch::point_in_view(scroll, Point::default()),
+        touch::point_in_view(scroll, way),
     );
     Point {
         x: end.x - start.x,
@@ -185,19 +183,19 @@ fn is_at_end(scroll: Id, axis: u8, way: Point) -> bool {
 ///
 /// At its end a scroll view leaves the finger to one around it that goes on the same way.
 pub(super) fn may_begin(scroll: Id, motion: &Motion) -> bool {
-    let way = way_in_parent(
-        scroll,
-        Point {
-            x: motion.now.x - motion.start.x,
-            y: motion.now.y - motion.start.y,
-        },
-    );
+    let finger = Point {
+        x: motion.now.x - motion.start.x,
+        y: motion.now.y - motion.start.y,
+    };
+    let way = way_in_content(scroll, finger);
     let axis = axis_of(way);
     if movable_axes(scroll) & axis == 0 {
         return false;
     }
     let goes_on_outside = || {
         scroll_views_around(view_state(scroll).superview).iter().any(|&outer| {
+            let way = way_in_content(outer, finger);
+            let axis = axis_of(way);
             get_flag(outer, "scrollEnabled", true) && movable_axes(outer) & axis != 0 && !is_at_end(outer, axis, way)
         })
     };
@@ -243,7 +241,7 @@ fn follow(scroll: Id, motion: &Motion, keeps_lock: bool) {
     if scroll_zoom::is_pinched(scroll) {
         return;
     }
-    let mut way = way_in_parent(scroll, motion.step);
+    let mut way = way_in_content(scroll, motion.step);
     if keeps_lock && get_flag(scroll, "directionalLockEnabled", false) {
         (way.x, way.y) = match drag_axis(scroll) {
             AXIS_HORIZONTAL => (way.x, 0.0),
@@ -266,7 +264,7 @@ fn let_go(scroll: Id, velocity: Point) {
     refresh_control::finger_let_go(scroll);
     let paging = get_flag(scroll, "pagingEnabled", false);
     let offset = content_offset_of(scroll);
-    let speed = way_in_parent(scroll, velocity);
+    let speed = way_in_content(scroll, velocity);
     let is_fast = speed.x.hypot(speed.y) >= COAST_MIN_SPEED;
     let velocity = if is_fast {
         Point {
