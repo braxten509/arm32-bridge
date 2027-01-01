@@ -7,11 +7,14 @@
 
 use std::collections::HashSet;
 
-use super::collection::{object_of, same, Set, ACTIVE, CATEGORY, CONTRAST, DIRECTION, GAMUT, LEVEL, STYLE, WEIGHT};
+use super::collection::{
+    object_of, same, Set, ACTIVE, CATEGORY, CONTRAST, DIRECTION, GAMUT, HORIZONTAL, LEVEL, STYLE, VERTICAL, WEIGHT,
+};
 use super::inherited::{below, has_overrides, set_for, Look, OWNERS};
 use super::kinds;
 use crate::apple::core_data::collections;
 use crate::apple::screens::controls::{get_id, tell};
+use crate::apple::screens::views::allows_cross_shape;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Strong, Weak, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -105,6 +108,11 @@ fn tell_one(object: Id, old: Set, new: Set) {
         crate::apple::screens::storyboard::trait_storage::apply(object);
     }
     let looks = [STYLE, GAMUT, CONTRAST, LEVEL, ACTIVE];
+    let layout_traits: &[usize] = if allows_cross_shape() {
+        &[CATEGORY, DIRECTION, HORIZONTAL, VERTICAL, WEIGHT]
+    } else {
+        &[CATEGORY, DIRECTION, WEIGHT]
+    };
     if is_view && looks.iter().any(|&index| old.traits[index] != new.traits[index]) {
         // Its picture and its words were made with the old colors.
         property_set(
@@ -118,7 +126,7 @@ fn tell_one(object: Id, old: Set, new: Set) {
         runtime::send(object, "setNeedsLayout", &[]);
         tell(object, "_colorsMayHaveChanged", &[]);
     } else if is_view
-        && [CATEGORY, DIRECTION, WEIGHT]
+        && layout_traits
             .iter()
             .any(|&index| old.traits[index] != new.traits[index])
     {

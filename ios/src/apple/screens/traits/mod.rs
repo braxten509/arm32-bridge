@@ -42,6 +42,11 @@ pub(in crate::apple::screens) fn register_colors() {
     colors::register();
 }
 
+/// Snapshots traits across the screen, scenes, and windows before an orientation change.
+pub(in crate::apple::screens) fn remember_device_traits() -> changes::Before {
+    changes::remember_many(&device_trait_roots())
+}
+
 fn device_trait_roots() -> Vec<crate::apple_objects::runtime::Id> {
     use crate::apple::core_data::collections;
     use crate::apple_objects::runtime;

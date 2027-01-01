@@ -13,7 +13,7 @@ mod links;
 mod turning;
 
 pub(super) use geometry::face_an_allowed_way;
-pub use geometry::{screen_shows, set_turn_screen};
+pub use geometry::{rebind_screen, screen_shows, set_turn_screen};
 pub(super) use turning::phone_held;
 pub use turning::screen_resized;
 

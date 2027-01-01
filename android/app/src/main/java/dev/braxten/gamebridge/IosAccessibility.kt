@@ -72,8 +72,9 @@ internal fun announceIosWords(
 }
 
 /**
- * Maps the game's screen request to an Android ActivityInfo constant: 1..4 one way, 5 either sideways side and 6
- * either upright side (both keeping to the phone's rotation lock), 0 locked, else as the game was started.
+ * Maps the game's screen request to an Android ActivityInfo constant: 1..4 one way, 5 either sideways
+ * side, 6 either upright side, 7 upright or sideways, 8 all four ways (5..8 follow the phone's
+ * rotation lock), 0 locked, else as the game was started.
  */
 internal fun iosOrientationFor(
     orientation: Int,
@@ -86,6 +87,8 @@ internal fun iosOrientationFor(
         4 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
         5 -> ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
         6 -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+        7 -> ActivityInfo.SCREEN_ORIENTATION_USER
+        8 -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         0 -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
         else -> launchOrientation
     }

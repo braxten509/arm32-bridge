@@ -57,6 +57,9 @@ open class IosGameActivity :
         /** The pipe the "game stopped" byte comes down, kept process-wide across rebuilds. */
         private var stopPipe: ParcelFileDescriptor? = null
 
+        /** Launch orientation request kept across activity rebuilds so Rust can restore it. */
+        private var savedLaunchOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
         /** Another game needs the room (IosPlaceNews.kt): the game saves and its process ends. */
         fun endForRoom() {
             latest?.endWhileUnseen()
@@ -151,8 +154,12 @@ open class IosGameActivity :
         if (switchingGames(intent) || runsElsewhere(intent)) return
         latest = this
         screenRules = iosScreenRules(appFolder(intent))
-        requestedOrientation = iosActivityOrientation(screenRules.request)
-        launchOrientation = requestedOrientation
+        if (started && screenRules.crossShape) {
+            launchOrientation = savedLaunchOrientation
+        } else {
+            requestedOrientation = iosActivityOrientation(screenRules.request)
+            launchOrientation = requestedOrientation
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val view = SurfaceView(this)
         view.holder.addCallback(this)
@@ -352,12 +359,22 @@ open class IosGameActivity :
 
     private fun tryStartPending(config: Configuration = resources.configuration) {
         val holder = pendingSurface ?: return
-        if (!started &&
-            holder.surface.isValid &&
-            screenRules.surfaceReady(pendingWidth, pendingHeight, screenCannotTurn(config))
-        ) {
-            startGame(holder, pendingWidth, pendingHeight)
+        val cannotTurn = screenCannotTurn(config)
+        if (started || !holder.surface.isValid || !screenRules.surfaceReady(pendingWidth, pendingHeight, cannotTurn)) {
+            return
         }
+        if (screenRules.crossShape) {
+            val held = IphoneScreen.orientationOf(iosDisplayOrientation(this, pendingWidth, pendingHeight))
+            val decided = iosScreenRules(appFolder(intent), held)
+            if (held != null && !screenRules.allows(held) && !cannotTurn) {
+                screenRules = decided
+                requestedOrientation = iosActivityOrientation(decided.request)
+                return
+            }
+            startGame(holder, pendingWidth, pendingHeight, decided.orientation.number)
+            return
+        }
+        startGame(holder, pendingWidth, pendingHeight, null)
     }
 
     /** Sends dark mode, Dynamic Type size, RTL direction, and system languages to the iOS runtime. */
@@ -412,6 +429,7 @@ open class IosGameActivity :
         holder: SurfaceHolder,
         width: Int,
         height: Int,
+        decidedOrientation: Int?,
     ) {
         if (started || !holder.surface.isValid) return
         val app = appFolder(intent) ?: return finish()
@@ -455,8 +473,13 @@ open class IosGameActivity :
         nativeConnectivity(gameNetwork.current())
         // Not before now: the sound's news goes to the engine, which was only just loaded.
         if (resumed) audioSession.startWatching()
+        savedLaunchOrientation = launchOrientation
         // Before the game's first code can ask which way the phone is held.
-        turns.surface(width, height)
+        if (decidedOrientation != null) {
+            turns.start(width, height, decidedOrientation)
+        } else {
+            turns.surface(width, height)
+        }
         if (!nativeStart(
                 holder.surface,
                 app,

@@ -40,6 +40,12 @@ pub fn program_versions() -> (u32, u32) {
         .unwrap_or_default()
 }
 
+/// Major iOS SDK version recorded in the loaded Mach-O binary, if present.
+pub fn program_sdk_major() -> Option<u32> {
+    let major = program_versions().1 >> MAJOR_VERSION_SHIFT;
+    (major > 0).then_some(major)
+}
+
 unsafe fn versions_of(header: *const u8) -> Option<(u32, u32)> {
     let word = |offset: usize| unsafe { (header.add(offset) as *const u32).read_unaligned() };
     let mut command = HEADER_BYTES;
