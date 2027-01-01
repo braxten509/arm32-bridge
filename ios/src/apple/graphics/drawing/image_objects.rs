@@ -49,6 +49,8 @@ pub(super) struct ImageState {
     color_space: OnceLock<Id>,
     /// Gives back memory the image took over, when its last reference goes.
     release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether no pixel shows, once that was asked; the pixels never change.
+    see_through: OnceLock<bool>,
 }
 
 /// Format metadata stored for an image mask created by `CGImageMaskCreate`.
@@ -74,6 +76,7 @@ pub fn make_image_shared(bitmap: Arc<Bitmap>) -> Id {
         source_type: OnceLock::new(),
         color_space: OnceLock::new(),
         release: Mutex::new(None),
+        see_through: OnceLock::new(),
     })
 }
 
@@ -210,12 +213,30 @@ pub(super) fn make_mask(samples: Bitmap, format: MaskFormat, provider: Id) -> Id
         source_type: OnceLock::new(),
         color_space: OnceLock::new(),
         release: Mutex::new(None),
+        see_through: OnceLock::new(),
     })
 }
 
 /// Whether the pixels came from a picture file, not from a game's own drawing or memory.
 pub fn is_from_file(object: Id) -> bool {
     state::<ImageState>(object, classes().image).is_some_and(|image| image.source_type.get().is_some())
+}
+
+/// Whether `picture`, a `CGImage`, is see-through all over. Its pixels are looked at the first time only.
+pub fn shows_nothing(picture: Id) -> bool {
+    let Some(image_state) = state::<ImageState>(picture, classes().image) else {
+        return false;
+    };
+    *image_state
+        .see_through
+        .get_or_init(|| image(picture).is_some_and(|bitmap| bitmap.shows_nothing()))
+}
+
+/// Tells what `shows_nothing` answers for a new `picture`, where its maker knows without another look.
+pub fn set_shows_nothing(picture: Id, see_through: bool) {
+    if let Some(image_state) = state::<ImageState>(picture, classes().image) {
+        let _ = image_state.see_through.set(see_through);
+    }
 }
 
 /// Returns the picture's backing pixels kept alive by an `Arc`, or `None` if released.

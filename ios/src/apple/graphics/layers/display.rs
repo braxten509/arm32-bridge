@@ -83,11 +83,16 @@ fn surface_picture(surface: Id) -> Id {
     for line in bytes.chunks_exact(bytes_per_row).take(height) {
         data.extend_from_slice(&line[..row]);
     }
+    // Whether any of it shows is learnt in the pass that swaps the colours. Without that pass it is taken to
+    // show something, as finding out would be a pass of its own.
+    let mut any_shows = u8::from(!blue_first);
     if blue_first {
-        data.chunks_exact_mut(BYTES_PER_PIXEL)
-            .for_each(|pixel| pixel.swap(0, 2));
+        data.chunks_exact_mut(BYTES_PER_PIXEL).for_each(|pixel| {
+            pixel.swap(0, 2);
+            any_shows |= pixel[3];
+        });
     }
-    drawing::make_image_shared(Arc::new(Bitmap {
+    let picture = drawing::make_image_shared(Arc::new(Bitmap {
         width,
         height,
         bits_per_pixel: BYTES_PER_PIXEL * 8,
@@ -95,5 +100,7 @@ fn surface_picture(surface: Id) -> Id {
         info: PREMULTIPLIED_LAST,
         space: Space::Rgb,
         data,
-    }))
+    }));
+    drawing::set_shows_nothing(picture, any_shows == 0);
+    picture
 }

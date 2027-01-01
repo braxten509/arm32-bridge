@@ -91,7 +91,10 @@ pub use generated_images::{
 };
 pub use hdr_extras::draw_lines_in;
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
-pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
+pub use image_objects::{
+    image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type, set_shows_nothing,
+    shows_nothing,
+};
 pub use image_renderer::layer_picture;
 pub(crate) use named_colors::name_of as space_name_of;
 pub use named_colors::named_space as color_space_named;
