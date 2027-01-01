@@ -27,7 +27,7 @@ use crate::apple_objects::runtime::{Id, Sel};
 use crate::doors::graphics as doors;
 use crate::loader::report;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// Gaps longer than this between shown frames are logged as slow frames.
 const SLOW_FRAME_MS: f64 = 50.0;
@@ -43,11 +43,12 @@ static FRAMES: AtomicUsize = AtomicUsize::new(0);
 static SLOW_FRAMES: AtomicUsize = AtomicUsize::new(0);
 /// Timestamp of the last shown frame, cleared while the app is backgrounded.
 static LAST_FRAME_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-/// Leaf lock holding the last presented frame record and its monotonic generation.
+/// The innermost lock: the last presented frame's record and its monotonic generation.
 ///
-/// Only held for brief O(1) reads/writes (never across GL, EGL, Vulkan, or another lock).
-/// Published and re-checked under `WINDOW` so surface replacement and replay stay ordered
-/// with live presents.
+/// Published under `WINDOW`, so surface replacement and replay stay ordered with live presents. A replay
+/// holds it over its draw and swap, so that a removal, resize or route change waits for the swap or stops
+/// it. Lock order of a replay: Vulkan presenter, OpenGL ES backend state, `WINDOW`, the EAGL context's
+/// state, `gles_present`'s kept texture, this. Whoever drops the frame takes only this one.
 static LAST_PRESENTED: Mutex<PresentRecord> = Mutex::new(PresentRecord {
     generation: 0,
     layer: 0,
@@ -170,7 +171,7 @@ fn record_present(layer: Id, size: (usize, usize), last: LastPresented) {
     PRESENTED_LAYER.store(layer, Ordering::Release);
 }
 
-/// Drops the kept frame of a layer that composites or is destroyed, so it is never shown again.
+/// Drops the kept frame of a layer that composites, is removed, resized or destroyed, so it is never shown again.
 pub(crate) fn forget_presented_layer(layer: Id) {
     if layer == 0 || PRESENTED_LAYER.load(Ordering::Acquire) != layer {
         return;
@@ -178,6 +179,41 @@ pub(crate) fn forget_presented_layer(layer: Id) {
     let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if record.layer == layer {
         record.last = None;
+    }
+}
+
+/// Drops the kept frame if its layer can't show it now; asked after each walk of the screen.
+pub(crate) fn forget_unshowable_frame() {
+    let layer = PRESENTED_LAYER.load(Ordering::Acquire);
+    if layer == 0 {
+        return;
+    }
+    let size = {
+        let record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if record.layer != layer || record.last.is_none() {
+            return;
+        }
+        record.size
+    };
+    if !metal::layer_frames::may_show_again(layer, size) {
+        forget_presented_layer(layer);
+    }
+}
+
+/// The kept frame, which stays the one to show for as long as this is held.
+pub(crate) struct KeptFrame {
+    _record: MutexGuard<'static, PresentRecord>,
+}
+
+/// Locks the kept frame of `generation` for a replay, or says why there is none to show.
+pub(crate) fn lock_kept_frame(_window: &Window, generation: u64) -> Result<KeptFrame, ReplayOutcome> {
+    let record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if record.generation != generation {
+        Err(ReplayOutcome::AlreadyFresh)
+    } else if record.last.is_none() {
+        Err(ReplayOutcome::Failed)
+    } else {
+        Ok(KeptFrame { _record: record })
     }
 }
 
@@ -190,7 +226,7 @@ pub(super) fn generation_under_window(_window: &Window) -> u64 {
 }
 
 /// Reports whether no newer frame has been presented since `expected`, checked under `WINDOW`.
-pub(crate) fn matches_generation(_window: &Window, expected: u64) -> bool {
+fn matches_generation(_window: &Window, expected: u64) -> bool {
     LAST_PRESENTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -335,6 +371,10 @@ fn replay_gl_frame(
         {
             return ReplayOutcome::Failed;
         }
+        let kept = match lock_kept_frame(&lease, generation) {
+            Ok(kept) => kept,
+            Err(outcome) => return outcome,
+        };
         let (mut viewport, mut scissor) = ([0; 4], [0; 4]);
         let saved_bounds = if was_current && unsafe { eglGetCurrentSurface(EGL_DRAW) } != window {
             unsafe {
@@ -370,6 +410,7 @@ fn replay_gl_frame(
         } else {
             unsafe { present_es3(egl, &mut state, presented) }
         };
+        drop(kept);
         if was_current {
             let keep_main = !lease.shared && run_loop::is_main_thread();
             if keep_main {

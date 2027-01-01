@@ -32,6 +32,7 @@ use crate::apple::graphics::core_image::to_encoded;
 use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{Rect, Transform};
 use crate::apple::graphics::{eagl, layers, pictures};
+use crate::apple::screens::views;
 use crate::apple::services::small_classes;
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::property_get;
@@ -132,6 +133,8 @@ pub(crate) fn update_screen_layers(direct: Id, composited: &[(Id, &'static str)]
     DIRECT_LAYER.store(direct, Ordering::Release);
     SCREEN_WALKED.store(true, Ordering::Release);
     eagl::expire_hidden_frame_layer(direct);
+    // A kept frame whose layer left the direct route, or changed size, is not brought back by a later walk.
+    eagl::forget_unshowable_frame();
     if composited.is_empty() && !HAS_COMPOSITED.load(Ordering::Acquire) {
         return;
     }
@@ -172,6 +175,7 @@ pub(crate) fn forget_layer(layer: Id) {
     if layer == 0 {
         return;
     }
+    eagl::forget_presented_layer(layer);
     // A later frame gets a new number, so one still waiting for a transaction is not published.
     let had_frames = generations_table()
         .lock()
@@ -223,9 +227,14 @@ pub(crate) fn frame_for(layer: Id) -> Option<HeldLayerFrame> {
 }
 
 /// Whether the frame of `size` pixels that `layer` put in the window may be put there again: the last walk
-/// still has the layer on the direct route (not removed, hidden or composited), and its size is the same.
+/// still has the layer on the direct route (not removed, hidden or composited), its view is in a window,
+/// and its size is the same.
 pub(crate) fn may_show_again(layer: Id, size: (usize, usize)) -> bool {
     if SCREEN_WALKED.load(Ordering::Acquire) && DIRECT_LAYER.load(Ordering::Acquire) != layer {
+        return false;
+    }
+    let view = layers::view_of(layer);
+    if view != 0 && views::window_of(view) == 0 {
         return false;
     }
     // A scene drawn by the chip sizes its own pictures, and sends a new one when its view changes.
