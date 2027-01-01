@@ -318,7 +318,8 @@ pub(super) fn register() {
                 mem().write_u32(uc.get_data().errno_slot, DARWIN_EINVAL);
                 return Ret::U32(0);
             }
-            let host_result = unsafe { libc::realpath(host_cstring(path), std::ptr::null_mut()) };
+            let mapped = unsafe { crate::apple::services::paths::host_zone_read_path_bytes(host_cstring(path)) };
+            let host_result = unsafe { libc::realpath(mapped.as_ptr(), std::ptr::null_mut()) };
             if host_result.is_null() {
                 super::set_errno_from_host(uc);
                 return Ret::U32(0);
@@ -345,9 +346,10 @@ pub(super) fn register() {
         "readlink",
         handler!(|uc, args| {
             let (path, buffer, size) = (args.u32(), args.u32(), args.u32());
+            let mapped = unsafe { crate::apple::services::paths::host_zone_read_path_bytes(host_cstring(path)) };
             checked(
                 uc,
-                unsafe { libc::readlink(host_cstring(path), host_cstring(buffer), size as usize) } as i64,
+                unsafe { libc::readlink(mapped.as_ptr(), host_cstring(buffer), size as usize) } as i64,
             )
         })
         .unwrap(),

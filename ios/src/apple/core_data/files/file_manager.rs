@@ -254,7 +254,8 @@ pub(super) fn copied(source: &str, destination: &str, error: *mut Id) -> bool {
 }
 
 extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: *mut Id) -> Id {
-    match std::fs::read_dir(path_of(path)) {
+    let asked = path_of(path);
+    match std::fs::read_dir(paths::host_path_string(&asked)) {
         Ok(entries) => {
             let mut names: Vec<String> = entries
                 .filter_map(|entry| entry.ok())
@@ -265,7 +266,7 @@ extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: 
             collections::array_from(&list)
         }
         Err(problem) => {
-            give(error, file_error(Doing::ListingFolder, &path_of(path), &problem));
+            give(error, file_error(Doing::ListingFolder, &asked, &problem));
             0
         }
     }

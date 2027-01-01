@@ -199,7 +199,13 @@ pub(super) unsafe fn open_in_directory(
     } else {
         0
     };
-    let (directory, path) = host_place(directory, path);
+    let read_only =
+        (flags & (APPLE_OPEN_ACCESS_MASK | APPLE_OPEN_CREATE | APPLE_OPEN_TRUNCATE | APPLE_OPEN_APPEND)) == 0;
+    let (directory, path) = if read_only {
+        host_read_place(directory, path)
+    } else {
+        host_place(directory, path)
+    };
     let locking = flags & (APPLE_OPEN_SHARED_LOCK | APPLE_OPEN_EXCLUSIVE_LOCK) != 0;
     let mut host_flags = open_flags(flags);
     if locking {
@@ -226,19 +232,31 @@ pub(super) unsafe fn open_in_directory(
 /// The host directory number and path for `openat`. A path below a directory number is looked up
 /// by its full name, as our replaced files are.
 pub(in crate::apple_system) unsafe fn host_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
+    resolve_host_place(directory, path, crate::apple::services::paths::host_path_c)
+}
+
+pub(in crate::apple_system) unsafe fn host_read_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
+    resolve_host_place(directory, path, crate::apple::services::paths::host_read_path_c)
+}
+
+unsafe fn resolve_host_place(
+    directory: i32,
+    path: *const libc::c_char,
+    map_path: unsafe fn(*const libc::c_char) -> CString,
+) -> (i32, CString) {
     let name = CStr::from_ptr(path);
     if directory != libc::AT_FDCWD && !name.to_bytes().starts_with(b"/") {
         if let Ok(folder) = std::fs::read_link(format!("/proc/self/fd/{directory}")) {
             let full = [folder.as_os_str().as_bytes(), b"/", name.to_bytes()].concat();
             let full = CString::new(full).unwrap_or_default();
-            let replaced = crate::apple::services::paths::host_path_c(full.as_ptr());
+            let replaced = map_path(full.as_ptr());
             if replaced != full {
                 return (libc::AT_FDCWD, replaced);
             }
         }
         return (directory, name.to_owned());
     }
-    (directory, crate::apple::services::paths::host_path_c(path))
+    (directory, map_path(path))
 }
 
 /// Locks a just opened file as `flags` ask. False with the host error set when it can't be, or
@@ -324,7 +342,7 @@ pub(super) unsafe fn apple_stat(host: &libc::stat, out: *mut u8) {
 
 pub(crate) extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i32 {
     unsafe {
-        let path = crate::apple::services::paths::host_path_c(path);
+        let path = crate::apple::services::paths::host_read_path_c(path);
         let mut host: libc::stat = std::mem::zeroed();
         let result = libc::stat(path.as_ptr(), &mut host);
         if result == 0 {
@@ -336,7 +354,7 @@ pub(crate) extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i3
 
 pub(crate) extern "C" fn ios_lstat(path: *const libc::c_char, out: *mut u8) -> i32 {
     unsafe {
-        let path = crate::apple::services::paths::host_path_c(path);
+        let path = crate::apple::services::paths::host_read_path_c(path);
         let mut host: libc::stat = std::mem::zeroed();
         let result = libc::lstat(path.as_ptr(), &mut host);
         if result == 0 {
@@ -364,7 +382,7 @@ thread_local! {
 }
 
 extern "C" fn ios_opendir(path: *const libc::c_char) -> *mut libc::DIR {
-    let path = unsafe { crate::apple::services::paths::host_path_c(path) };
+    let path = unsafe { crate::apple::services::paths::host_read_path_c(path) };
     unsafe { libc::opendir(path.as_ptr()) }
 }
 
@@ -402,7 +420,13 @@ macro_rules! path_call {
     };
 }
 
-path_call!(ios_access, access, mode: i32);
+pub(crate) extern "C" fn ios_access(path: *const libc::c_char, mode: i32) -> i32 {
+    unsafe {
+        let path = crate::apple::services::paths::host_read_path_c(path);
+        libc::access(path.as_ptr(), mode)
+    }
+}
+
 path_call!(ios_chdir, chdir);
 path_call!(ios_chmod, chmod, mode: libc::mode_t);
 path_call!(ios_rmdir, rmdir);
@@ -424,7 +448,11 @@ pub(crate) extern "C" fn host_fopen(path: *const libc::c_char, mode: *const libc
         return std::ptr::null_mut();
     }
     unsafe {
-        let path = crate::apple::services::paths::host_path_c(path);
+        let path = if crate::apple::services::paths::mode_writes(mode) {
+            crate::apple::services::paths::host_path_c(path)
+        } else {
+            crate::apple::services::paths::host_read_path_c(path)
+        };
         let stream = libc::fopen(path.as_ptr(), mode);
         // Darwin starts at the end even when the append stream can read.
         if !stream.is_null() && *mode as u8 == b'a' {

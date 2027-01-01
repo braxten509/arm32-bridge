@@ -384,7 +384,7 @@ fn local_zone() -> Id {
 }
 
 /// The name of the host's zone, like `America/Denver`.
-fn host_zone_name() -> String {
+pub(crate) fn host_zone_name() -> String {
     let from_environment = std::env::var("TZ").ok().filter(|name| !name.is_empty());
     from_environment
         .map(|name| name.trim_start_matches(':').to_string())

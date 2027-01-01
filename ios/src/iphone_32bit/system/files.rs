@@ -7,6 +7,7 @@
 //! Main parts, in order: Darwin layout and flag constants, public `STAT_SIZE`/`write_stat` and
 //! flag-conversion helpers, `register`, and private `stat`/`statfs`/`statvfs` writers.
 
+use crate::apple::services::paths;
 use crate::apple_system::file_calls::{make_pipe, make_pipe_inside};
 use arm32_bridge::android::system_calls::HostFile;
 use arm32_bridge::engine::apple_error_numbers::darwin_errno;
@@ -24,6 +25,7 @@ const DARWIN_FIONREAD: u32 = 0x4004_667F;
 const DARWIN_FIONBIO: u32 = 0x8004_667E;
 const DARWIN_POLLWRBAND: i16 = 0x100;
 const DARWIN_ENOATTR: u32 = 93;
+const DARWIN_OPEN_WRITE_FLAGS: u32 = 0x3 | 0x8 | 0x200 | 0x400;
 const HFS_TYPE: u32 = 0x11;
 const HFS_JOURNALED_SUBTYPE: u32 = 1;
 const MNT_RDONLY: u32 = 0x1;
@@ -114,8 +116,9 @@ pub(super) fn register() {
         "stat",
         handler!(|uc, args| {
             let (path, out) = (args.u32(), args.u32());
+            let mapped = unsafe { paths::host_zone_read_path_bytes(host_cstring(path)) };
             let mut file_stat: libc::stat = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::stat(host_cstring(path), &mut file_stat) };
+            let result = unsafe { libc::stat(mapped.as_ptr(), &mut file_stat) };
             stat_into(uc, result, &file_stat, out)
         })
         .unwrap(),
@@ -124,8 +127,9 @@ pub(super) fn register() {
         "lstat",
         handler!(|uc, args| {
             let (path, out) = (args.u32(), args.u32());
+            let mapped = unsafe { paths::host_zone_read_path_bytes(host_cstring(path)) };
             let mut file_stat: libc::stat = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::lstat(host_cstring(path), &mut file_stat) };
+            let result = unsafe { libc::lstat(mapped.as_ptr(), &mut file_stat) };
             stat_into(uc, result, &file_stat, out)
         })
         .unwrap(),
@@ -162,10 +166,13 @@ pub(super) fn register() {
         "open",
         handler!(|uc, args| {
             let (path, flags, mode) = (args.u32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::open(host_cstring(path), host_open_flags(flags), mode) } as i64,
-            )
+            let result = if flags & DARWIN_OPEN_WRITE_FLAGS == 0 {
+                let mapped = unsafe { paths::host_zone_read_path_bytes(host_cstring(path)) };
+                unsafe { libc::open(mapped.as_ptr(), host_open_flags(flags), mode) }
+            } else {
+                unsafe { libc::open(host_cstring(path), host_open_flags(flags), mode) }
+            };
+            checked(uc, result as i64)
         })
         .unwrap(),
     );

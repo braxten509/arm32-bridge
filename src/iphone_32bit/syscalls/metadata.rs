@@ -29,7 +29,7 @@ const MNT_JOURNALED: u32 = 0x80_0000;
 
 /// Handles `SYS_stat`, `SYS_lstat`, `SYS_stat64`, and `SYS_lstat64`.
 pub(super) fn syscall_path_stat(path_address: u32, out: u32, no_follow: bool, is_stat64: bool) -> SyscallOutcome {
-    let path = read_cstring(path_address)?;
+    let path = crate::iphone_32bit::rewrite_read_path(read_cstring(path_address)?);
     check_mapped(out, if is_stat64 { STAT64_SIZE } else { STAT32_SIZE })?;
     let mut host_stat: libc::stat = unsafe { std::mem::zeroed() };
     let result = if no_follow {

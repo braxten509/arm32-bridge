@@ -79,6 +79,7 @@ const NANOSECONDS_PER_MICROSECOND: libc::c_long = 1_000;
 
 const DARWIN_EINVAL: u32 = 22;
 const DARWIN_ENOTTY: u32 = 25;
+const DARWIN_OPEN_WRITE_BITS: u32 = 3 | 0x8 | 0x200 | 0x400;
 const DARWIN_FIONREAD: u32 = 0x4004_667F;
 const DARWIN_FIONBIO: u32 = 0x8004_667E;
 
@@ -128,7 +129,7 @@ pub(super) fn dispatch_file_syscall(number: u32, args: [u32; 7]) -> Option<Sysca
         SYS_FCHDIR => checked_i32(unsafe { libc::fchdir(args[0] as i32) }),
         SYS_CHMOD => one_path(args[0], |path| unsafe { libc::chmod(path.as_ptr(), args[1]) }),
         SYS_FCHMOD => checked_i32(unsafe { libc::fchmod(args[0] as i32, args[1]) }),
-        SYS_ACCESS => one_path(args[0], |path| unsafe { libc::access(path.as_ptr(), args[1] as i32) }),
+        SYS_ACCESS => one_read_path(args[0], |path| unsafe { libc::access(path.as_ptr(), args[1] as i32) }),
         SYS_SYNC => {
             unsafe { libc::sync() };
             Ok((0, 0))
@@ -233,6 +234,11 @@ fn one_path(path_address: u32, action: impl FnOnce(&CString) -> i32) -> SyscallO
     checked_i32(action(&path))
 }
 
+fn one_read_path(path_address: u32, action: impl FnOnce(&CString) -> i32) -> SyscallOutcome {
+    let path = crate::iphone_32bit::rewrite_read_path(read_cstring(path_address)?);
+    checked_i32(action(&path))
+}
+
 fn two_paths(first: u32, second: u32, action: impl FnOnce(&CString, &CString) -> i32) -> SyscallOutcome {
     let first = read_cstring(first)?;
     let second = read_cstring(second)?;
@@ -279,6 +285,11 @@ fn syscall_write(descriptor: i32, buffer: u32, length: u32) -> SyscallOutcome {
 
 fn syscall_open(path_address: u32, flags: u32, mode: u32) -> SyscallOutcome {
     let path = read_cstring(path_address)?;
+    let path = if flags & DARWIN_OPEN_WRITE_BITS == 0 {
+        crate::iphone_32bit::rewrite_read_path(path)
+    } else {
+        path
+    };
     let host_flags = host_open_flags(flags);
     blocking_fd_call(|| unsafe { libc::open(path.as_ptr(), host_flags, mode) })
 }
@@ -333,7 +344,7 @@ fn syscall_pread_write(descriptor: i32, buffer: u32, length: u32, offset: i64, i
 }
 
 fn syscall_readlink(path_address: u32, buffer: u32, length: u32) -> SyscallOutcome {
-    let path = read_cstring(path_address)?;
+    let path = crate::iphone_32bit::rewrite_read_path(read_cstring(path_address)?);
     check_mapped(buffer, length)?;
     let count = unsafe { libc::readlink(path.as_ptr(), mem().host(buffer).cast(), length as usize) };
     if count < 0 {

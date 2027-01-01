@@ -182,6 +182,7 @@ pub fn call(uc: &mut Uc, address: u32, args: &[u32]) -> Result<u64, String> {
 /// Registers every 32-bit C function, data import, and Objective-C bridge hook before loading.
 pub fn register_all() {
     register_bridge_hooks();
+    iphone_32bit::set_read_path_hook(crate::apple::services::paths::redirected_zone_path);
     system::register();
     net::register();
     signals::register();

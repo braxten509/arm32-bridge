@@ -12,8 +12,9 @@ mod loader;
 mod syscalls;
 
 use std::collections::HashMap;
+use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::android::system_calls;
 use crate::engine::apple_error_numbers::darwin_errno;
@@ -93,6 +94,21 @@ static KEEP_GOING: AtomicBool = AtomicBool::new(false);
 static CALLED_MISSING: Mutex<Vec<MissingCall>> = Mutex::new(Vec::new());
 /// Imports of Apple-ABI guest libraries that nothing provided at load time.
 static LIBRARY_MISSING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Optional callback redirecting read-only iOS paths for 32-bit BSD syscalls.
+pub type ReadPathHook = fn(&CStr) -> Option<CString>;
+
+static READ_PATH_HOOK: RwLock<Option<ReadPathHook>> = RwLock::new(None);
+
+/// Registers the callback used by 32-bit Apple BSD read syscalls to map virtual paths.
+pub fn set_read_path_hook(hook: ReadPathHook) {
+    *READ_PATH_HOOK.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
+}
+
+pub(crate) fn rewrite_read_path(path: CString) -> CString {
+    let hook = *READ_PATH_HOOK.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    hook.and_then(|map| map(&path)).unwrap_or(path)
+}
 
 /// Returns the C name of a Mach-O symbol without its one leading underscore.
 pub fn plain_symbol_name(symbol: &str) -> &str {

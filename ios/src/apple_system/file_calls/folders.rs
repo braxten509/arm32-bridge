@@ -12,8 +12,8 @@ use std::mem::size_of;
 
 use libc::c_char;
 
-use crate::apple::services::paths::host_path_c;
-use crate::apple_system::io::{apple_stat, host_directory, host_place, ios_readdir};
+use crate::apple::services::paths::host_read_path_c;
+use crate::apple_system::io::{apple_stat, host_directory, host_place, host_read_place, ios_readdir};
 use crate::apple_system::mach::BlockHeader;
 use crate::apple_system::{heap, host_errno, set_host_errno, user_accounts};
 use crate::loader::symbols::Registry;
@@ -97,6 +97,15 @@ unsafe fn place(folder: i32, name: *const c_char) -> Option<(i32, CString)> {
     Some(host_place(host_directory(folder), name))
 }
 
+/// The host's folder number and path for a read-only lookup, or an error for no name at all.
+unsafe fn read_place(folder: i32, name: *const c_char) -> Option<(i32, CString)> {
+    if name.is_null() {
+        set_host_errno(libc::EFAULT);
+        return None;
+    }
+    Some(host_read_place(host_directory(folder), name))
+}
+
 fn follows(flags: i32) -> i32 {
     if flags & APPLE_AT_SYMLINK_NOFOLLOW != 0 {
         libc::AT_SYMLINK_NOFOLLOW
@@ -106,7 +115,7 @@ fn follows(flags: i32) -> i32 {
 }
 
 unsafe extern "C" fn status_inside(folder: i32, name: *const c_char, out: *mut u8, flags: i32) -> i32 {
-    let Some((folder, name)) = place(folder, name) else {
+    let Some((folder, name)) = read_place(folder, name) else {
         return -1;
     };
     let mut status: libc::stat = std::mem::zeroed();
@@ -198,7 +207,7 @@ unsafe extern "C" fn symbolic_link_inside(target: *const c_char, folder: i32, na
 }
 
 unsafe extern "C" fn read_link_inside(folder: i32, name: *const c_char, out: *mut c_char, room: usize) -> isize {
-    match place(folder, name) {
+    match read_place(folder, name) {
         Some((folder, name)) => libc::readlinkat(folder, name.as_ptr(), out, room),
         None => -1,
     }
@@ -291,7 +300,7 @@ unsafe fn scan(
     mut wanted: impl FnMut(Entry) -> bool,
     order: Option<&dyn Fn(&Entry, &Entry) -> i32>,
 ) -> i32 {
-    let folder = libc::opendir(host_path_c(path).as_ptr());
+    let folder = libc::opendir(host_read_path_c(path).as_ptr());
     if folder.is_null() {
         return -1;
     }
@@ -376,7 +385,7 @@ unsafe extern "C" fn current_folder(out: *mut c_char) -> *mut c_char {
 unsafe extern "C" fn make_path(path: *const c_char, mode: u32) -> i32 {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::DirBuilderExt;
-    let host = host_path_c(path);
+    let host = crate::apple::services::paths::host_path_c(path);
     let folder = std::path::Path::new(std::ffi::OsStr::from_bytes(CStr::to_bytes(&host)));
     if folder.is_dir() {
         return crate::apple_system::io::apple_errno(libc::EEXIST);

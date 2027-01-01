@@ -75,7 +75,7 @@ unsafe extern "C" fn ios_faccessat(directory: i32, path: *const libc::c_char, mo
         return -1;
     }
     let directory = io::host_directory(directory);
-    let path = paths::host_path_c(path);
+    let path = paths::host_read_path_c(path);
     if flags & APPLE_AT_SYMLINK_NOFOLLOW != 0 {
         let mut status: libc::stat = std::mem::zeroed();
         if libc::fstatat(directory, path.as_ptr(), &mut status, libc::AT_SYMLINK_NOFOLLOW) != 0 {

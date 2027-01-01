@@ -33,7 +33,8 @@ pub(super) fn register() {
         "opendir",
         handler!(|uc, args| {
             let path = args.u32();
-            guest_directory(uc, unsafe { libc::opendir(host_cstring(path)) })
+            let mapped = unsafe { crate::apple::services::paths::host_zone_read_path_bytes(host_cstring(path)) };
+            guest_directory(uc, unsafe { libc::opendir(mapped.as_ptr()) })
         })
         .unwrap(),
     );

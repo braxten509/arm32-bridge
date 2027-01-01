@@ -14,6 +14,7 @@
 use std::mem::MaybeUninit;
 
 use crate::apple::core_data::foundation;
+use crate::apple::services::paths;
 use crate::apple_system::io;
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;
@@ -71,7 +72,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("backtrace_symbols", ios_backtrace_symbols as usize);
     registry.function("truncate", libc::truncate as usize);
     registry.function("realpath", ios_realpath as usize);
-    registry.function("readlink", libc::readlink as usize);
+    registry.function("readlink", ios_readlink as usize);
     registry.function("symlink", libc::symlink as usize);
     registry.function("link", libc::link as usize);
     registry.function("mkdtemp", libc::mkdtemp as usize);
@@ -456,7 +457,21 @@ extern "C" fn ios_realpath(path: *const libc::c_char, resolved: *mut libc::c_cha
         super::set_errno(libc::EINVAL);
         return std::ptr::null_mut();
     }
-    unsafe { libc::realpath(path, resolved) }
+    unsafe {
+        let mapped = paths::host_read_path_c(path);
+        libc::realpath(mapped.as_ptr(), resolved)
+    }
+}
+
+extern "C" fn ios_readlink(path: *const libc::c_char, buffer: *mut libc::c_char, size: usize) -> isize {
+    if path.is_null() {
+        super::set_errno(libc::EFAULT);
+        return -1;
+    }
+    unsafe {
+        let mapped = paths::host_read_path_c(path);
+        libc::readlink(mapped.as_ptr(), buffer, size)
+    }
 }
 
 extern "C" fn ios_futimes(descriptor: i32, times: *const libc::timeval) -> i32 {

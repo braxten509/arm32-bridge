@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::file_errors::{file_error, give, Doing};
 use super::file_manager::{answered, attributes_from_metadata, copied, path_of, set_error};
 use crate::apple::core_data::{collections, string};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -280,18 +280,20 @@ extern "C" fn contents_of_directory_url(_this: Id, _: Sel, url: Id, _keys: Id, o
         set_error(error, "contentsOfDirectoryAtURL: missing file URL".into());
         return 0;
     }
+    let host_path = paths::host_path_string(&path);
     let skip_hidden = options & SKIP_HIDDEN_FILES != 0;
-    match fs::read_dir(&path) {
+    match fs::read_dir(&host_path) {
         Ok(entries) => {
-            let mut children: Vec<PathBuf> = entries
+            let mut names: Vec<_> = entries
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| !skip_hidden || !is_hidden_name(&entry.file_name()))
-                .map(|entry| entry.path())
+                .map(|entry| entry.file_name())
                 .collect();
-            children.sort();
-            let urls: Vec<Id> = children
+            names.sort();
+            let base = Path::new(&path);
+            let urls: Vec<Id> = names
                 .iter()
-                .map(|child| file_url(&child.to_string_lossy()))
+                .map(|name| file_url(&base.join(name).to_string_lossy()))
                 .collect();
             collections::array_from(&urls)
         }
@@ -406,7 +408,7 @@ extern "C" fn enumerator_at_url(_this: Id, _: Sel, url: Id, _keys: Id, options: 
     if root.is_empty() {
         return collections::enumerator(Vec::new());
     }
-    super::directory_enumerator::for_url(PathBuf::from(root), options, error_handler)
+    super::directory_enumerator::for_url(PathBuf::from(paths::host_path_string(&root)), options, error_handler)
 }
 
 extern "C" fn trash_item_url(this: Id, _: Sel, url: Id, resulting_url: *mut Id, error: *mut Id) -> bool {
@@ -419,8 +421,9 @@ extern "C" fn trash_item_url(this: Id, _: Sel, url: Id, resulting_url: *mut Id, 
 
 extern "C" fn subpaths_of_directory(_this: Id, _: Sel, path: Id, error: *mut Id) -> Id {
     let root = path_of(path);
+    let host_root = paths::host_path_string(&root);
     let mut names = Vec::new();
-    match collect_relative_subpaths(Path::new(&root), Path::new(&root), &mut names) {
+    match collect_relative_subpaths(Path::new(&host_root), Path::new(&host_root), &mut names) {
         Ok(()) => {
             let items: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
             collections::array_from(&items)
@@ -494,7 +497,7 @@ extern "C" fn change_file_attributes(this: Id, selector: Sel, attributes: Id, pa
 }
 
 extern "C" fn file_attributes_traverse(_this: Id, _: Sel, path: Id, traverse: u8) -> Id {
-    let target = path_of(path);
+    let target = paths::host_path_string(&path_of(path));
     let metadata = if traverse != 0 {
         fs::metadata(&target)
     } else {
@@ -552,7 +555,7 @@ extern "C" fn create_symlink_legacy(this: Id, selector: Sel, path: Id, content: 
 
 extern "C" fn destination_of_symlink(_this: Id, _: Sel, path: Id, error: *mut Id) -> Id {
     let link = path_of(path);
-    match fs::read_link(&link) {
+    match fs::read_link(paths::host_path_string(&link)) {
         Ok(target) => string::make(&target.to_string_lossy()),
         Err(problem) => {
             give(error, file_error(Doing::Reading, &link, &problem));

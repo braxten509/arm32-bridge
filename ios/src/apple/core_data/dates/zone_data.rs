@@ -387,8 +387,15 @@ pub(crate) fn version() -> String {
 
 fn android_file() -> Option<&'static [u8]> {
     static FILE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    FILE.get_or_init(|| ANDROID_FILES.iter().find_map(|path| std::fs::read(path).ok()))
-        .as_deref()
+    FILE.get_or_init(|| {
+        std::env::var(crate::apple::services::zone_folder::TZDATA_OVERRIDE_VARIABLE)
+            .ok()
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty())
+            .and_then(|path| std::fs::read(path).ok())
+            .or_else(|| ANDROID_FILES.iter().find_map(|path| std::fs::read(path).ok()))
+    })
+    .as_deref()
 }
 
 /// The names and TZif files inside Android's joined file.

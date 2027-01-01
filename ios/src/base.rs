@@ -150,6 +150,7 @@ pub mod apple {
         pub mod small_classes;
         pub mod system;
         pub mod transaction_hooks;
+        pub mod zone_folder;
 
         pub mod everyday {
             pub mod relative_date_formatter;

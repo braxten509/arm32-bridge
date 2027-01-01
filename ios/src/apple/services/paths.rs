@@ -17,10 +17,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
 use crate::apple::core_data::{coalesced, foundation, system_version};
+use crate::apple::services::zone_folder;
 use crate::loader::{try_app_folder, try_loaded};
 
-// Temporary alias kept while `apple_system` callers migrate to `host_path_bytes`.
+// Temporary aliases kept while `apple_system` callers migrate to `host_path_bytes`.
 pub use host_path_bytes as host_path_c;
+pub use host_read_path_bytes as host_read_path_c;
 
 const SYSTEM_VERSION_PLIST: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const PRODUCT_VERSION_PLIST: &str = "/System/Library/CoreServices/ProductVersion.plist";
@@ -60,9 +62,52 @@ pub unsafe fn host_path_bytes(path: *const libc::c_char) -> CString {
     original.to_owned()
 }
 
-/// Returns the host path string for an Apple path, applying virtual and Unreal copy redirections.
+/// Returns the host C path for a read-only Apple lookup, also redirecting Android's `zoneinfo` cache.
+pub unsafe fn host_read_path_bytes(path: *const libc::c_char) -> CString {
+    if path.is_null() {
+        return CString::default();
+    }
+    let original = CStr::from_ptr(path);
+    if let Some(replacement) = original
+        .to_str()
+        .ok()
+        .and_then(|text| zone_folder::redirected_path(text).or_else(|| redirected_path(text)))
+    {
+        return replacement;
+    }
+    original.to_owned()
+}
+
+/// Returns the host C path for a 32-bit read-only lookup, redirecting only Android's `zoneinfo` cache.
+pub unsafe fn host_zone_read_path_bytes(path: *const libc::c_char) -> CString {
+    if path.is_null() {
+        return CString::default();
+    }
+    let original = CStr::from_ptr(path);
+    if let Some(replacement) = redirected_zone_path(original) {
+        return replacement;
+    }
+    original.to_owned()
+}
+
+/// Returns the redirected Android `zoneinfo` host C path for a read-only lookup, or `None` if unchanged.
+pub fn redirected_zone_path(path: &CStr) -> Option<CString> {
+    zone_folder::redirected_path(path.to_str().ok()?)
+}
+
+/// Returns true when an `fopen` mode string requests writing or appending.
+pub unsafe fn mode_writes(mode: *const libc::c_char) -> bool {
+    !mode.is_null()
+        && CStr::from_ptr(mode)
+            .to_bytes()
+            .iter()
+            .any(|&byte| matches!(byte, b'w' | b'a' | b'+'))
+}
+
+/// Returns the host path string for an Apple read path, applying virtual and Unreal copy redirections.
 pub fn host_path_string(path: &str) -> String {
-    redirected_path(path)
+    zone_folder::redirected_path(path)
+        .or_else(|| redirected_path(path))
         .and_then(|replacement| replacement.into_string().ok())
         .unwrap_or_else(|| path.to_string())
 }
