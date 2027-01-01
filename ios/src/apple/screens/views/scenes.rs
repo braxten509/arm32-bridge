@@ -386,6 +386,21 @@ pub fn connect_launch_scene(launch: LaunchScene) {
     foundation::post("UISceneWillEnterForegroundNotification", scene, 0);
 }
 
+/// Whether the connected scene got no window: none is shown, and its delegate holds none to show.
+pub fn scene_lacks_window() -> bool {
+    let delegate = runtime::send(the_scene(), "delegate", &[]);
+    let holds_one =
+        delegate != 0 && runtime::responds(delegate, "window") && runtime::send(delegate, "window", &[]) != 0;
+    windows().is_empty() && !holds_one
+}
+
+/// Puts a window made before the scene was connected into the scene.
+pub fn join_scene(window: Id) {
+    if window != 0 {
+        runtime::send(window, "setWindowScene:", &[the_scene()]);
+    }
+}
+
 /// The window and first screen of the scene's storyboard, or 0 when it names none.
 fn storyboard_window(configuration: Id, scene: Id, scene_delegate: Id) -> Id {
     let storyboard = match runtime::send(configuration, "storyboard", &[]) {

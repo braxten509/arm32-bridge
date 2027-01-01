@@ -75,6 +75,8 @@ pub(super) struct BoundTextureInfo {
     pub levels_location: i32,
     /// Set when the program asks whether this sampler counts pixels.
     pub pixels: Option<PixelFlag>,
+    /// The samplers whose lowest and highest level the program asks for, and where.
+    pub level_bounds: Vec<(u32, i32)>,
     /// Set for a texture the shader writes: the image unit it is bound to.
     pub image_unit: Option<u32>,
 }

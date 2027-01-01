@@ -358,12 +358,16 @@ const EXTENSIONS: [(&str, &str); 14] = [
 /// and before the sampler's number. It is 0 or 1.
 pub(crate) const PIXEL_SAMPLER: &str = "_pixel_sampler_";
 
-/// The pixel-sampler uniforms a shader names, each once.
-fn pixel_sampler_flags(source: &str) -> std::collections::BTreeSet<&str> {
+/// What the uniform that says which levels a bound sampler allows is called, placed the same way.
+/// It holds the lowest and the highest.
+pub(crate) const LEVEL_BOUNDS: &str = "_sampler_level_bounds_";
+
+/// The uniforms a shader names that hold what `about` says of a bound sampler, each once.
+fn sampler_uniforms<'a>(source: &'a str, about: &str) -> std::collections::BTreeSet<&'a str> {
     let part_of_name = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
     source
         .split(|letter| !part_of_name(letter))
-        .filter(|word| word.contains(PIXEL_SAMPLER))
+        .filter(|word| word.contains(about))
         .collect()
 }
 
@@ -402,9 +406,12 @@ pub(crate) fn with_extensions(source: String) -> String {
         || groups.is_some();
     let version = if needs_310 { "#version 310 es" } else { version };
     let groups = groups.unwrap_or_default();
-    let flags: String = pixel_sampler_flags(rest)
-        .iter()
-        .map(|flag| format!("uniform highp float {flag};\n"))
+    let flags: String = [("float", PIXEL_SAMPLER), ("vec2", LEVEL_BOUNDS)]
+        .into_iter()
+        .flat_map(|(kind, about)| {
+            let names = sampler_uniforms(rest, about).into_iter();
+            names.map(move |name| format!("uniform highp {kind} {name};\n"))
+        })
         .collect();
     format!("{version}\n{lines}{groups}{flags}{rest}")
 }

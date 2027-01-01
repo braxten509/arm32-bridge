@@ -16,7 +16,7 @@ use std::ffi::CString;
 use super::backend::RenderPipelineSpec;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, CompiledRenderPipeline};
 use super::gles_images::{declared_image_binding, min_image_units, RenderImages};
-use super::gles_samplers::PixelFlag;
+use super::gles_samplers::{level_bound_places, PixelFlag};
 use super::gles_symbols::{
     glDeleteProgram, glGetUniformBlockIndex, glUniformBlockBinding, target_for_resource_kind, GL_COMPUTE_SHADER,
     GL_INVALID_INDEX,
@@ -499,6 +499,7 @@ pub(super) fn find_textures(
 ) -> Vec<BoundTextureInfo> {
     let mut textures = Vec::new();
     unsafe { opengl::glUseProgram(program) };
+    let level_bounds = level_bound_places(program, stage, compiled_source);
     for binding in &function.bindings {
         if matches!(binding.kind, ResourceKind::Buffer | ResourceKind::Sampler) {
             continue;
@@ -518,11 +519,16 @@ pub(super) fn find_textures(
                 }
                 _ => None,
             },
+            level_bounds: Vec::new(),
             image_unit: None,
         };
         // A written picture's unit is fixed by its `binding` in the compiled source.
         if let Some(unit) = declared_image_binding(compiled_source, &binding.name) {
             found.image_unit = Some(unit);
+            // One only read goes by its reading declaration, but its levels by the picture's own name.
+            if let Some(own) = binding.name.strip_suffix("_read").filter(|_| found.levels_location < 0) {
+                found.levels_location = uniform_location(program, &count_name(own, &binding.kind));
+            }
             textures.push(found);
             continue;
         }
@@ -531,6 +537,7 @@ pub(super) fn find_textures(
         if location >= 0 || found.levels_location >= 0 {
             unsafe { opengl::glUniform1i(location, *next_unit as i32) };
             found.texture_unit = *next_unit;
+            found.level_bounds = level_bounds.clone();
             textures.push(found);
             *next_unit += 1;
         }

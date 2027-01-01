@@ -74,7 +74,8 @@ pub fn display_pass() {
 
 /// Draws the visible views marked for display, and gives marked layers their `-display`.
 ///
-/// A view is drawn this way when its class overrides `-drawRect:`.
+/// A view is drawn this way when its class overrides `-drawRect:`. One whose layer's delegate
+/// answers `displayLayer:` has its layer marked instead, with or without a `-drawRect:`.
 /// Hidden views keep their display mark until shown again.
 pub fn display_tree(view: Id) {
     if view_hidden(view, 0) {
@@ -84,11 +85,11 @@ pub fn display_tree(view: Id) {
     let layer = view_state(view).layer;
     // A view that draws may have had only its layer marked.
     let redraw = marked || (layer != 0 && layer_display::marked(layer));
-    if redraw && !glkit::display_instead(view) && draws_itself(view) {
+    if redraw && !glkit::display_instead(view) {
         // One that answers `displayLayer:` is sent that, never `drawRect:`.
-        if layer != 0 && runtime::responds(view, "displayLayer:") {
+        if layer != 0 && layer_display::delegate_displays(layer) {
             layer_display::mark(layer);
-        } else {
+        } else if draws_itself(view) {
             draw_view(view);
         }
     }

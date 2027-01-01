@@ -140,6 +140,7 @@ pub(crate) use chip_pictures::{
 };
 pub(crate) use constants::pixel_format_info;
 pub(crate) use device::system_default_device;
+pub(crate) use gles_samplers::written_level_bounds;
 pub(crate) use layer_frames::HeldLayerFrame;
 pub(crate) use libraries::function_from_library;
 pub(crate) use metal_layer::{notify_surface_available, notify_surface_lost, wake_layer_waiters};

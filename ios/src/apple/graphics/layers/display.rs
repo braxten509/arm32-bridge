@@ -8,8 +8,8 @@
 //! Uses `super::hierarchy`, `crate::apple::graphics::{drawing, io_surface}` and the shared
 //! properties.
 //!
-//! Main parts, in order: `marked`, `mark`, `display_marked`, then `set_contents` and the surface's
-//! picture.
+//! Main parts, in order: `marked`, `delegate_displays`, `mark`, `display_marked`, then `set_contents`
+//! and the surface's picture.
 
 use std::sync::Arc;
 
@@ -25,6 +25,12 @@ const BYTES_PER_PIXEL: usize = 4;
 /// Whether `layer` waits to redraw.
 pub fn marked(layer: Id) -> bool {
     property_get(layer, "layerNeedsDisplay").unwrap_or(0) != 0
+}
+
+/// Whether `layer`'s delegate draws it itself, by answering `displayLayer:`.
+pub fn delegate_displays(layer: Id) -> bool {
+    let delegate = property_get(layer, "delegate").unwrap_or(0) as Id;
+    delegate != 0 && runtime::responds(delegate, "displayLayer:")
 }
 
 /// Marks `layer` from within the drawing pass, which reaches it before it ends.

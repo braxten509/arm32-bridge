@@ -7,10 +7,11 @@
 //! Used by `gles_backend.rs` (keeping the game's samplers), `gles_draw.rs` and `gles_compute.rs`
 //! (binding). Uses `backend::SamplerSpec`, `gles_symbols` and `metal_shaders::SamplerChoice`.
 //!
-//! Main parts, in order: `Samplers` and its keys, `PixelFlag`, `bind_texture`, making a GL sampler,
-//! and reading the settings of a sampler written in a shader.
+//! Main parts, in order: `Samplers` and its keys, `PixelFlag`, where a program wants a sampler's
+//! levels, `bind_texture`, making a GL sampler, and reading the settings of a sampler written in a
+//! shader.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -23,17 +24,18 @@ use super::constants::{
     SAMPLER_MIP_LINEAR, SAMPLER_MIP_NEAREST,
 };
 use super::gles_backend::{BoundTextureInfo, GlesState};
+use super::gles_shaders::uniform_location;
 use super::gles_symbols::{
-    glDeleteSamplers, glGenSamplers, glSamplerParameterf, glSamplerParameterfv, glSamplerParameteri, gl_compare_func,
-    GL_CLAMP_TO_EDGE, GL_COMPARE_REF_TO_TEXTURE, GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_NEAREST,
-    GL_MIRRORED_REPEAT, GL_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT,
-    GL_TEXTURE_COMPARE_FUNC, GL_TEXTURE_COMPARE_MODE, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MAX_LOD, GL_TEXTURE_MIN_FILTER,
-    GL_TEXTURE_MIN_LOD, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_MULTISAMPLE_ARRAY, GL_TEXTURE_WRAP_DEPTH,
-    GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
+    glDeleteSamplers, glGenSamplers, glSamplerParameterf, glSamplerParameterfv, glSamplerParameteri, glUniform2f,
+    gl_compare_func, GL_CLAMP_TO_EDGE, GL_COMPARE_REF_TO_TEXTURE, GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR,
+    GL_LINEAR_MIPMAP_NEAREST, GL_MIRRORED_REPEAT, GL_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST_MIPMAP_NEAREST,
+    GL_REPEAT, GL_TEXTURE_COMPARE_FUNC, GL_TEXTURE_COMPARE_MODE, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MAX_LOD,
+    GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MIN_LOD, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_MULTISAMPLE_ARRAY,
+    GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
 };
 use super::gles_values::float_from_half;
 use super::gles_views::refresh;
-use crate::apple::graphics::metal_shaders::SamplerChoice;
+use crate::apple::graphics::metal_shaders::{stage_prefix, SamplerChoice, ShaderStage, LEVEL_BOUNDS};
 use crate::apple::graphics::opengl;
 
 const GL_CLAMP_TO_BORDER: i32 = 0x812D;
@@ -121,6 +123,17 @@ impl Samplers {
         });
     }
 
+    /// The lowest and highest level a sampler the game made allows.
+    fn level_bounds(&self, handle: u64) -> (f32, f32) {
+        let bounds = self
+            .given
+            .get(&handle)
+            .map(|spec| (spec.lod_min_clamp, spec.lod_max_clamp));
+        bounds.map_or((0.0, FARTHEST_LEVEL), |(lowest, highest)| {
+            (level_limit(lowest), level_limit(highest))
+        })
+    }
+
     /// Whether a sampler the game made takes its coordinates in pixels.
     fn counts_pixels(&self, handle: u64) -> bool {
         self.given.get(&handle).is_some_and(|spec| !spec.normalized_coordinates)
@@ -146,6 +159,20 @@ impl Samplers {
         self.made.insert((source, look), name);
         name
     }
+}
+
+/// Where a program wants to know the levels its bound samplers allow: each sampler's number and place.
+pub(super) fn level_bound_places(program: u32, stage: ShaderStage, source: &str) -> Vec<(u32, i32)> {
+    let start = format!("{}{LEVEL_BOUNDS}", stage_prefix(stage));
+    let after = source.split(&start).skip(1);
+    let slots: BTreeSet<u32> = after
+        .filter_map(|rest| rest.split(|letter: char| !letter.is_ascii_digit()).next()?.parse().ok())
+        .collect();
+    slots
+        .into_iter()
+        .map(|slot| (slot, uniform_location(program, &format!("{start}{slot}"))))
+        .filter(|&(_, location)| location >= 0)
+        .collect()
 }
 
 /// Binds the texture a shader names, with the sampler it is looked at with, to its unit.
@@ -195,6 +222,11 @@ pub(super) fn bind_texture(
         opengl::glBindSampler(item.texture_unit, sampler);
         if item.levels_location >= 0 {
             opengl::glUniform1i(item.levels_location, count);
+        }
+        for &(slot, location) in &item.level_bounds {
+            let given = samplers.get(&(slot as usize)).or_else(|| samplers.get(&0));
+            let (lowest, highest) = given.map_or((0.0, FARTHEST_LEVEL), |&handle| state.samplers.level_bounds(handle));
+            glUniform2f(location, lowest, highest);
         }
         if let Some(flag) = &item.pixels {
             let pixels = matches!(source, Some(Source::Given(handle)) if state.samplers.counts_pixels(handle));
@@ -288,6 +320,12 @@ fn border_color(spec: &SamplerSpec) -> [f32; 4] {
         SAMPLER_BORDER_OPAQUE_WHITE => [1.0; 4],
         _ => [0.0; 4],
     }
+}
+
+/// The lowest and highest level a sampler written in a shader allows.
+pub(crate) fn written_level_bounds(packed: u64) -> (f32, f32) {
+    let spec = written_settings(packed);
+    (spec.lod_min_clamp, spec.lod_max_clamp)
 }
 
 /// Reads the settings Apple's shader compiler packs into one number.

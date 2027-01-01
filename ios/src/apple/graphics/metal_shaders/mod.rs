@@ -51,6 +51,7 @@ mod msl_constants;
 mod msl_default_arguments;
 mod msl_expressions;
 mod msl_function_parser;
+mod msl_held_choices;
 mod msl_held_resources;
 mod msl_held_uses;
 mod msl_helper_dispatch;
@@ -93,7 +94,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
 pub(crate) use bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirInstruction, AirModule};
-pub(crate) use glsl_shapes::{stage_prefix, PIXEL_SAMPLER, STRAIGHT_MARK};
+pub(crate) use glsl_shapes::{stage_prefix, LEVEL_BOUNDS, PIXEL_SAMPLER, STRAIGHT_MARK};
 pub(crate) use glsl_textures::count_name;
 pub(crate) use glsl_words::{has_name, replace_names};
 pub use linking::{function_number, signatures, Signature, TABLE_HEADER_BYTES};

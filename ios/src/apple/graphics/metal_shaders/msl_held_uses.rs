@@ -2,34 +2,19 @@
 //!
 //! Used by `msl_parser.rs` after reading a program. A function that is handed a holding struct gets
 //! one parameter more for each thing it holds, calls hand those over, and what a member is filled
-//! with is kept here instead of in the shader. Uses `msl_held_resources` and `msl_types`.
+//! with is kept here instead of in the shader. Uses `msl_held_resources`, `msl_held_choices` for a
+//! thing the two sides of an `if` fill differently, and `msl_types`.
 //!
 //! Main parts, in order: `lift_held_resources`, the parameters, the statements, filling a variable,
 //! assignments, and the expressions.
 
 use std::collections::{HashMap, HashSet};
 
+use super::msl_held_choices::{self as choices, Scope, Slot, Variable};
 use super::msl_held_resources::{Holders, Member};
 use super::msl_types::{
     AddressSpace, MslExpression, MslFunction, MslParameter, MslProgram, MslStatement, MslType, MslVariable,
 };
-
-/// One thing a variable holds.
-struct Slot {
-    /// The members that lead to it.
-    path: Vec<String>,
-    /// How many arrays lie on the way.
-    lengths: usize,
-    is_pointer: bool,
-    /// What it was filled with, once it is.
-    value: Option<MslExpression>,
-}
-
-/// A variable whose struct holds something.
-struct Variable {
-    declared: MslType,
-    held: Vec<Slot>,
-}
 
 /// A place reached from such a variable: its name, the members and the indices on the way.
 struct Place {
@@ -40,12 +25,18 @@ struct Place {
 
 struct Rewriter<'a> {
     holders: &'a Holders,
-    /// The names declared in each open block; `None` for a variable that holds nothing.
-    scopes: Vec<HashMap<String, Option<Variable>>>,
+    /// The names declared in each open block.
+    scopes: Vec<Scope>,
     /// Functions that only give back the address of what they are handed.
     address_of: &'a HashSet<String>,
     next_parameter: &'a mut usize,
     failure: Option<String>,
+    /// Whether the two sides of an `if` are kept apart and picked between where they are used.
+    chooses: bool,
+    /// How many loops and switches are around, where statements don't run in the order written.
+    repeats: usize,
+    /// The flags that say which side of an `if` ran.
+    flags: Vec<String>,
 }
 
 /// Turns what structs hold into arguments of their own.
@@ -63,17 +54,31 @@ pub(super) fn lift_held_resources(program: &mut MslProgram) {
         .map(|function| function.name.clone())
         .collect();
     let mut next_parameter = 0;
-    for function in &mut program.functions {
+    let mut rewrite = |function: &mut MslFunction, chooses: bool| {
         let mut rewriter = Rewriter {
             holders: &holders,
             scopes: vec![HashMap::new()],
             address_of: &address_of,
             next_parameter: &mut next_parameter,
             failure: None,
+            chooses,
+            repeats: 0,
+            flags: Vec::new(),
         };
         rewriter.parameters(function);
         rewriter.statements(&mut function.body);
-        if let Some(reason) = rewriter.failure {
+        let flags = rewriter.flags.into_iter().map(choices::flag_declaration);
+        function.body.splice(0..0, flags);
+        rewriter.failure
+    };
+    for function in &mut program.functions {
+        let mut chosen = function.clone();
+        if rewrite(&mut chosen, true).is_none() && !choices::is_left_in(&chosen.body) {
+            *function = chosen;
+            continue;
+        }
+        // What can't be picked between keeps the thing filled last, as written.
+        if let Some(reason) = rewrite(function, false) {
             crate::log!("Metal shader source: function {}: {reason}", function.name);
         }
     }
@@ -92,6 +97,15 @@ fn addressed_by(expression: &MslExpression) -> Option<&MslExpression> {
     match expression {
         MslExpression::Unary { operator, operand, .. } if operator == "&" => Some(operand),
         _ => None,
+    }
+}
+
+/// Whether assigning to `target` writes where a held pointer points, as `*held = value` does.
+fn goes_through_pointer(target: &MslExpression) -> bool {
+    match target {
+        MslExpression::Unary { operator, operand, .. } => operator == "*" && addressed_by(operand).is_none(),
+        MslExpression::Index { receiver, .. } => goes_through_pointer(receiver),
+        _ => false,
     }
 }
 
@@ -222,14 +236,13 @@ impl Rewriter<'_> {
                 else_branch,
             } => {
                 self.expression(condition);
-                self.inner(then_branch);
-                if let Some(branch) = else_branch {
-                    self.inner(branch);
-                }
+                self.branches(then_branch, else_branch);
             }
             MslStatement::While { condition, body } | MslStatement::DoWhile { body, condition } => {
+                self.repeats += 1;
                 self.expression(condition);
                 self.inner(body);
+                self.repeats -= 1;
             }
             MslStatement::For {
                 initializer,
@@ -241,17 +254,21 @@ impl Rewriter<'_> {
                 if let Some(first) = initializer {
                     self.statement(first);
                 }
+                self.repeats += 1;
                 for expression in condition.iter_mut().chain(step.iter_mut()) {
                     self.expression(expression);
                 }
                 self.inner(body);
+                self.repeats -= 1;
                 self.scopes.pop();
             }
             MslStatement::Switch { expression, cases } => {
                 self.expression(expression);
+                self.repeats += 1;
                 for (_, body) in cases {
                     self.block(body);
                 }
+                self.repeats -= 1;
             }
             MslStatement::Sampler(sampler) => {
                 let name = sampler.name.clone();
@@ -262,6 +279,27 @@ impl Rewriter<'_> {
             | MslStatement::Continue
             | MslStatement::Discard
             | MslStatement::Empty => {}
+        }
+    }
+
+    /// Both sides of an `if`, each starting with what was held before it.
+    fn branches(&mut self, then_branch: &mut Box<MslStatement>, else_branch: &mut Option<Box<MslStatement>>) {
+        let before = self.chooses.then(|| self.scopes.clone());
+        self.inner(then_branch);
+        let after_then = before.map(|before| std::mem::replace(&mut self.scopes, before));
+        if let Some(branch) = else_branch {
+            self.inner(branch);
+        }
+        let Some(after_then) = after_then else {
+            return;
+        };
+        let flag = format!("metal_pick{}", self.next_parameter);
+        if choices::join(&mut self.scopes, after_then, &flag, &mut self.failure) {
+            *self.next_parameter += 1;
+            choices::mark_side(then_branch, &flag, true);
+            let other = else_branch.get_or_insert_with(|| Box::new(MslStatement::Empty));
+            choices::mark_side(other, &flag, false);
+            self.flags.push(flag);
         }
     }
 
@@ -437,7 +475,8 @@ impl Rewriter<'_> {
             return true;
         };
         let (is_one, is_holder) = self.kind_of(&target);
-        if is_one {
+        // `*holder.output = value` stores where the pointer points; only naming the member refills it.
+        if is_one && !goes_through_pointer(left) {
             let is_pointer = self.variable(&target.name).is_some_and(|variable| {
                 let slot = variable.held.iter().find(|slot| slot.path == target.members);
                 slot.is_some_and(|slot| slot.is_pointer)
@@ -511,7 +550,7 @@ impl Rewriter<'_> {
             .as_ref()
             .is_some_and(|before| format!("{before:?}") != format!("{value:?}"));
         slot.value = Some(value);
-        if changed {
+        if changed && (!self.chooses || self.repeats > 0) {
             self.failure = Some("a held pointer or texture that changes is not supported".to_string());
         }
     }
@@ -581,6 +620,7 @@ impl Rewriter<'_> {
             | MslExpression::BoolLiteral(_)
             | MslExpression::Ident(_) => {}
         }
+        choices::move_out_of_call(expression);
     }
 
     /// Rewrites a call's arguments; a holding struct is handed over with each thing it holds.

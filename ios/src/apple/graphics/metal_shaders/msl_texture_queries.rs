@@ -2,15 +2,22 @@
 //!
 //! Used by `msl_textures.rs` and, for textures handed to a helper, by `msl_helper_dispatch.rs`.
 //! GLSL ES cannot ask a texture for its number of levels or samples, so the backend puts that number
-//! in a uniform when it binds the texture. Uses `msl_scope`, `glsl_shapes` and `glsl_textures`.
+//! in a uniform when it binds the texture; likewise the levels a sampler the game made allows.
 //!
-//! Main parts, in order: `size`, `count`, `count_uniform`, `level_of_detail`.
+//! Uses `msl_scope`, `glsl_shapes`, `glsl_textures` and, for a written sampler, the reading of its
+//! settings in `graphics::metal`.
+//!
+//! Main parts, in order: `size`, `count`, `count_uniform`, `level_of_detail`, `within_sampler`.
 
-use super::glsl_shapes::{Scalar, Shape, TextureShape};
+use super::glsl_shapes::{float_literal, stage_prefix, Scalar, Shape, TextureShape, LEVEL_BOUNDS};
 use super::glsl_textures::count_name;
 use super::msl_scope::{Term, Translator};
 use super::msl_types::MslExpression;
-use super::{ResourceKind, ShaderStage};
+use super::{ResourceKind, SamplerChoice, ShaderStage};
+use crate::apple::graphics::metal::written_level_bounds;
+
+/// A level beyond any texture's, for a sampler that sets no highest one.
+const ANY_LEVEL: f32 = 1000.0;
 
 impl Translator<'_> {
     /// `get_width`, `get_height`, `get_depth` and `get_array_size`.
@@ -103,11 +110,33 @@ impl Translator<'_> {
         ));
         let level = format!("(0.5 * log2(max(dot(dFdx({place}), dFdx({place})), dot(dFdy({place}), dFdy({place})))))");
         let level = if method == "calculate_clamped_lod" {
+            let level = self.within_sampler(level, arguments.first());
             let levels = self.count_uniform(name, texture);
             format!("clamp({level}, 0.0, float({levels} - 1))")
         } else {
             level
         };
         Ok(Term::value(level, Shape::Scalar(Scalar::Float)))
+    }
+
+    /// `level` held between the lowest and highest level of the sampler the call names.
+    ///
+    /// A sampler the translator can't name here, as one a helper was handed, holds nothing back.
+    fn within_sampler(&self, level: String, sampler: Option<&MslExpression>) -> String {
+        match sampler.and_then(|sampler| self.sampler_named(sampler)) {
+            Some(SamplerChoice::Fixed(settings)) => {
+                let (lowest, highest) = written_level_bounds(settings);
+                if lowest <= 0.0 && highest >= ANY_LEVEL {
+                    return level;
+                }
+                let (lowest, highest) = (float_literal(lowest), float_literal(highest.min(ANY_LEVEL)));
+                format!("clamp({level}, {lowest}, {highest})")
+            }
+            Some(SamplerChoice::Slot(slot)) => {
+                let bounds = format!("{}{LEVEL_BOUNDS}{slot}", stage_prefix(self.stage));
+                format!("clamp({level}, {bounds}.x, {bounds}.y)")
+            }
+            _ => level,
+        }
     }
 }

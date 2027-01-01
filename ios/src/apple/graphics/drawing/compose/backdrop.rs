@@ -164,6 +164,10 @@ pub fn backdrop_picture(
     scale: f64,
 ) -> Option<Picture> {
     let group = start.group.as_deref()?;
+    // A mask with nothing that shows lets none of it through; no pictures of it does not mean no mask.
+    if group.masked && mask.is_empty() {
+        return None;
+    }
     let bounds = projected_box(&group_projective(group), group.bounds);
     let shown = meet(meet(bounds, start.clip), screen);
     if shown.size.width <= 0.0 || shown.size.height <= 0.0 {

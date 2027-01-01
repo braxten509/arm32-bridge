@@ -9,7 +9,7 @@
 //! and `crate::loader::try_app_folder`.
 //!
 //! Main parts, in order: `main_storyboard_name`, `load_main_interface_from`, `window_for`, `load_main_interface`,
-//! and `show_main_window`.
+//! `show_main_window` and `main_window`.
 
 use super::coder::framework_imp;
 use super::scenes::main_bundle;
@@ -117,14 +117,19 @@ pub fn show_main_window(delegate: Id, window: Id) {
     if window == 0 {
         return;
     }
-    let shown = match delegate != 0 && runtime::responds(delegate, "window") {
-        true => match runtime::send(delegate, "window", &[]) {
-            0 => window,
-            other => other,
-        },
-        false => window,
-    };
+    let shown = main_window(delegate, window);
     if !views::windows().contains(&shown) {
         runtime::send(shown, "makeKeyAndVisible", &[]);
+    }
+}
+
+/// The window to show after launch: the app delegate's own, else the storyboard's.
+pub fn main_window(delegate: Id, storyboard_window: Id) -> Id {
+    if delegate == 0 || !runtime::responds(delegate, "window") {
+        return storyboard_window;
+    }
+    match runtime::send(delegate, "window", &[]) {
+        0 => storyboard_window,
+        own => own,
     }
 }

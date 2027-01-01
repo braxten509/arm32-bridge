@@ -44,7 +44,7 @@ use std::sync::atomic::AtomicBool;
 use crate::loader::symbols::Registry;
 
 pub(crate) use launch::window_for;
-pub use launch::{load_main_interface, load_main_interface_from, main_storyboard_name, show_main_window};
+pub use launch::{load_main_interface, load_main_interface_from, main_storyboard_name, main_window, show_main_window};
 pub(in crate::apple::screens) use scenes::perform_embedded;
 pub use scenes::{
     controller_init_with_nib, controller_load_view, controller_modal_transition_style,

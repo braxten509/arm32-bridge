@@ -595,6 +595,7 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
     let opened = arrival.as_ref().map_or([0; 3], links::scene_options);
     // Without a manifest the delegate is asked before the classic window shows: a scene app has none.
     let mut scene = views::scene_asked_by_delegate(app, delegate_object, opened);
+    let asked_by_delegate = scene.is_some();
     if scene.is_none() {
         storyboard::show_main_window(delegate_object, storyboard_window);
     }
@@ -604,7 +605,14 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
     }
     let scene_based = scene.is_some();
     match scene {
-        Some(scene) => views::connect_launch_scene(scene),
+        Some(scene) => {
+            views::connect_launch_scene(scene);
+            // Without a manifest the scene delegate may count on the main storyboard's window.
+            if asked_by_delegate && storyboard_window != 0 && views::scene_lacks_window() {
+                views::join_scene(storyboard::main_window(delegate_object, storyboard_window));
+                storyboard::show_main_window(delegate_object, storyboard_window);
+            }
+        }
         // The manifest's scene delegate class could not be found after all: the classic window instead.
         None if storyboard_window == 0 && views::manifest_uses_scenes(delegate_object) => {
             storyboard::show_main_window(delegate_object, storyboard::load_main_interface(delegate_object));
