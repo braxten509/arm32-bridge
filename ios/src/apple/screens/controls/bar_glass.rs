@@ -89,15 +89,17 @@ fn end_of(frame: Rect) -> f64 {
 
 fn lay_capsule(bar: Id, known: Option<Id>, group: &Group) {
     let around = group.around;
+    let bar_width = frame_of(bar).size.width;
     let width = (around.size.width + 2.0 * CAPSULE_END).max(CAPSULE_HEIGHT);
     let middle_x = around.origin.x + around.size.width / 2.0;
     let middle_y = around.origin.y + around.size.height / 2.0;
-    let frame = Rect::new(
-        middle_x - width / 2.0,
-        middle_y - CAPSULE_HEIGHT / 2.0,
-        width,
-        CAPSULE_HEIGHT,
-    );
+    let left = middle_x - width / 2.0;
+    let left = if bar_width > 0.0 {
+        left.clamp(0.0, (bar_width - width).max(0.0))
+    } else {
+        left
+    };
+    let frame = Rect::new(left, middle_y - CAPSULE_HEIGHT / 2.0, width, CAPSULE_HEIGHT);
     let view = known.unwrap_or_else(|| {
         let made = new_view_named("UIVisualEffectView", frame);
         runtime::send(made, "setUserInteractionEnabled:", &[0]);

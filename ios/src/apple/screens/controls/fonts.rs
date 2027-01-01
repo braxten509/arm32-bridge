@@ -9,12 +9,12 @@
 //! Main parts, in order: font name and size constants, public font lookup and text-measuring
 //! helpers, `register`, and `UIFont` Objective-C class and instance methods.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    all_available_fonts, families, family_of, font_measures, names_in, plain_name, text_box, Measures, SystemFace,
+    all_available_fonts, families, font_family_of, font_measures, names_in, plain_name, text_box, Measures, SystemFace,
     BOLD_TRAIT, ITALIC_TRAIT,
 };
 use crate::apple::graphics::geometry::Size;
@@ -241,22 +241,27 @@ extern "C" fn font_small_size(_: Class, _: Sel) -> f64 {
 }
 
 extern "C" fn font_family_names(_: Class, _: Sel) -> Id {
-    let mut names: Vec<Id> = families().into_iter().map(string::hand_out).collect();
-    names.extend(own_fonts().iter().map(|(family, _)| string::hand_out(family)));
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut names: Vec<Id> = Vec::new();
+    for family in families() {
+        if seen.insert(family.to_string()) {
+            names.push(string::hand_out(family));
+        }
+    }
+    for (family, _) in own_fonts() {
+        if !family.is_empty() && seen.insert(family.clone()) {
+            names.push(string::hand_out(&family));
+        }
+    }
     collections::array_from(&names)
 }
 
 /// The fonts the game brought along: the family and the name of each.
 fn own_fonts() -> Vec<(String, String)> {
-    let all = all_available_fonts().into_iter();
-    all.map(|(name, _)| {
-        let family = match family_of(&name) {
-            Some(family) => family.to_string(),
-            None => name.split('-').next().unwrap_or_default().to_string(),
-        };
-        (family, name)
-    })
-    .collect()
+    all_available_fonts()
+        .into_iter()
+        .map(|(name, _)| (font_family_of(&name), name))
+        .collect()
 }
 
 extern "C" fn font_names_for_family(_: Class, _: Sel, family: Id) -> Id {
@@ -310,19 +315,12 @@ extern "C" fn font_name(this: Id, _: Sel) -> Id {
 
 extern "C" fn font_family(this: Id, _: Sel) -> Id {
     let name = text_of(get_id(this, "fontName"));
-    string::make(family_name_of(&name))
+    string::make(&family_name_of(&name))
 }
 
 /// The family `UIKit` tells of the font of this name.
-pub(super) fn family_name_of(name: &str) -> &str {
-    let name = plain_name(name);
-    if name.starts_with(".HelveticaNeueInterface") {
-        ".Helvetica Neue Interface"
-    } else if name.starts_with('.') {
-        ".AppleSystemUIFont"
-    } else {
-        family_of(name).unwrap_or_else(|| name.split('-').next().unwrap_or(""))
-    }
+pub(super) fn family_name_of(name: &str) -> String {
+    font_family_of(name)
 }
 
 fn measures(this: Id) -> (Measures, f64) {

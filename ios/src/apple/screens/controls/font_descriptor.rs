@@ -136,14 +136,10 @@ pub fn register(registry: &mut Registry) {
 /// Builds a `UIFontDescriptor` describing a `UIFont` with `name`, `size`, and optional `text_style`.
 pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id {
     let (name, even_digits, told_slant) = (plain_name(name), has_even_digits(name), tells_slant(name));
-    let family = if name.starts_with('.') {
-        family_name_of(name)
-    } else {
-        name.split('-').next().unwrap_or(name)
-    };
+    let family = family_name_of(name);
     let mut pairs = vec![
         (string::hand_out(ATTRIBUTE_NAME), string::hand_out(name)),
-        (string::hand_out(ATTRIBUTE_FAMILY), string::hand_out(family)),
+        (string::hand_out(ATTRIBUTE_FAMILY), string::hand_out(&family)),
         (string::hand_out(ATTRIBUTE_SIZE), collections::number_float(size)),
     ];
     let form = StyleForm::of_name(text_style);

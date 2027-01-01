@@ -13,7 +13,7 @@ use super::bar_appearances::{self, Button};
 use super::bar_glass;
 use super::bar_items::decorations::{self, is_shown, Placed};
 use super::bar_items::title::{lay_title, Room};
-use super::bar_items::{groups, large_titles};
+use super::bar_items::{custom_view_layout_size, groups, large_titles};
 use super::bar_pictures::BACK_INDICATOR;
 use super::fonts;
 use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of};
@@ -26,7 +26,7 @@ use super::tint::{chosen_tint, tint_of};
 use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{symbol_picture, SIDE_PER_POINT};
-use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::traits::{is_dark_for, shade_color, tint_blue, Shade};
 use crate::apple::screens::views::{
     built_for_ios6, faces_sideways, image_changed, image_info, image_points, screen_points, view_state,
@@ -296,11 +296,28 @@ fn drawing_of(name: &str, side: f64) -> Id {
     symbol_picture(name, side / SIDE_PER_POINT, PICTURE_LINES)
 }
 
-fn make_bar_button(item: Id, bar: Id) -> (Id, f64) {
+fn bar_row_height(bar: Id) -> f64 {
+    if class_is(bar, "UIToolbar") {
+        BAR_HEIGHT
+    } else {
+        navigation_height()
+    }
+}
+
+fn bar_usable_width(bar: Id) -> f64 {
+    let width = frame_of(bar).size.width;
+    let whole = if width > 0.0 { width } else { screen_points().0 };
+    (whole - BAR_HORIZONTAL_PADDING * 2.0).max(0.0)
+}
+
+fn make_bar_button(item: Id, bar: Id) -> (Id, Size) {
     let custom = get_id(item, "customView");
     if custom != 0 {
         property_set(custom, "barManaged", 1);
-        return (custom, frame_of(custom).size.width.max(1.0));
+        return (
+            custom,
+            custom_view_layout_size(custom, item, bar_usable_width(bar), bar_row_height(bar)),
+        );
     }
     let system = property_get(item, "systemItem").map(|raw| raw as isize);
     let mut title = text_of(get_id(item, "title"));
@@ -344,7 +361,13 @@ fn make_bar_button(item: Id, bar: Id) -> (Id, f64) {
         );
     }
     super::menus::give_menu(button, item);
-    (button, width)
+    (
+        button,
+        Size {
+            width,
+            height: BUTTON_HEIGHT,
+        },
+    )
 }
 
 /// The font a bar's buttons show their titles in.
@@ -439,18 +462,13 @@ pub(super) fn place_items(
             Some(SYSTEM_FLEXIBLE_SPACE) => continue,
             _ => {}
         }
-        let (view, width) = make_bar_button(item, bar);
+        let (view, button_size) = make_bar_button(item, bar);
+        let (width, height) = (button_size.width, button_size.height);
         let is_own = get_id(item, "customView") != 0;
-        let (top, height) = if is_own {
-            let height = frame_of(view).size.height;
-            let row = if class_is(bar, "UIToolbar") {
-                BAR_HEIGHT
-            } else {
-                navigation_height()
-            };
-            (((row - height) / 2.0).round(), height)
+        let top = if is_own {
+            ((bar_row_height(bar) - height) / 2.0).round()
         } else {
-            (button_y, BUTTON_HEIGHT)
+            button_y
         };
         let x = from_right.map_or(room, |right| right - room - width);
         set_frame(view, Rect::new(x, top, width, height));
@@ -547,29 +565,38 @@ fn layout_toolbar(bar: Id) -> Vec<Placed> {
     let size = frame_of(bar).size;
     let height = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
     let button_y = ((height - BUTTON_HEIGHT) * 0.5).max(0.0);
-    let mut parts: Vec<(Option<Id>, f64, bool)> = Vec::with_capacity(items.len());
+    let mut parts: Vec<(Option<Id>, Size, bool, bool)> = Vec::with_capacity(items.len());
     let mut placed = Vec::new();
     let mut fixed_total = BAR_HORIZONTAL_PADDING * 2.0;
     let mut flexible_count = 0usize;
     for item in items.into_iter().filter(|&item| is_shown(item)) {
         match property_get(item, "systemItem").map(|raw| raw as isize) {
             Some(SYSTEM_FLEXIBLE_SPACE) => {
-                parts.push((None, 0.0, true));
+                parts.push((None, Size::default(), true, false));
                 flexible_count += 1;
             }
             Some(SYSTEM_FIXED_SPACE) => {
                 let gap = get_float(item, "width", 12.0).max(0.0);
-                parts.push((None, gap, false));
+                parts.push((
+                    None,
+                    Size {
+                        width: gap,
+                        height: 0.0,
+                    },
+                    false,
+                    false,
+                ));
                 fixed_total += gap;
             }
             _ => {
-                let (view, width) = make_bar_button(item, bar);
-                parts.push((Some(view), width, false));
-                if get_id(item, "customView") == 0 {
+                let (view, button_size) = make_bar_button(item, bar);
+                let is_custom = get_id(item, "customView") != 0;
+                parts.push((Some(view), button_size, false, is_custom));
+                if !is_custom {
                     counted::autorelease(view);
                 }
                 placed.push(Placed { item, view });
-                fixed_total += width + BAR_HORIZONTAL_PADDING;
+                fixed_total += button_size.width + BAR_HORIZONTAL_PADDING;
             }
         }
     }
@@ -581,26 +608,21 @@ fn layout_toolbar(bar: Id) -> Vec<Placed> {
         0.0
     };
     let mut cursor = BAR_HORIZONTAL_PADDING;
-    for (view, width, is_flexible) in parts {
+    for (view, button_size, is_flexible, is_custom) in parts {
         if is_flexible {
             cursor += flex_width;
         } else if let Some(control) = view {
-            let is_own = !class_is(control, "UIButton") || frame_of(control).size.height > 0.0;
-            let tall = if is_own {
-                frame_of(control).size.height
-            } else {
-                BUTTON_HEIGHT
-            };
-            let top = if is_own {
+            let tall = button_size.height;
+            let top = if is_custom {
                 ((height - tall) / 2.0).round()
             } else {
                 button_y
             };
-            set_frame(control, Rect::new(cursor, top, width, tall));
+            set_frame(control, Rect::new(cursor, top, button_size.width, tall));
             runtime::send(bar, "addSubview:", &[control]);
-            cursor += width + BAR_HORIZONTAL_PADDING;
+            cursor += button_size.width + BAR_HORIZONTAL_PADDING;
         } else {
-            cursor += width;
+            cursor += button_size.width;
         }
     }
     decorations::decorate(bar, &placed);

@@ -129,14 +129,14 @@ pub use symbols::{
 };
 pub(crate) use text::helping_face;
 pub use text::{
-    all_available_fonts, apple_face, face_changed, face_with_traits, families, family_of, font_measures,
-    has_even_digits, is_custom_font_registered, is_stand_in, letter_of, line_share, load_face_from_bytes,
-    load_face_from_path, loaded_face_named, name_for_face, names_in, own_face_with_traits, own_names, plain_name,
-    register_custom_font, render_plain_text_page, stand_in_measures, stand_in_shape, stand_in_widths, symbolic_traits,
-    system_loaded_face, tells_slant, unregister_custom_font, weight_of, with_even_digits, with_line_share,
-    with_told_slant, Design, LetterShape, LetterWidths, LoadedFace, Measures, SystemFace, Weight, Width, BOLD,
-    BOLD_TRAIT, CLASS_TRAITS, COMPOSITE_TRAIT, CONDENSED_TRAIT, EXPANDED_TRAIT, ITALIC_TRAIT, LOOSE_LINES_TRAIT,
-    MONOSPACE_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
+    all_available_fonts, apple_face, face_changed, face_with_traits, families, family_of, font_family_of,
+    font_measures, has_emoji_font, has_even_digits, is_custom_font_registered, is_stand_in, letter_of, line_share,
+    load_face_from_bytes, load_face_from_path, loaded_face_named, name_for_face, name_record, names_in,
+    own_face_with_traits, own_names, plain_name, register_custom_font, render_plain_text_page, stand_in_measures,
+    stand_in_shape, stand_in_widths, symbolic_traits, system_loaded_face, tells_slant, unregister_custom_font,
+    weight_of, with_even_digits, with_line_share, with_told_slant, Design, LetterShape, LetterWidths, LoadedFace,
+    Measures, SystemFace, Weight, Width, BOLD, BOLD_TRAIT, CLASS_TRAITS, COMPOSITE_TRAIT, CONDENSED_TRAIT,
+    EXPANDED_TRAIT, ITALIC_TRAIT, LOOSE_LINES_TRAIT, MONOSPACE_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
 };
 pub use text::{
     lay_out, letter_at, letters_between, look_bitmap, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured,

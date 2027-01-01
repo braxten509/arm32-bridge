@@ -35,6 +35,14 @@ pub(super) struct Names {
     pub(super) style: String,
 }
 
+/// The style word derived from a known Apple PostScript face name (`"HelveticaNeue-Bold"` -> `"Bold"`).
+pub(super) fn style_of_name(name: &str) -> String {
+    plain_name(name)
+        .rsplit_once('-')
+        .map(|(_, style)| spaced(style.trim_end_matches("MT")))
+        .unwrap_or_else(|| PLAIN_STYLE.to_string())
+}
+
 /// The names of the font `name`, whose letters come from `loaded`; None for a game's own font.
 pub(super) fn names_of(name: &str, loaded: Option<LoadedFace>) -> Option<Names> {
     let name = plain_name(name);

@@ -23,8 +23,8 @@ const COMPUTER_FOLDERS: [&str; 5] = [
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/opentype/noto",
 ];
-/// The language marks of the four Chinese, Japanese and Korean shapes in one collection file, in its order.
-const EASTERN: [&str; 4] = ["ja", "ko", "zh-Hans", "zh-Hant"];
+/// The language marks of the five Chinese, Japanese and Korean shapes in one collection file, in its order.
+const EASTERN: [&str; 5] = ["ja", "ko", "zh-Hans", "zh-Hant", "zh-Hant-HK"];
 const PICTURES: &str = "und-Zsye";
 const REGULAR: u16 = 400;
 const BOLD: u16 = 700;
@@ -76,6 +76,34 @@ pub(crate) fn face_for(asked: Asked) -> Option<LoadedFace> {
         .get_or_insert_with(HashMap::new)
         .entry(asked)
         .or_insert_with(|| search(asked))
+}
+
+/// The phone's CJK face for `language` (`"zh-Hans"`, `"zh-Hant"`, `"zh-Hant-HK"`, `"ja"`, `"ko"`) at `weight`.
+pub(crate) fn cjk_face(language: &str, weight: u16) -> Option<LoadedFace> {
+    let find_language = |wanted: &str| {
+        families()
+            .iter()
+            .filter(|family| {
+                !family.special
+                    && !family.is_pictures()
+                    && family
+                        .language
+                        .split(',')
+                        .any(|tag| tag.trim().eq_ignore_ascii_case(wanted))
+            })
+            .find_map(|family| family.face(weight))
+    };
+    find_language(language)
+        .or_else(|| (language == "zh-Hant-HK").then(|| find_language("zh-Hant")).flatten())
+        .or_else(|| ["zh-Hans", "zh-Hant", "ja", "ko"].into_iter().find_map(find_language))
+}
+
+/// The phone's colour emoji face (`und-Zsye` / `*ColorEmoji*`), if installed.
+pub(crate) fn emoji_face() -> Option<LoadedFace> {
+    families()
+        .iter()
+        .filter(|family| !family.special && family.is_pictures())
+        .find_map(|family| family.face(REGULAR))
 }
 
 fn search(asked: Asked) -> Option<LoadedFace> {

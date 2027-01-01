@@ -13,7 +13,7 @@ use super::auto_layout::own_size_changed;
 use super::button_layout;
 use super::control::{
     self, control_set_enabled, control_state, set_horizontal_alignment, set_vertical_alignment, state_get, state_set,
-    state_set_kept,
+    state_set_copied, state_set_kept,
 };
 use super::helpers::{
     class_is, copied, frame_of, get_flag, get_id, insets_property, new_view, send_point, set_frame, view_class,
@@ -78,7 +78,8 @@ macro_rules! per_state {
 pub(crate) fn button_take_content(this: Id, key: &str, state: usize, value: Id) {
     match key {
         "title" => state_set(this, "title", state, copied(value)),
-        "titleColor" => state_set(this, "titleColor", state, value),
+        "attributedTitle" => state_set_copied(this, "attributedTitle", state, value),
+        "titleColor" => state_set_kept(this, "titleColor", state, value),
         "shadowColor" => state_set(this, "titleShadowColor", state, value),
         "image" => state_set_kept(this, "image", state, value),
         "backgroundImage" => state_set_kept(this, "backgroundImage", state, value),
@@ -231,7 +232,7 @@ per_state!(
     button_set_title_color,
     button_current_title_color,
     "titleColor",
-    state_set,
+    state_set_kept,
     button_layout::plain_title_color
 );
 per_state!(
@@ -266,7 +267,8 @@ per_state!(
     button_attributed_title,
     button_set_attributed_title,
     button_current_attributed_title,
-    "attributedTitle"
+    "attributedTitle",
+    state_set_copied
 );
 
 insets_property!(

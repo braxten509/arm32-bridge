@@ -16,16 +16,17 @@ use std::sync::OnceLock;
 
 use super::constants::{
     KEY_COLLECTION_REMOVE_DUPLICATES, KEY_FONT_FAMILY_NAME, KEY_FONT_MANAGER_ERROR_DOMAIN, KEY_FONT_MANAGER_ERROR_URLS,
-    KEY_FONT_NAME, KEY_FONT_URL,
+    KEY_FONT_NAME, KEY_FONT_STYLE_NAME, KEY_FONT_TRAITS, KEY_FONT_URL,
 };
 use super::descriptor::{available_descriptors, descriptor_state, make_descriptor_from_pairs};
+use super::font_faces::{traits_dictionary, traits_of_face};
 use super::{
     define_counted_class, dictionary_bool, dictionary_string, file_url_path, graphics_font_state, make_counted_object,
     object_state, retained_copy,
 };
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::{
-    is_custom_font_registered, load_face_from_bytes, load_face_from_path, own_names, register_custom_font,
+    is_custom_font_registered, load_face_from_bytes, load_face_from_path, name_record, own_names, register_custom_font,
     unregister_custom_font, LoadedFace,
 };
 use crate::apple::shared::{counted, done_blocks};
@@ -330,9 +331,16 @@ fn describe_font(tag: &str, loaded: LoadedFace, url: Id) -> Id {
     if !is_custom_font_registered(tag) {
         register_custom_font(tag, &name, loaded);
     }
+    let style = name_record(loaded, 17)
+        .or_else(|| name_record(loaded, 2))
+        .unwrap_or_else(|| "Regular".to_string());
+    let traits = traits_of_face(&name, Some(loaded));
+    let traits_table = counted::autorelease(traits_dictionary(&name, traits, Some(loaded)));
     let mut pairs = vec![
         (string::hand_out(KEY_FONT_NAME), string::hand_out(&name)),
         (string::hand_out(KEY_FONT_FAMILY_NAME), string::hand_out(&family)),
+        (string::hand_out(KEY_FONT_STYLE_NAME), string::hand_out(&style)),
+        (string::hand_out(KEY_FONT_TRAITS), traits_table),
     ];
     if url != 0 {
         pairs.push((string::hand_out(KEY_FONT_URL), url));

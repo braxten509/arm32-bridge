@@ -10,18 +10,23 @@
 //! Main parts, in order: matching constants, `DescriptorState` type, `register()`, sibling
 //! descriptor helpers, private matching utilities, and all 12 `CTFontDescriptor*` C entry points.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use super::constants::{
     KEY_FEATURE_SELECTOR_ID, KEY_FEATURE_TYPE_ID, KEY_FONT_FAMILY_NAME, KEY_FONT_FEATURE_SETTINGS, KEY_FONT_NAME,
-    KEY_FONT_SIZE, KEY_FONT_VARIATION, KEY_MATCHING_DESCRIPTORS, KEY_MATCHING_PERCENTAGE, KEY_MATCHING_RESULT,
-    KEY_MATCHING_SOURCE,
+    KEY_FONT_SIZE, KEY_FONT_STYLE_NAME, KEY_FONT_TRAITS, KEY_FONT_VARIATION, KEY_MATCHING_DESCRIPTORS,
+    KEY_MATCHING_PERCENTAGE, KEY_MATCHING_RESULT, KEY_MATCHING_SOURCE,
 };
+use super::font_faces::{traits_dictionary, traits_of_face};
+use super::font_names::{names_of, style_of_name};
 use super::{
     define_counted_class, dictionary_entry, dictionary_string, make_counted_object, object_state, retained_copy,
 };
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::all_available_fonts;
+use crate::apple::graphics::drawing::{
+    all_available_fonts, families, font_family_of, name_record, names_in, LoadedFace,
+};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::BlockHeader;
@@ -131,18 +136,103 @@ pub(super) fn descriptor_pairs(descriptor: Id) -> Vec<(Id, Id)> {
         .unwrap_or_default()
 }
 
-/// Builds descriptors for every currently registered, bundle, and system font.
-pub(super) fn available_descriptors() -> Vec<Id> {
+fn available_descriptor(name: &str, family: &str, loaded: Option<LoadedFace>) -> Id {
+    let traits = traits_of_face(name, loaded);
+    let style = match loaded {
+        Some(face) => names_of(name, Some(face))
+            .map(|names| names.style)
+            .or_else(|| name_record(face, 17).or_else(|| name_record(face, 2)))
+            .unwrap_or_else(|| "Regular".to_string()),
+        None => style_of_name(name),
+    };
+    let traits_table = counted::autorelease(traits_dictionary(name, traits, loaded));
+    make_descriptor_from_pairs(&[
+        (string::hand_out(KEY_FONT_NAME), string::hand_out(name)),
+        (string::hand_out(KEY_FONT_FAMILY_NAME), string::hand_out(family)),
+        (string::hand_out(KEY_FONT_STYLE_NAME), string::hand_out(&style)),
+        (string::hand_out(KEY_FONT_TRAITS), traits_table),
+    ])
+}
+
+fn required_key_list(mandatory: Id) -> Option<Vec<String>> {
+    if mandatory == 0 {
+        return None;
+    }
+    let items = if collections::is_array(mandatory) {
+        collections::array_items(mandatory)
+    } else if runtime::responds(mandatory, "allObjects") {
+        collections::array_items(runtime::send(mandatory, "allObjects", &[]))
+    } else {
+        Vec::new()
+    };
+    Some(
+        items
+            .into_iter()
+            .filter(|&item| string::is_string(item))
+            .map(string::get)
+            .collect(),
+    )
+}
+
+fn wanted_query_string(attributes: Id, required: &Option<Vec<String>>, key: &str) -> Option<String> {
+    if let Some(required) = required {
+        if !required.iter().any(|entry| entry == key) {
+            return None;
+        }
+    }
+    dictionary_string(attributes, key)
+}
+
+/// Builds descriptors for registered, bundle, and Apple system fonts matching `query` (filtering before building).
+fn matching_descriptors(query: Id, mandatory: Id) -> Vec<Id> {
+    let required = required_key_list(mandatory);
+    let query_attributes = descriptor_state(query).map_or(0, |state| state.attributes);
+    let wanted_name = wanted_query_string(query_attributes, &required, KEY_FONT_NAME);
+    let wanted_family = wanted_query_string(query_attributes, &required, KEY_FONT_FAMILY_NAME);
     let mut results = Vec::new();
-    for (name, _) in all_available_fonts() {
-        let family = name.split('-').next().unwrap_or(&name);
-        let pairs = [
-            (string::hand_out(KEY_FONT_NAME), string::hand_out(&name)),
-            (string::hand_out(KEY_FONT_FAMILY_NAME), string::hand_out(family)),
-        ];
-        results.push(make_descriptor_from_pairs(&pairs));
+    let mut seen = HashSet::new();
+    let mut consider = |name: &str, family: &str, loaded: Option<LoadedFace>| {
+        if let Some(ref target) = wanted_name {
+            if !name.eq_ignore_ascii_case(target) {
+                return;
+            }
+        }
+        if let Some(ref target) = wanted_family {
+            if !family.eq_ignore_ascii_case(target) {
+                return;
+            }
+        }
+        let candidate = available_descriptor(name, family, loaded);
+        if query == 0 || descriptor_matches_query(candidate, query, mandatory) {
+            results.push(candidate);
+        } else {
+            counted::release(candidate);
+        }
+    };
+    for (name, loaded) in all_available_fonts() {
+        if seen.insert(name.clone()) {
+            let family = font_family_of(&name);
+            consider(&name, &family, Some(loaded));
+        }
+    }
+    for family in families() {
+        if let Some(ref target) = wanted_family {
+            if !family.eq_ignore_ascii_case(target) {
+                continue;
+            }
+        }
+        for name in names_in(family) {
+            if seen.insert(name.to_string()) {
+                consider(name, family, None);
+            }
+        }
     }
     results
+}
+
+/// Builds descriptors for every currently registered, bundle, and Apple system font.
+pub(super) fn available_descriptors() -> Vec<Id> {
+    matching_descriptors(0, 0)
 }
 
 fn ensure_descriptor_class() -> (Class, usize) {
@@ -190,24 +280,7 @@ fn descriptor_matches_query(candidate: Id, query: Id, mandatory: Id) -> bool {
     let Some(candidate_state) = descriptor_state(candidate) else {
         return false;
     };
-    let required_keys: Option<Vec<String>> = if mandatory != 0 {
-        let items = if collections::is_array(mandatory) {
-            collections::array_items(mandatory)
-        } else if runtime::responds(mandatory, "allObjects") {
-            collections::array_items(runtime::send(mandatory, "allObjects", &[]))
-        } else {
-            Vec::new()
-        };
-        Some(
-            items
-                .into_iter()
-                .filter(|&item| string::is_string(item))
-                .map(string::get)
-                .collect(),
-        )
-    } else {
-        None
-    };
+    let required_keys = required_key_list(mandatory);
 
     for (key, wanted) in collections::dictionary_pairs(query_state.attributes) {
         if !string::is_string(key) {
@@ -302,15 +375,7 @@ extern "C" fn descriptor_create_copy_with_feature(original: Id, feature_type: Id
 }
 
 extern "C" fn descriptor_create_matching_descriptors(descriptor: Id, mandatory: Id) -> Id {
-    let candidates = available_descriptors();
-    let mut matched = Vec::new();
-    for candidate in candidates {
-        if descriptor == 0 || descriptor_matches_query(candidate, descriptor, mandatory) {
-            matched.push(candidate);
-        } else {
-            counted::release(candidate);
-        }
-    }
+    let mut matched = matching_descriptors(descriptor, mandatory);
     if matched.is_empty() && descriptor != 0 {
         if let Some(name) = dictionary_string(descriptor_attributes(descriptor).unwrap_or(0), KEY_FONT_NAME) {
             matched.push(make_descriptor_from_pairs(&[(
@@ -323,7 +388,7 @@ extern "C" fn descriptor_create_matching_descriptors(descriptor: Id, mandatory: 
     for item in matched {
         counted::release(item);
     }
-    retained_copy(array)
+    array
 }
 
 extern "C" fn descriptor_create_matching_descriptor(descriptor: Id, mandatory: Id) -> Id {

@@ -13,6 +13,7 @@ use super::symbols::{configured_button_symbol, resolved_image_and_sizes};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{rich_box, Rich, Style};
 use crate::apple::graphics::geometry::Size;
+use crate::apple::screens::controls::control::{control_state, state_get};
 use crate::apple::screens::controls::fonts::{font, font_name_and_size, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::get_id;
 use crate::apple::screens::views::screen_points;
@@ -107,13 +108,21 @@ fn lines_for(mode: u64) -> isize {
     isize::from(mode >= 2)
 }
 
-fn words(_button: Id, configuration: Id) -> (Words, Words) {
+fn words(button: Id, configuration: Id) -> (Words, Words) {
     // `UIButtonConfigurationSize`: small and mini have smaller letters.
     let small = matches!(whole(configuration, "buttonSize", 0), 1 | 2);
     let (title_points, subtitle_points) = if small { (15.0, 12.0) } else { (17.0, 13.0) };
-    let attributed = held(configuration, "attributedTitle");
+    let state = control_state(button);
+    let mut attributed = held(configuration, "attributedTitle");
+    let mut plain_title = held(configuration, "title");
+    if attributed == 0 && plain_title == 0 {
+        attributed = state_get(button, "attributedTitle", state);
+        if attributed == 0 {
+            plain_title = state_get(button, "title", state);
+        }
+    }
     let text = match attributed {
-        0 => held(configuration, "title"),
+        0 => plain_title,
         text => runtime::send(text, "string", &[]),
     };
     let plain = if text == 0 { String::new() } else { string::get(text) };
@@ -179,7 +188,10 @@ pub(in crate::apple::screens::controls) fn configured_symbols(button: Id, config
 pub(super) fn shown(button: Id, configuration: Id) -> Shown {
     let (title, subtitle) = words(button, configuration);
     let spins = whole(configuration, "showsActivityIndicator", 0) != 0;
-    let raw_image = held(configuration, "image");
+    let raw_image = match held(configuration, "image") {
+        0 => state_get(button, "image", control_state(button)),
+        image => image,
+    };
     let symbols = wanted_symbols(configuration, &title);
     let (image, picture, picture_aligned) = if spins {
         let size = Size {

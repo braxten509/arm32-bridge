@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use ttf_parser::Face;
+use ttf_parser::{name::Name, Face, PlatformId};
 
 use super::apple_fonts::{family_of, measures_of, Measures};
 use super::font_traits::traits_by_name;
@@ -29,17 +29,26 @@ const FALLBACK_SMALL_RATIO: f64 = 0.517;
 /// How far the tops of letters lean when an upright face stands in for a slanted one: 12 degrees, as in Helvetica.
 const SLANT: f64 = 0.2126;
 
-/// Parsed font face paired with its leaked raw SFNT/TrueType/OpenType bytes.
+/// Parsed font face paired with its leaked raw SFNT/TrueType/OpenType bytes and TTC face index.
 #[derive(Clone, Copy)]
 pub struct LoadedFace {
     pub(crate) bytes: &'static [u8],
     pub(crate) face: &'static Face<'static>,
+    pub(crate) face_index: u32,
 }
 
 struct RegisteredFont {
     tag: String,
     names: Vec<String>,
     display_name: String,
+    family: String,
+    loaded: LoadedFace,
+}
+
+struct AppFont {
+    display_name: String,
+    family: String,
+    names: Vec<String>,
     loaded: LoadedFace,
 }
 
@@ -207,6 +216,7 @@ pub(super) fn load_face_from_file(path: &str, place: u32, weight: u16) -> Option
     Some(LoadedFace {
         bytes,
         face: Box::leak(Box::new(face)),
+        face_index: place,
     })
 }
 
@@ -232,22 +242,83 @@ pub(crate) fn parse_face_bytes(bytes: &'static [u8]) -> Option<LoadedFace> {
     Some(LoadedFace {
         bytes,
         face: Box::leak(Box::new(face)),
+        face_index: 0,
+    })
+}
+
+fn decode_mac_roman(record: &Name<'_>) -> Option<String> {
+    if record.platform_id != PlatformId::Macintosh || record.encoding_id != 0 {
+        return None;
+    }
+    record
+        .name
+        .iter()
+        .all(|&byte| byte.is_ascii())
+        .then(|| String::from_utf8(record.name.to_vec()).ok())
+        .flatten()
+        .filter(|text| !text.is_empty())
+}
+
+/// Reads the first decodable non-empty SFNT `name` record for `name_id` (Unicode preferred, MacRoman ASCII fallback).
+pub fn name_record(loaded: LoadedFace, name_id: u16) -> Option<String> {
+    let unicode = loaded
+        .face
+        .names()
+        .into_iter()
+        .filter(|record| record.name_id == name_id)
+        .find_map(|record| record.to_string().filter(|text| !text.is_empty()));
+    unicode.or_else(|| {
+        loaded
+            .face
+            .names()
+            .into_iter()
+            .filter(|record| record.name_id == name_id)
+            .find_map(|record| decode_mac_roman(&record))
     })
 }
 
 /// A font's PostScript name and the name of its family, as its file says.
 pub fn own_names(loaded: &LoadedFace) -> (String, String) {
-    let named = |wanted: u16| {
-        let mut records = loaded
-            .face
-            .names()
-            .into_iter()
-            .filter(|record| record.name_id == wanted);
-        records.find_map(|record| record.to_string())
-    };
-    let family = named(16).or_else(|| named(1)).unwrap_or_default();
-    let name = named(6).or_else(|| named(4)).unwrap_or_else(|| family.clone());
+    let family = name_record(*loaded, 16)
+        .or_else(|| name_record(*loaded, 1))
+        .unwrap_or_default();
+    let name = name_record(*loaded, 6)
+        .or_else(|| name_record(*loaded, 4))
+        .unwrap_or_else(|| family.clone());
     (name, family)
+}
+
+/// The cached family name of a game-provided or dynamically registered font matching `name`, if any.
+fn own_font_family(name: &str) -> Option<String> {
+    let wanted = simple(name);
+    let registered = REGISTERED_FONTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|entry| entry.names.contains(&wanted))
+        .and_then(|entry| (!entry.family.is_empty()).then(|| entry.family.clone()));
+    registered.or_else(|| {
+        app_fonts()
+            .iter()
+            .find(|entry| entry.names.contains(&wanted))
+            .and_then(|entry| (!entry.family.is_empty()).then(|| entry.family.clone()))
+    })
+}
+
+/// The family name of the font named `name`, checking app fonts before Apple's system catalogue.
+pub fn font_family_of(name: &str) -> String {
+    let name = plain_name(name);
+    if name.starts_with(".HelveticaNeueInterface") {
+        ".Helvetica Neue Interface".to_string()
+    } else if name.starts_with('.') {
+        ".AppleSystemUIFont".to_string()
+    } else if let Some(family) = own_font_family(name) {
+        family
+    } else if let Some(family) = family_of(name) {
+        family.to_string()
+    } else {
+        name.split('-').next().unwrap_or("").to_string()
+    }
 }
 
 /// A name under which this very face is found, for text whose font no name leads to.
@@ -274,13 +345,12 @@ pub fn register_custom_font(tag: &str, fallback_name: &str, loaded: LoadedFace) 
     if !fallback_name.is_empty() {
         names.push(simple(fallback_name));
     }
-    let display_name = loaded
-        .face
-        .names()
-        .into_iter()
-        .find(|record| record.name_id == 6 || record.name_id == 4 || record.name_id == 1)
-        .and_then(|record| record.to_string())
-        .unwrap_or_else(|| fallback_name.to_string());
+    let (own_name, family) = own_names(&loaded);
+    let display_name = if !own_name.is_empty() {
+        own_name
+    } else {
+        fallback_name.to_string()
+    };
     let mut registry = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if registry.iter().any(|entry| entry.tag == tag) {
         return false;
@@ -289,6 +359,7 @@ pub fn register_custom_font(tag: &str, fallback_name: &str, loaded: LoadedFace) 
         tag: tag.to_string(),
         names,
         display_name,
+        family,
         loaded,
     });
     forget_known();
@@ -340,8 +411,8 @@ pub(super) fn games_own(name: &str) -> Option<LoadedFace> {
     registered.or_else(|| {
         app_fonts()
             .iter()
-            .find(|(_, names, _)| names.contains(&wanted))
-            .map(|(_, _, loaded)| *loaded)
+            .find(|entry| entry.names.contains(&wanted))
+            .map(|entry| entry.loaded)
     })
 }
 
@@ -462,7 +533,7 @@ pub(super) fn games_fonts() -> Vec<(String, LoadedFace)> {
     fonts.extend(
         app_fonts()
             .iter()
-            .map(|(display, _, loaded)| (display.clone(), *loaded)),
+            .map(|entry| (entry.display_name.clone(), entry.loaded)),
     );
     fonts
 }
@@ -482,14 +553,14 @@ fn extract_face_names(face: &Face<'static>) -> Vec<String> {
     face.names()
         .into_iter()
         .filter(|record| matches!(record.name_id, 1 | 4 | 6 | 16))
-        .filter_map(|record| record.to_string())
+        .filter_map(|record| record.to_string().or_else(|| decode_mac_roman(&record)))
         .map(|name| simple(&name))
         .collect()
 }
 
-/// The game's own fonts (Info.plist UIAppFonts), each with its names.
-fn app_fonts() -> &'static [(String, Vec<String>, LoadedFace)] {
-    static FONTS: OnceLock<Vec<(String, Vec<String>, LoadedFace)>> = OnceLock::new();
+/// The game's own fonts (Info.plist UIAppFonts), each with its decoded names and family.
+fn app_fonts() -> &'static [AppFont] {
+    static FONTS: OnceLock<Vec<AppFont>> = OnceLock::new();
     FONTS.get_or_init(|| {
         let Some(app_folder) = crate::loader::try_app_folder() else {
             return Vec::new();
@@ -516,14 +587,18 @@ fn app_fonts() -> &'static [(String, Vec<String>, LoadedFace)] {
                 let mut names = extract_face_names(loaded.face);
                 let file_stem = file.rsplit('/').next().unwrap_or(file);
                 names.push(simple(file_stem));
-                let display = loaded
-                    .face
-                    .names()
-                    .into_iter()
-                    .find(|record| record.name_id == 6 || record.name_id == 4 || record.name_id == 1)
-                    .and_then(|record| record.to_string())
-                    .unwrap_or_else(|| file_stem.to_string());
-                Some((display, names, loaded))
+                let (own_name, family) = own_names(&loaded);
+                let display_name = if !own_name.is_empty() {
+                    own_name
+                } else {
+                    file_stem.to_string()
+                };
+                Some(AppFont {
+                    display_name,
+                    family,
+                    names,
+                    loaded,
+                })
             })
             .collect()
     })
