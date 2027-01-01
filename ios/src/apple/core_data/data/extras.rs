@@ -18,7 +18,7 @@ use super::methods::{
     data_init_with_contents_of_file_options, data_with_contents_of_file_options, data_write_to_file,
     data_write_to_file_options, file_url_path,
 };
-use super::{bytes, make, new_object, store};
+use super::{bytes, contents, make, new_object, store};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -180,9 +180,9 @@ extern "C" fn data_write_to_url_options(this: Id, selector: Sel, url: Id, option
 }
 
 extern "C" fn data_get_bytes(this: Id, _: Sel, buffer: *mut u8) {
-    let all = store(this);
+    let all = contents(this);
     if !buffer.is_null() && !all.is_empty() {
-        unsafe { std::ptr::copy_nonoverlapping(all.as_slice().as_ptr(), buffer, all.len()) };
+        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), buffer, all.len()) };
     }
 }
 
@@ -191,7 +191,7 @@ extern "C" fn data_range_of_data(this: Id, _: Sel, target: Id, options: usize, r
         location: NOT_FOUND,
         length: 0,
     };
-    let haystack = store(this).as_slice();
+    let haystack = contents(this);
     let needle = bytes(target);
     let end = range.location.saturating_add(range.length).min(haystack.len());
     let start = range.location.min(end);
@@ -216,7 +216,7 @@ extern "C" fn data_range_of_data(this: Id, _: Sel, target: Id, options: usize, r
 }
 
 extern "C" fn data_base64_legacy(this: Id, _: Sel) -> Id {
-    string::make(&plist::base64_encode(store(this).as_slice()))
+    string::make(&plist::base64_encode(contents(this)))
 }
 
 extern "C" fn data_init_base64_legacy(this: Id, _: Sel, text: Id) -> Id {
@@ -240,7 +240,7 @@ extern "C" fn data_init_base64_string(this: Id, _: Sel, text: Id, options: usize
 }
 
 extern "C" fn data_base64_encoded_data(this: Id, _: Sel, _options: usize) -> Id {
-    let encoded = plist::base64_encode(store(this).as_slice());
+    let encoded = plist::base64_encode(contents(this));
     counted::autorelease(make(encoded.as_bytes()))
 }
 

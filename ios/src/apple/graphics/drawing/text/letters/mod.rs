@@ -12,4 +12,4 @@ mod shaping;
 
 pub(crate) use breaks::{line_breaks, Break};
 pub(crate) use color_glyphs::{color_glyph, ColorGlyph};
-pub(crate) use shaping::{directions, shape, Glyph, Stretch, Wish};
+pub(crate) use shaping::{directions, helping_face, shape, Glyph, Stretch, Wish};

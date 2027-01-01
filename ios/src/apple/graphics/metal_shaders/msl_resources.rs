@@ -278,13 +278,16 @@ pub(super) fn struct_definition<'p>(program: &'p MslProgram, name: &str) -> Resu
 }
 
 /// The name that links a vertex output to a fragment input.
+///
+/// It is spelled as for compiled shaders (`air_metadata`, whose tag reads "user(locn0)"): a game may
+/// pair a compiled vertex shader with a fragment shader it brings as text.
 pub(super) fn varying_name(attributes: &[MslAttribute], field_name: &str) -> String {
     let tag = attributes.iter().find_map(|attribute| match attribute {
         MslAttribute::User(tag) if !tag.is_empty() => Some(tag.as_str()),
         _ => None,
     });
     identifier(&match tag {
-        Some(tag) => format!("v_user_{tag}"),
+        Some(tag) => format!("v_user({tag})"),
         None => format!("v_{field_name}"),
     })
 }

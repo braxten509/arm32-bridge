@@ -31,7 +31,7 @@ mod speed;
 pub(super) mod watching;
 pub(in crate::apple::media) use playback::audio_mix_set;
 use playback::{cancel_seek, item_current_time, item_error, item_status, player_current_time};
-pub(super) use playback::{item_time_at_host, set_clock, set_status};
+pub(super) use playback::{duration_of, item_time_at_host, seconds_now, set_clock, set_status};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
 
 const TIME_VALID: u32 = 1;
@@ -364,7 +364,8 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         }
         playback::ShowPreparation::Normal(owns_sound) => owns_sound,
     };
-    if let Some(screen) = VIDEO_SCREEN.get() {
+    let only_sound = mix_owns_sound && super::sound_only::is_sound_only(item);
+    if let Some(screen) = VIDEO_SCREEN.get().filter(|_| !only_sound) {
         playback::note_rate(item, f64::from(desired));
         let (token, old, resume) = {
             let mut active = showing();
@@ -482,6 +483,11 @@ pub(super) fn finish_composition_playback(player: Id, item: Id, clamped_seconds:
     let news = property_get(item, playback::END_TOLD) != Some(micros);
     property_set(item, playback::END_TOLD, micros);
     end(player, item, news);
+}
+
+/// The item `player` has now (0: none).
+pub(super) fn item_of(player: Id) -> Id {
+    player_item(player, 0)
 }
 
 /// Returns the current playback rate of `player`.

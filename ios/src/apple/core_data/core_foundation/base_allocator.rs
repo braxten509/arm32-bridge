@@ -124,6 +124,11 @@ fn custom_context(allocator: Id) -> Option<CFAllocatorContext> {
         .copied()
 }
 
+/// Whether the game made `allocator` itself (`CFAllocatorCreate`).
+pub(super) fn is_custom_allocator(allocator: Id) -> bool {
+    custom_context(allocator).is_some()
+}
+
 fn clean_up_allocator(object: Id) {
     let removed = custom_allocators()
         .lock()

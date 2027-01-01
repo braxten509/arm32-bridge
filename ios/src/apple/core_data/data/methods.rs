@@ -12,7 +12,7 @@
 use super::super::files::{file_error, give, save, Doing};
 use super::super::{plist, string, system_version};
 use super::storage::slice;
-use super::{bytes, clean_up, game_free, is_data, make, mutable_class, new_object, store, take_over};
+use super::{bytes, clean_up, contents, game_free, is_data, make, mutable_class, new_object, store, take_over};
 use crate::apple::services::paths;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -350,25 +350,20 @@ extern "C" fn data_bytes(this: Id, _: Sel) -> *const u8 {
 
 /// `-base64EncodedStringWithOptions:` (no line breaks; options ignored).
 extern "C" fn data_base64(this: Id, _: Sel, _options: usize) -> Id {
-    string::make(&plist::base64_encode(store(this).as_slice()))
+    string::make(&plist::base64_encode(contents(this)))
 }
 
 pub(super) extern "C" fn data_write_to_file(this: Id, _: Sel, path: Id, atomically: bool) -> bool {
-    save(
-        &string::get(path),
-        store(this).as_slice(),
-        atomically,
-        std::ptr::null_mut(),
-    )
+    save(&string::get(path), contents(this), atomically, std::ptr::null_mut())
 }
 
 extern "C" fn data_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    make(store(this).as_slice())
+    make(contents(this))
 }
 
 extern "C" fn data_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let object = new_object(mutable_class());
-    store(object).set(store(this).as_slice());
+    store(object).set(contents(this));
     object
 }
 
@@ -413,7 +408,7 @@ extern "C" fn data_mutable_bytes(this: Id, _: Sel) -> *mut u8 {
 }
 
 extern "C" fn data_subdata(this: Id, _: Sel, range: string::Range) -> Id {
-    let all = store(this);
+    let all = contents(this);
     let end = range.location.saturating_add(range.length);
     if end > all.len() {
         crate::log!(
@@ -423,23 +418,23 @@ extern "C" fn data_subdata(this: Id, _: Sel, range: string::Range) -> Id {
         );
         report::finish(1);
     }
-    make(&all.as_slice()[range.location..end])
+    make(&all[range.location..end])
 }
 
 extern "C" fn data_get_bytes_length(this: Id, _: Sel, buffer: *mut u8, length: usize) {
-    let all = store(this);
+    let all = contents(this);
     let count = length.min(all.len());
     if !buffer.is_null() {
-        unsafe { std::ptr::copy_nonoverlapping(all.as_slice().as_ptr(), buffer, count) };
+        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), buffer, count) };
     }
 }
 
 extern "C" fn data_get_bytes_range(this: Id, _: Sel, buffer: *mut u8, range: string::Range) {
-    let all = store(this);
+    let all = contents(this);
     let start = range.location.min(all.len());
     let end = range.location.saturating_add(range.length).min(all.len());
     if !buffer.is_null() {
-        unsafe { std::ptr::copy_nonoverlapping(all.as_slice()[start..end].as_ptr(), buffer, end - start) };
+        unsafe { std::ptr::copy_nonoverlapping(all[start..end].as_ptr(), buffer, end - start) };
     }
 }
 
@@ -527,7 +522,7 @@ pub(super) extern "C" fn data_write_to_file_options(
     let path = string::get(path);
     super::super::files::save_with_options(
         &path,
-        store(this).as_slice(),
+        contents(this),
         options & WRITE_OPTION_ATOMIC != 0,
         options & WRITE_OPTION_WITHOUT_OVERWRITING != 0,
         error,

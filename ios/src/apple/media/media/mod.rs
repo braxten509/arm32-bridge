@@ -30,6 +30,7 @@ mod player_video_output;
 mod player_view_controller;
 mod queue_player;
 pub mod sample_renderers;
+mod sound_only;
 mod speech_feed;
 pub mod streaming;
 mod tap_preparing;

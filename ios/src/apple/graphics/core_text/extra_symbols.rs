@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::constants::KEY_FONT_FAMILY_NAME;
 use super::descriptor::{available_descriptors, descriptor_pairs, make_descriptor_from_pairs};
-use super::font::{create_font_object, resolve_font_state};
+use super::font::{font_create_for_string, resolve_font_state};
 use super::line::line_state;
 use super::run::run_state;
 use super::{clamp_range, define_counted_class, make_counted_object, object_state, retained_copy, CfRange};
@@ -125,11 +125,9 @@ extern "C" fn font_copy_name_for_glyph(font: Id, glyph: u16) -> Id {
     string::make(&format!("glyph{glyph}"))
 }
 
-extern "C" fn font_create_for_string_with_language(current_font: Id, _text: Id, _range: CfRange, _language: Id) -> Id {
-    match resolve_font_state(current_font) {
-        Some(state) => create_font_object(state),
-        None => 0,
-    }
+/// The language would only pick between shapes of the same letter; the player's own language does that.
+extern "C" fn font_create_for_string_with_language(current_font: Id, text: Id, range: CfRange, _language: Id) -> Id {
+    font_create_for_string(current_font, text, range)
 }
 
 extern "C" fn descriptor_copy_with_family(original: Id, family: Id) -> Id {

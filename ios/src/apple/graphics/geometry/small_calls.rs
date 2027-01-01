@@ -64,6 +64,11 @@ struct FloatRange {
     maximum: f64,
 }
 
+/// Swift's `CAFrameRateRange(minimum:maximum:preferred:)`.
+const SWIFT_FRAME_RATES: &str = "$sSo16CAFrameRateRangeV10QuartzCoreE7minimum7maximum9preferredABSf_S2fSgtcfC";
+/// Set above an optional `Float`'s own 32 bits when Swift passes none.
+const SWIFT_NO_VALUE: u64 = 1 << 32;
+
 /// Registers the helpers.
 pub(super) fn register(registry: &mut Registry) {
     for (name, function) in [
@@ -73,6 +78,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("CGAffineTransformMakeWithComponents", put_together as usize),
         ("AVMakeRectWithAspectRatioInsideRect", fit_inside as usize),
         ("CAFrameRateRangeMake", frame_rates as usize),
+        (SWIFT_FRAME_RATES, swift_frame_rates as usize),
         ("CAFrameRateRangeIsEqualToRange", equal_frame_rates as usize),
         ("UIFloatRangeIsInfinite", float_range_is_infinite as usize),
         ("NSStringFromCGVector", text_of_pair as usize),
@@ -173,6 +179,15 @@ extern "C" fn frame_rates(minimum: f32, maximum: f32, preferred: f32) -> FrameRa
         maximum,
         preferred,
     }
+}
+
+extern "C" fn swift_frame_rates(minimum: f32, maximum: f32, preferred: u64) -> FrameRates {
+    let preferred = if preferred & SWIFT_NO_VALUE == 0 {
+        f32::from_bits(preferred as u32)
+    } else {
+        0.0
+    };
+    frame_rates(minimum, maximum, preferred)
 }
 
 extern "C" fn equal_frame_rates(first: FrameRates, second: FrameRates) -> bool {

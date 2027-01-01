@@ -133,6 +133,8 @@ pub(super) struct SharedControl {
     pub(super) seek_generation: AtomicU64,
     pub(super) seek_target_micros: AtomicU64,
     pub(super) rendered_frames: AtomicU64,
+    /// The seek that `rendered_frames` belongs to.
+    pub(super) rendered_seek: AtomicU64,
 }
 
 /// Probes the sample rate and channel count from the first playable clip in `clips`.

@@ -33,9 +33,9 @@ use super::{
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    has_even_digits, loaded_face_named, plain_name, stand_in_shape, stand_in_widths, system_loaded_face,
-    with_even_digits, LetterShape, LetterWidths, LoadedFace, SystemFace, BOLD, BOLD_TRAIT, COMPOSITE_TRAIT,
-    ITALIC_TRAIT, LOOSE_LINES_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
+    has_even_digits, helping_face, loaded_face_named, plain_name, stand_in_shape, stand_in_widths, with_even_digits,
+    LetterShape, LetterWidths, LoadedFace, SystemFace, BOLD, BOLD_TRAIT, COMPOSITE_TRAIT, ITALIC_TRAIT,
+    LOOSE_LINES_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
 };
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::screens::controls;
@@ -308,7 +308,13 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
             }
         }
     }
-    let mut next = build_font_state(&name, size, base.matrix, None, extras);
+    // The same face keeps the letters it came with: they may be from another font (`font_create_for_string`).
+    let kept = base.loaded.filter(|_| name == base.name);
+    let mut next = build_font_state(&name, size, base.matrix, kept, extras);
+    if kept.is_some() {
+        next.shape = base.shape;
+        next.widths = base.widths;
+    }
     if let Some(symbolic) = symbolic {
         // An app's own font tells the traits asked for; the others tell their face's, and how close lines lie.
         if is_own_font(&next.name) {
@@ -469,21 +475,15 @@ extern "C" fn font_create_copy_with_family(font: Id, size: f64, matrix: *const T
     create_font_object(state)
 }
 
-extern "C" fn font_create_for_string(current_font: Id, text: Id, range: CfRange) -> Id {
+pub(super) extern "C" fn font_create_for_string(current_font: Id, text: Id, range: CfRange) -> Id {
     let base = resolve_font_state(current_font).unwrap_or_else(default_font_state);
     if text != 0 && string::is_string(text) {
         let units: Vec<u16> = string::get(text).encode_utf16().collect();
         let (start, end) = clamp_range(range, units.len(), false);
         let slice = String::from_utf16_lossy(&units[start..end]);
-        let missing = base.loaded.is_none_or(|entry| {
-            slice
-                .chars()
-                .any(|character| !character.is_whitespace() && entry.face.glyph_index(character).is_none())
-        });
-        if missing {
-            if let Some(system) = system_loaded_face(if base.traits & TRAIT_BOLD != 0 { BOLD } else { REGULAR }) {
-                return create_font_object(base.with_letters_of(system));
-            }
+        let weight = if base.traits & TRAIT_BOLD != 0 { BOLD } else { REGULAR };
+        if let Some(helper) = helping_face(&slice, base.loaded, weight) {
+            return create_font_object(base.with_letters_of(helper));
         }
     }
     create_font_object(base)

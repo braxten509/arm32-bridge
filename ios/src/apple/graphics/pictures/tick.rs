@@ -78,6 +78,13 @@ pub fn tick() {
     static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
     static SENT: Mutex<Option<Sent>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if GL_COMMIT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .late(Instant::now())
+    {
+        DRAW_SOON.store(true, Ordering::Relaxed);
+    }
     let soon = DRAW_SOON.load(Ordering::Relaxed);
     // A little under the gap, so a loop woken on time isn't turned away.
     if !soon

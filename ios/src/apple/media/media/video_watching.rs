@@ -384,6 +384,11 @@ pub(super) fn begin_waiting(player: Id) {
     settle(player);
 }
 
+/// Whether `player` waits for its item to be ready.
+pub(in crate::apple::media::media) fn is_waiting(player: Id) -> bool {
+    property_get(player, "waitingEvaluating").unwrap_or(0) != 0
+}
+
 /// Clears the transient buffering-evaluation state on `player`.
 pub(super) fn clear_waiting(player: Id) {
     property_set(player, "waitingEvaluating", 0);

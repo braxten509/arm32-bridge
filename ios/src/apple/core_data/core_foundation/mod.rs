@@ -68,7 +68,7 @@ mod core_foundation_tests;
 
 use std::sync::OnceLock;
 
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::{leak, Registry};
@@ -238,6 +238,15 @@ pub(super) fn allocator_frees(deallocator: Id, function: &str) -> bool {
         crate::log!("{function}: deallocator {deallocator:#x} isn't an allocator; the bytes stay the caller's");
     }
     frees
+}
+
+/// Gives back `bytes` that were handed over and copied, the way `deallocator` frees them.
+pub(super) fn give_back(bytes: *mut u8, deallocator: Id, function: &str) {
+    if base_allocator::is_custom_allocator(deallocator) {
+        deallocate_with(deallocator, bytes);
+    } else if allocator_frees(deallocator, function) {
+        data::game_free()(bytes);
+    }
 }
 
 /// Sends a zero-argument Objective-C message and returns the raw word result (0 for `nil`).

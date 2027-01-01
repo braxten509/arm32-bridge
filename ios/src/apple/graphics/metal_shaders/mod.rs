@@ -537,8 +537,9 @@ pub fn compile_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderL
     result
 }
 
-/// Keeps a source that didn't translate in the folder that `IOS_FAILED_SHADERS` names, for finding faults.
-fn keep_failed(source: &str, reason: &str) {
+/// Keeps a source that didn't translate, or both halves of a program that didn't link, in the folder
+/// that `IOS_FAILED_SHADERS` names, for finding faults.
+pub(crate) fn keep_failed(source: &str, reason: &str) {
     let Ok(folder) = std::env::var("IOS_FAILED_SHADERS") else {
         return;
     };

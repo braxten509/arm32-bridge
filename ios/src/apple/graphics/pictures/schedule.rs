@@ -132,9 +132,21 @@ impl GlCommit {
     pub(super) fn list(&mut self, layers: Vec<Id>, sent: Option<u64>, waits: bool, now: Instant) -> bool {
         match sent {
             Some(number) if waits => self.waiting.push_back((number, now, layers)),
-            _ if self.waiting.is_empty() => return self.put(layers),
-            _ => {}
+            _ => match self.waiting.back_mut() {
+                // The list on its way looks the same, so it stands for these layers too.
+                Some((_, _, newest)) => *newest = layers,
+                None => return self.put(layers),
+            },
         }
+        self.late(now)
+    }
+
+    /// Counts lists as up that waited `LONGEST` without the phone's word.
+    ///
+    /// Every tick asks this, also one with nothing new to list: a word that never comes would
+    /// otherwise keep a game's frames off a still screen for good.
+    /// True when the layers whose frames show changed.
+    pub(super) fn late(&mut self, now: Instant) -> bool {
         match self
             .waiting
             .iter()

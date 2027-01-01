@@ -24,7 +24,7 @@ use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::loader::symbols::Registry;
 
 pub(crate) use methods::bytes_text;
-pub use storage::{game_free, keep_bytes_in, ByteHeap, Bytes, HeapHeld};
+pub use storage::{game_free, keep_bytes_in, ByteHeap, Bytes, Free, HeapHeld};
 
 const DATA_INSTANCE_SIZE: usize = 16;
 const BYTES_SLOT_OFFSET: usize = 8;
@@ -66,8 +66,16 @@ pub fn is_data(object: Id) -> bool {
 
 /// Returns a copy of `object`'s bytes, dispatching through `-length`/`-bytes` for foreign subclasses.
 pub fn bytes(object: Id) -> Vec<u8> {
+    contents(object).to_vec()
+}
+
+/// `object`'s bytes where they are, good while it lives and keeps them unchanged.
+///
+/// Every method that only reads goes through here: a Swift `Data` handed over as an `NSData`, or a
+/// game's own subclass, keeps its bytes elsewhere and offers only `-length` and `-bytes`.
+pub(super) fn contents(object: Id) -> &'static [u8] {
     if object == 0 {
-        return Vec::new();
+        return &[];
     }
     if !keeps_our_storage(object)
         && runtime::send(object, "respondsToSelector:", &[runtime::sel("bytes") as usize]) & 0xFF != 0
@@ -76,9 +84,9 @@ pub fn bytes(object: Id) -> Vec<u8> {
         // data): read through its primitive methods, as Foundation does.
         let length = runtime::send(object, "length", &[]);
         let pointer = runtime::send(object, "bytes", &[]) as *const u8;
-        return unsafe { storage::slice(pointer, length) }.to_vec();
+        return unsafe { storage::slice(pointer, length) };
     }
-    store(object).as_slice().to_vec()
+    store(object).as_slice()
 }
 
 /// Registers `NSData` and `NSMutableData` classes, reference counting, and Objective-C methods.
@@ -134,7 +142,14 @@ pub(super) fn new_object(class: Class) -> Id {
 
 pub(super) fn take_over(object: Id, pointer: *const u8, length: usize, free: Option<fn(*mut u8)>) {
     if !pointer.is_null() {
-        *store(object) = Bytes::from_raw(pointer as *mut u8, length, free);
+        *store(object) = Bytes::from_raw(pointer as *mut u8, length, free.map(Free::Function));
+    }
+}
+
+/// Like `take_over`, with what the game wants done with the bytes at the end.
+pub(super) fn take_over_with(object: Id, pointer: *mut u8, length: usize, free: Box<dyn FnOnce(*mut u8)>) {
+    if !pointer.is_null() {
+        *store(object) = Bytes::from_raw(pointer, length, Some(Free::Own(free)));
     }
 }
 

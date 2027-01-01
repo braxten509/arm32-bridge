@@ -8,7 +8,7 @@
 //! for numbers, arrays, dictionaries, data buffers, property lists, equality, and hashing.
 
 use super::dictionaries;
-use super::{allocator_frees, send_word};
+use super::{allocator_frees, base_allocator, send_word};
 use crate::apple::core_data::{collections, data, dates, plist, string};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -234,6 +234,9 @@ extern "C" fn cf_data_create_with_bytes_no_copy(
     length: isize,
     deallocator: Id,
 ) -> Id {
+    if base_allocator::is_custom_allocator(deallocator) {
+        return data::deallocators::make_over_with_allocator(bytes, length.max(0) as usize, deallocator);
+    }
     let frees = allocator_frees(deallocator, "CFDataCreateWithBytesNoCopy");
     data::make_over(bytes, length.max(0) as usize, frees.then(data::game_free))
 }

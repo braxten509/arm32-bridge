@@ -49,19 +49,29 @@ impl Drop for HeapHeld {
     }
 }
 
+/// How a buffer is given back when its data goes.
+pub enum Free {
+    /// A heap's own function.
+    Function(fn(*mut u8)),
+    /// What the game handed over with these very bytes: two datas over one address each keep their own.
+    Own(Box<dyn FnOnce(*mut u8)>),
+}
+
 /// Owned or borrowed byte buffer stored inside an `NSData` or `NSMutableData` instance.
 pub struct Bytes {
     pointer: *mut u8,
     length: usize,
     capacity: usize,
     /// How `pointer` is freed; `None` when the bytes stay someone else's.
-    free: Option<fn(*mut u8)>,
+    free: Option<Free>,
 }
 
 impl Drop for Bytes {
     fn drop(&mut self) {
-        if let (Some(free), false) = (self.free, self.pointer.is_null()) {
-            free(self.pointer);
+        match self.free.take().filter(|_| !self.pointer.is_null()) {
+            Some(Free::Function(free)) => free(self.pointer),
+            Some(Free::Own(free)) => free(self.pointer),
+            None => {}
         }
     }
 }
@@ -74,7 +84,7 @@ impl Bytes {
         free: None,
     };
 
-    pub(super) fn from_raw(pointer: *mut u8, length: usize, free: Option<fn(*mut u8)>) -> Bytes {
+    pub(super) fn from_raw(pointer: *mut u8, length: usize, free: Option<Free>) -> Bytes {
         Bytes {
             pointer,
             length,
@@ -119,7 +129,7 @@ impl Bytes {
             pointer,
             length: start.len(),
             capacity,
-            free: Some(current_heap.free),
+            free: Some(Free::Function(current_heap.free)),
         };
     }
 

@@ -269,6 +269,11 @@ pub(super) fn time_at(item: Id, host: u64) -> CmTime {
     CmTime::valid(micros, MEDIA_TIMESCALE)
 }
 
+/// Where `item` is now, in seconds.
+pub(in crate::apple::media::media) fn seconds_now(item: Id) -> f64 {
+    super::cm_time_get_seconds(time_at(item, mach::now_nanos()))
+}
+
 pub(in crate::apple::media::media) fn item_time_at_host(item: Id, host: u64) -> core_video::CmTime {
     let time = time_at(item, host);
     core_video::CmTime::new(time.value, time.timescale)
@@ -516,7 +521,8 @@ extern "C" fn player_seek_to_time_tolerance_completion(
     seek(property_get(this, "item").unwrap_or(0) as Id, time, completion);
 }
 
-fn item_duration_seconds(item: Id) -> f64 {
+/// How long `item` is, in seconds; not a number while nobody knows.
+pub(in crate::apple::media::media) fn duration_of(item: Id) -> f64 {
     if item == 0 {
         return f64::NAN;
     }
@@ -533,7 +539,10 @@ fn schedule_headless_end(player: Id, item: Id, rate: f32) {
     if property_get(player, "moviePlayer").is_some() {
         return super::tell_ended(player, item);
     }
-    let duration = item_duration_seconds(item);
+    if rate > 0.0 && super::super::sound_only::plays(player, item) {
+        return super::super::sound_only::watch(player);
+    }
+    let duration = duration_of(item);
     if !duration.is_finite() || duration <= 0.0 || !rate.is_finite() || rate == 0.0 {
         return super::tell_ended(player, item);
     }
@@ -557,7 +566,8 @@ fn schedule_headless_end(player: Id, item: Id, rate: f32) {
 
 /// Starts headless playback on `player` once `item` finishes loading as ready.
 pub(super) fn resume_when_ready(player: Id, item: Id) {
-    if VIDEO_SCREEN.get().is_some() || super::player_item(player, 0) != item {
+    let on_screen = VIDEO_SCREEN.get().is_some() && !super::super::sound_only::plays(player, item);
+    if on_screen || super::player_item(player, 0) != item {
         return;
     }
     let rate = super::player_rate(player, 0);
@@ -570,7 +580,7 @@ pub(super) fn resume_when_ready(player: Id, item: Id) {
     schedule_headless_end(player, item, rate);
 }
 
-/// Advances playback headlessly when no native video screen is attached.
+/// Advances playback by its own clock: no native video screen is attached, or there is only sound.
 pub(super) fn show_headless_video(player: Id, item: Id, path: &str, desired: f32) {
     if property_get(player, "moviePlayer").is_some() {
         match video_assets::file_tracks(path) {

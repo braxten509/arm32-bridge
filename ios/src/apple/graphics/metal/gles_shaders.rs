@@ -23,7 +23,7 @@ use super::gles_symbols::{
 };
 use super::gles_varyings::{align_varying_interpolation, straighten_values};
 use crate::apple::graphics::metal_shaders::{
-    has_name, replace_names, stage_prefix, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
+    self, has_name, replace_names, stage_prefix, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
     FIRST_INSTANCE, FIRST_VERTEX, PIXEL_SAMPLER, SAMPLE_POSITIONS, STORAGE_START, TARGET_LAYER, TARGET_VIEWPORT,
 };
 use crate::apple::graphics::opengl::{self, Enum};
@@ -571,6 +571,12 @@ pub(super) fn compile_and_link_render_program(vertex_source: &str, fragment_sour
     unsafe {
         opengl::glDeleteShader(vertex);
         opengl::glDeleteShader(fragment);
+    }
+    if let Err(reason) = &linked {
+        metal_shaders::keep_failed(
+            &format!("{vertex_source}\n// The fragment half:\n{fragment_source}"),
+            reason,
+        );
     }
     linked
 }

@@ -120,6 +120,7 @@ pub use symbols::{
     growing_wheel_picture, symbol_picture, symbol_picture_in, symbol_picture_sized, wheel_picture, SymbolLook,
     SIDE_PER_POINT,
 };
+pub(crate) use text::helping_face;
 pub use text::{
     all_available_fonts, apple_face, face_changed, face_with_traits, families, family_of, font_measures,
     has_even_digits, is_custom_font_registered, is_stand_in, letter_of, line_share, load_face_from_bytes,

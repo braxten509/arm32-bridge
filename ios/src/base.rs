@@ -76,6 +76,7 @@ pub mod apple {
         pub mod crypto;
         pub mod data;
         pub mod dates;
+        pub mod engine_settings;
         pub mod exception;
         pub mod file_wrapper;
         pub mod files;

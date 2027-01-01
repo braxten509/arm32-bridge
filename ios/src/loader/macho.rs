@@ -213,6 +213,7 @@ impl Image {
         let mut dyld_info = None;
         let mut symtab = None;
         let mut indirect_symbols = None;
+        let mut relocations = 0;
         let mut chained = None;
         let mut export_list = None;
         let mut offset = 32usize;
@@ -253,7 +254,10 @@ impl Image {
                         u32_le(&data, offset + 20)?,
                     ])
                 }
-                LC_DYSYMTAB => indirect_symbols = Some((u32_le(&data, offset + 56)?, u32_le(&data, offset + 60)?)),
+                LC_DYSYMTAB => {
+                    indirect_symbols = Some((u32_le(&data, offset + 56)?, u32_le(&data, offset + 60)?));
+                    relocations = u32_le(&data, offset + 68)?.saturating_add(u32_le(&data, offset + 76)?);
+                }
                 LC_ENCRYPTION_INFO_64 => image.encrypted = u32_le(&data, offset + 16)? != 0,
                 _ => {}
             }
@@ -293,8 +297,9 @@ impl Image {
                 &mut image.binds,
             )?;
             image.chained = true;
-        } else if dyld_info.is_none() {
-            return fail("this program has no dyld fix-up lists");
+        } else if dyld_info.is_none() && relocations != 0 {
+            // (A library with nothing to patch, such as a Flutter game's own code, has no lists.)
+            return fail("this program has old relocations instead of dyld fix-up lists");
         }
         macho_checks::fixups(&image.segments, &image.rebases, &image.binds)?;
         image.data = data;

@@ -6,14 +6,13 @@
 //! Uses `super::storage::game_free`, `crate::apple_system::mach` (blocks), and
 //! `crate::loader::symbols` (the game's own `munmap` and `vm_deallocate`).
 //!
-//! Main parts, in order: block layout and the table of pending blocks, `register`, the three
-//! block bodies, and the `NSData` initializer with its free hook.
-
-use std::collections::HashMap;
-use std::sync::Mutex;
+//! Main parts, in order: constants, `register`, the three block bodies, and the datas whose bytes the
+//! game's own allocator or block frees.
 
 use super::storage::game_free;
-use super::take_over;
+use super::{take_over, take_over_with};
+use crate::apple::core_data::core_foundation::deallocate_with;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -22,9 +21,6 @@ use crate::loader::symbols::{leak, lookup, Registry};
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 /// `mach_task_self()` as `vm_deallocate` expects it (the task argument is not looked at).
 const CURRENT_TASK: u32 = 0;
-
-/// The blocks to call when buffers handed to `NSData` die: address -> `(block, length)` each.
-static PENDING: Mutex<Option<HashMap<usize, Vec<(usize, usize)>>>> = Mutex::new(None);
 
 /// Registers the three deallocator blocks and the `NSData` initializer that takes one.
 pub fn register(registry: &mut Registry) {
@@ -74,24 +70,18 @@ extern "C" fn deallocate_pages(_block: usize, bytes: usize, length: usize) {
     }
 }
 
-/// Runs and drops the block waiting for the buffer at `bytes`.
-fn run_deallocator(bytes: *mut u8) {
-    let entry = {
-        let mut pending = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(table) = pending.as_mut() else { return };
-        let Some(waiting) = table.get_mut(&(bytes as usize)) else {
-            return;
+/// A new data over `bytes`, which the game's own `allocator` frees when the data goes.
+pub fn make_over_with_allocator(bytes: *const u8, length: usize, allocator: Id) -> Id {
+    let object = super::make_over(std::ptr::null(), 0, None);
+    if !bytes.is_null() {
+        counted::retain(allocator);
+        let free = move |bytes: *mut u8| {
+            deallocate_with(allocator, bytes);
+            counted::release(allocator);
         };
-        let entry = waiting.pop();
-        if waiting.is_empty() {
-            table.remove(&(bytes as usize));
-        }
-        entry
-    };
-    if let Some((block, length)) = entry {
-        call(block, bytes, length);
-        block_release(block as *mut BlockHeader);
+        take_over_with(object, bytes as *mut u8, length, Box::new(free));
     }
+    object
 }
 
 fn call(block: usize, bytes: *mut u8, length: usize) {
@@ -111,13 +101,10 @@ extern "C" fn init_with_deallocator(this: Id, _: Sel, bytes: *mut u8, length: us
         return runtime::send(this, "init", &[]);
     }
     let held = block_copy(block as *mut BlockHeader) as usize;
-    PENDING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .entry(bytes as usize)
-        .or_default()
-        .push((held, length));
-    take_over(this, bytes, length, Some(run_deallocator));
+    let free = move |bytes: *mut u8| {
+        call(held, bytes, length);
+        block_release(held as *mut BlockHeader);
+    };
+    take_over_with(this, bytes, length, Box::new(free));
     this
 }

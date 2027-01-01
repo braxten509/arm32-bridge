@@ -3,7 +3,7 @@
 //! Used by `super::register` at startup to complement `super::strings_extras` with IANA/Windows
 //! codepage conversions, external representations, Pascal strings, and debug logging.
 //!
-//! Uses `super::{allocator_frees, encodings, strings, strings_extras, CFRange}`,
+//! Uses `super::{give_back, encodings, strings, strings_extras, CFRange}`,
 //! `crate::apple::core_data::{data, string, text_encodings}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
@@ -19,7 +19,7 @@ use super::encodings::{
 };
 use super::strings::cf_string_get_bytes;
 use super::strings_extras::utf16_units;
-use super::{allocator_frees, CFRange};
+use super::{give_back, CFRange};
 use crate::apple::core_data::{data, string, text_encodings};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -217,8 +217,8 @@ extern "C" fn cf_string_create_with_pascal_string_no_copy(
     deallocator: Id,
 ) -> Id {
     let created = cf_string_create_with_pascal_string(allocator, pascal, encoding);
-    if created != 0 && !pascal.is_null() && allocator_frees(deallocator, "CFStringCreateWithPascalStringNoCopy") {
-        data::game_free()(pascal as *mut u8);
+    if created != 0 && !pascal.is_null() {
+        give_back(pascal as *mut u8, deallocator, "CFStringCreateWithPascalStringNoCopy");
     }
     created
 }

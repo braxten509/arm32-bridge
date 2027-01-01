@@ -225,6 +225,22 @@ fn is_picture(letter: char) -> bool {
         | 0x1_F004 | 0x1_F0CF | 0x1_F18E | 0x1_F191..=0x1_F19A | 0x1_F1E6..=0x1_F1FF | 0x1_F300..=0x1_FAFF)
 }
 
+/// The phone's face for the first letter of `text` that `own` lacks and another font has, or None
+/// when there is no such letter.
+pub(crate) fn helping_face(text: &str, own: Option<LoadedFace>, weight: u16) -> Option<LoadedFace> {
+    let has = |letter: char| own.is_some_and(|own| own.face.glyph_index(letter).is_some());
+    let unmarked = |letter: &char| !letter.is_whitespace() && ![AS_PICTURE, AS_SIGN].contains(letter);
+    let missing = text.chars().filter(unmarked).filter(|&letter| !has(letter));
+    let mut helpers = missing.filter_map(|letter| {
+        face_for(Asked {
+            letter,
+            weight,
+            picture: text.contains(AS_PICTURE) || (is_picture(letter) && !text.contains(AS_SIGN)),
+        })
+    });
+    helpers.next()
+}
+
 /// The face that shows a cluster, and whether it is the asked font's own.
 fn home(letters: &[char], wish: &Wish) -> (Option<LoadedFace>, bool) {
     let Some(own) = wish.loaded else {

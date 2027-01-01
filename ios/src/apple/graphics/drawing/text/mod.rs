@@ -43,7 +43,7 @@ pub use letter_widths::{
     has_even_digits, letter_of, line_share, plain_name, tells_slant, with_even_digits, with_line_share,
     with_told_slant, LetterWidths,
 };
-pub(crate) use letters::color_glyph;
+pub(crate) use letters::{color_glyph, helping_face};
 pub use pieces::{Kind, Piece};
 pub use string_drawing::register;
 pub use styles::{Attached, Paragraph, Rich, Style};

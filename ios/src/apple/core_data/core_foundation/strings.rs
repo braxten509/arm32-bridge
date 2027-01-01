@@ -1,7 +1,7 @@
 //! CoreFoundation string (`CFString*`) and URL (`CFURL*`) C bridge functions.
 //!
 //! Used by `super::register` at startup and exercised by `super::core_foundation_tests`. Uses
-//! `super::encodings`, `super::{allocator_frees, send_word, CFRange}`, `crate::apple::core_data`,
+//! `super::encodings`, `super::{give_back, send_word, CFRange}`, `crate::apple::core_data`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::libc`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: variadic `CFStringAppendFormat` trampoline, `register`, test-visible
@@ -12,8 +12,8 @@ use super::encodings::{
     decoded, encode_character, encoded, CF_ASCII, CF_ISO_LATIN1, CF_MAC_ROMAN, CF_UTF16, CF_UTF32, CF_UTF8,
     CF_WINDOWS_LATIN1,
 };
-use super::{allocator_frees, send_word, CFRange};
-use crate::apple::core_data::{data, string};
+use super::{give_back, send_word, CFRange};
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -202,8 +202,8 @@ extern "C" fn cf_string_create_with_bytes_no_copy(
     deallocator: Id,
 ) -> Id {
     let made = cf_string_create_with_bytes(allocator, bytes, length, encoding, external);
-    if made != 0 && !bytes.is_null() && allocator_frees(deallocator, "CFStringCreateWithBytesNoCopy") {
-        data::game_free()(bytes as *mut u8);
+    if made != 0 && !bytes.is_null() {
+        give_back(bytes as *mut u8, deallocator, "CFStringCreateWithBytesNoCopy");
     }
     made
 }

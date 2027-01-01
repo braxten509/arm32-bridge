@@ -4,7 +4,7 @@
 //! filesystem-representation codecs, external-character mutable strings, format builders,
 //! numeric parsing, and encoding metadata lookups.
 //!
-//! Uses `super::encodings`, `super::strings`, `super::{allocator_frees, CFRange}`,
+//! Uses `super::encodings`, `super::strings`, `super::{give_back, CFRange}`,
 //! `crate::apple::core_data::{data, string}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::libc`, and `crate::loader::symbols`.
 //!
@@ -14,8 +14,8 @@
 use std::ffi::{c_char, CStr};
 
 use super::encodings::{decoded, CF_UTF16, CF_UTF16_BE, CF_UTF16_LE, CF_UTF32, CF_UTF32_BE, CF_UTF32_LE};
-use super::{allocator_frees, CFRange};
-use crate::apple::core_data::{data, string};
+use super::{give_back, CFRange};
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -238,8 +238,8 @@ extern "C" fn cf_string_create_with_cstring_no_copy(
     deallocator: Id,
 ) -> Id {
     let created = cf_string_create_with_cstring(allocator, raw_text, encoding);
-    if created != 0 && !raw_text.is_null() && allocator_frees(deallocator, "CFStringCreateWithCStringNoCopy") {
-        data::game_free()(raw_text as *mut u8);
+    if created != 0 && !raw_text.is_null() {
+        give_back(raw_text as *mut u8, deallocator, "CFStringCreateWithCStringNoCopy");
     }
     created
 }
@@ -256,8 +256,8 @@ extern "C" fn cf_string_create_with_characters_no_copy(
         let slice = unsafe { std::slice::from_raw_parts(characters, count as usize) };
         string::make(&String::from_utf16_lossy(slice))
     };
-    if created != 0 && !characters.is_null() && allocator_frees(deallocator, "CFStringCreateWithCharactersNoCopy") {
-        data::game_free()(characters as *mut u8);
+    if created != 0 && !characters.is_null() {
+        give_back(characters as *mut u8, deallocator, "CFStringCreateWithCharactersNoCopy");
     }
     created
 }

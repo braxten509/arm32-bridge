@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-const MAX_SLOTS: usize = 8;
+/// A game may keep a player for each of its sounds.
+const MAX_SLOTS: usize = 32;
 const SYNC_DRIFT_SECONDS: f64 = 0.08;
 
 const SLOT_EMPTY: usize = 0;
@@ -199,6 +200,7 @@ pub(super) fn start_for_player(player: Id, item: Id, start_seconds: f64, rate: f
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
     let needs_mix_player =
         mix_entry.is_some() || is_composition(asset) || selection.as_ref().is_some_and(|choice| choice.uri.is_some());
+    let needs_mix_player = needs_mix_player || super::sound_only::is_sound_only(item);
     if !needs_mix_player {
         stop_for_player(player);
         return false;
@@ -256,6 +258,7 @@ pub(super) fn start_for_player(player: Id, item: Id, start_seconds: f64, rate: f
         seek_generation: AtomicU64::new(1),
         seek_target_micros: AtomicU64::new((start_seconds.max(0.0) * 1e6).round() as u64),
         rendered_frames: AtomicU64::new((start_seconds.max(0.0) * source_rate).round() as u64),
+        rendered_seek: AtomicU64::new(0),
     });
     let worker_control = Arc::clone(&control);
     let worker = thread::Builder::new()
@@ -308,6 +311,26 @@ pub(super) fn pause_for_player(player: Id) {
     update_player_control(player, |control| {
         control.paused.store(true, Ordering::Release);
     });
+}
+
+/// How far a player's sound has been heard, and whether that was all of it.
+pub(super) struct Heard {
+    pub(super) seconds: f64,
+    pub(super) was_last: bool,
+}
+
+/// What was heard of `player`'s sound; nothing before its first sound, also after a seek.
+pub(super) fn heard(player: Id) -> Option<Heard> {
+    let mut answer = None;
+    update_player_control(player, |control| {
+        if control.rendered_seek.load(Ordering::Acquire) == control.seek_generation.load(Ordering::Acquire) {
+            answer = Some(Heard {
+                seconds: control.rendered_frames.load(Ordering::Acquire) as f64 / control.source_rate.max(1.0),
+                was_last: control.finished.load(Ordering::Acquire) && control.ring.available_read() == 0,
+            });
+        }
+    });
+    answer
 }
 
 /// Updates playback speed for `player`'s audio-mix stream.
@@ -535,6 +558,10 @@ fn refill_stage_from_ring(stream: &mut MixStream) -> bool {
         .control
         .rendered_frames
         .store(stream.scratch.timeline_frame.max(0) as u64, Ordering::Release);
+    stream
+        .control
+        .rendered_seek
+        .store(stream.scratch.last_seek_generation, Ordering::Release);
     let source_rate = stream.control.source_rate;
     let start_of_stream = !stream.scratch.tap_started;
     stream.scratch.tap_started = true;

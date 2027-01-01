@@ -61,8 +61,8 @@ pub(super) struct Asker<'a> {
     pub app_folder: &'a str,
 }
 
-/// Finds `name`. A name without a slash is also looked for in the search folders and
-/// /usr/lib, as `dlopen` does.
+/// Finds `name`. One that is no full path ("libc.dylib", "thing.framework/thing") is also looked
+/// for in the search folders, and a bare file name in /usr/lib, as `dlopen` does.
 pub(super) fn search(name: &str, asker: &Asker) -> Place {
     let candidates: Vec<String> = if let Some(rest) = name.strip_prefix("@rpath/") {
         asker
@@ -70,12 +70,17 @@ pub(super) fn search(name: &str, asker: &Asker) -> Place {
             .iter()
             .map(|folder| format!("{}/{rest}", folder.trim_end_matches('/')))
             .collect()
-    } else if !name.contains('/') {
+    } else if !name.starts_with(['/', '@', '.']) {
+        let last = if name.contains('/') {
+            name.to_string()
+        } else {
+            format!("/usr/lib/{name}")
+        };
         asker
             .search_folders
             .iter()
             .map(|folder| format!("{}/{name}", folder.trim_end_matches('/')))
-            .chain([format!("/usr/lib/{name}")])
+            .chain([last])
             .collect()
     } else {
         vec![expand(name, asker.executable_path, asker.loader_path)]
