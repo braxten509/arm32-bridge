@@ -96,6 +96,7 @@ pub(super) fn draw_indexed(
         },
     );
     note_draw_shader_writes(state, &pipeline);
+    state.visibility.end_draw();
 }
 
 /// The draw with each triangle turned around, when the pipeline has values that need it.

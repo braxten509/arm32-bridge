@@ -137,6 +137,7 @@ extern "C" fn surface_get_id(surface: Id) -> u32 {
 }
 
 pub(super) extern "C" fn surface_lock(surface: Id, _options: u32, seed: *mut u32) -> i32 {
+    crate::apple::graphics::metal::flush_surface(surface);
     let Some(lock) = SURFACES.value(surface) else {
         return RETURN_BAD_ARGUMENT;
     };
@@ -156,6 +157,7 @@ pub(super) extern "C" fn surface_unlock(surface: Id, options: u32, seed: *mut u3
     state.locks = state.locks.saturating_sub(1);
     if options & LOCK_READ_ONLY == 0 {
         state.seed = state.seed.wrapping_add(1);
+        super::note_cpu_write();
     }
     if !seed.is_null() {
         unsafe { *seed = state.seed };

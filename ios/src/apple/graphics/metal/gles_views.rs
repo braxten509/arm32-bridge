@@ -25,6 +25,7 @@ use super::gles_symbols::{
     GL_TEXTURE_MULTISAMPLE_ARRAY, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, set_first_look, stored_format_for};
+use super::MetalRegion;
 use crate::apple::graphics::opengl::{self, Enum};
 
 const CUBE_FACES: usize = 6;
@@ -76,11 +77,23 @@ impl Views {
 
     /// The texture that owns the storage `handle` shows.
     pub(super) fn owner(&self, handle: u64) -> u64 {
+        self.owner_place(handle, 0, 0).0
+    }
+
+    /// Translates `(handle, level, slice)` through any shared texture views to the owning storage.
+    pub(super) fn owner_place(&self, handle: u64, mut level: usize, mut slice: usize) -> (u64, usize, usize) {
         let mut owner = handle;
+        let mut steps = 0;
         while let Some(view) = self.shared.get(&owner) {
+            level = level.saturating_add(view.place.level);
+            slice = slice.saturating_add(view.place.slice);
             owner = view.place.parent;
+            steps += 1;
+            if steps >= DEEPEST {
+                break;
+            }
         }
-        owner
+        (owner, level, slice)
     }
 
     /// Whether the storage `owner` has is a mirror, or some mirror repeats it.
@@ -255,6 +268,37 @@ pub(super) fn written(state: &mut GlesState, handle: u64) {
         }
         current = parent;
     }
+}
+
+/// Records uploaded compressed block bytes under the owning storage coordinates of `handle`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn keep_compressed_blocks(
+    state: &mut GlesState,
+    handle: u64,
+    spec: &TextureSpec,
+    region: MetalRegion,
+    level: usize,
+    slice: usize,
+    bytes: &[u8],
+    bytes_per_row: usize,
+    bytes_per_image: usize,
+) {
+    let (owner, owner_level, owner_slice) = state.views.owner_place(handle, level, slice);
+    let owner_spec = state
+        .textures
+        .get(&owner)
+        .map(|texture| texture.spec.clone())
+        .unwrap_or_else(|| spec.clone());
+    state.compressed_blocks.keep(
+        owner,
+        &owner_spec,
+        region,
+        owner_level,
+        owner_slice,
+        bytes,
+        bytes_per_row,
+        bytes_per_image,
+    );
 }
 
 /// Copies every level between a mirror and the part of its parent that it shows.

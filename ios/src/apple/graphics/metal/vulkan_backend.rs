@@ -352,15 +352,19 @@ impl MetalBackend for VulkanBackend {
         output: &mut [u8],
         bytes_per_row: usize,
         bytes_per_image: usize,
-    ) {
+    ) -> bool {
         let mut state = self.state();
         let place = vulkan_transfer::Part { level, slice, region };
         let rows = vulkan_transfer::Rows {
             bytes_per_row,
             bytes_per_image,
         };
-        if let Err(message) = vulkan_transfer::read(&mut state, handle, place, output, rows) {
-            complain("a texture was not read", &message);
+        match vulkan_transfer::read(&mut state, handle, place, output, rows) {
+            Ok(()) => true,
+            Err(message) => {
+                complain("a texture was not read", &message);
+                false
+            }
         }
     }
 
@@ -404,7 +408,7 @@ impl MetalBackend for VulkanBackend {
         (size > 0).then_some(size as usize)
     }
 
-    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {
+    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<Vec<bool>, String> {
         let outcome = self.run(commands);
         {
             // What was recorded before a failure is handed over too, so that its resources stay in step.
@@ -415,14 +419,15 @@ impl MetalBackend for VulkanBackend {
             state.store.save_if_due(&device);
             outcome.and(handed)?;
         }
-        for present in presents {
-            vulkan_present::present(self, present);
-        }
-        Ok(())
+        let shown = presents
+            .iter()
+            .map(|present| vulkan_present::present(self, present))
+            .collect();
+        Ok(shown)
     }
 
-    fn present_texture(&self, request: &PresentRequest) {
-        vulkan_present::present(self, request);
+    fn present_texture(&self, request: &PresentRequest) -> bool {
+        vulkan_present::present(self, request)
     }
 
     fn wait_until_done(&self) {

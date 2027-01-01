@@ -15,9 +15,13 @@ use super::constants::{
 };
 use super::gles_backend::GlesState;
 use super::gles_shaders::compile_and_link_render_program;
-use super::gles_symbols::{glDeleteTextures, glTexStorage2D, GL_TEXTURE_TWO_DIMENSIONAL};
+use super::gles_symbols::{
+    glDeleteTextures, glTexStorage2D, GL_TEXTURE_THREE_DIMENSIONAL, GL_TEXTURE_TWO_DIMENSIONAL,
+    GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
+};
 use super::gles_textures::{attach_texture_raw, swap_red_and_blue_of_ten};
 use super::gles_values::{half_from_float, small_float};
+use super::transfer_layout::TransferLayout;
 use super::vulkan_widening::shared_exponent;
 use super::MetalRegion;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -52,19 +56,33 @@ const DEPTH16_BYTES: usize = 2;
 const NUMBERS_VERTEX: &str = "#version 300 es\nvoid main() {\n\
     vec2 corner = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n\
     gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);\n}\n";
-const NUMBERS_FRAGMENT: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\n\
-    uniform highp sampler2D numbers;\nuniform int level;\nout highp uvec4 bits;\nvoid main() {\n\
+const NUMBERS_FRAGMENT_TWO_DIMENSIONAL: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\n\
+    uniform highp sampler2D numbers;\nuniform int level;\nuniform int layer;\nout highp uvec4 bits;\nvoid main() {\n\
     bits = floatBitsToUint(texelFetch(numbers, ivec2(gl_FragCoord.xy), level));\n}\n";
+const NUMBERS_FRAGMENT_ARRAY: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\n\
+    uniform highp sampler2DArray numbers;\nuniform int level;\nuniform int layer;\nout highp uvec4 bits;\nvoid main() {\n\
+    bits = floatBitsToUint(texelFetch(numbers, ivec3(gl_FragCoord.xy, layer), level));\n}\n";
+const NUMBERS_FRAGMENT_THREE_DIMENSIONAL: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\n\
+    uniform highp sampler3D numbers;\nuniform int level;\nuniform int layer;\nout highp uvec4 bits;\nvoid main() {\n\
+    bits = floatBitsToUint(texelFetch(numbers, ivec3(gl_FragCoord.xy, layer), level));\n}\n";
 
-/// The program that turns a texture into its numbers' bits, made when first needed.
-#[derive(Default)]
-pub(super) struct NumberReader {
+#[derive(Default, Clone, Copy)]
+struct NumberProgram {
     program: u32,
     level: i32,
+    layer: i32,
+}
+
+/// The programs that turn a texture slice into its numbers' bits, made when first needed.
+#[derive(Default)]
+pub(super) struct NumberReader {
+    two_dimensional: NumberProgram,
+    two_dimensional_array: NumberProgram,
+    three_dimensional: NumberProgram,
     vertex_array: u32,
 }
 
-/// Reads pixels of one level and slice into `output`; Metal's context must be current.
+/// Reads pixels or compressed blocks of one region into `output`; Metal's context must be current.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read_texture(
     state: &mut GlesState,
@@ -75,102 +93,127 @@ pub(super) fn read_texture(
     slice: usize,
     output: &mut [u8],
     bytes_per_row: usize,
-) {
+    bytes_per_image: usize,
+) -> bool {
     let Some((name, target)) = state
         .textures
         .get(&handle)
         .map(|texture| (texture.gl_name, texture.target))
     else {
-        return;
+        return false;
+    };
+    let Some(layout) = TransferLayout::checked(spec.pixel_format, region.size, bytes_per_row, bytes_per_image) else {
+        return false;
     };
     let format = pixel_format_info(spec.pixel_format);
     if format.is_compressed || format.pvrtc_two_bits.is_some() {
-        return;
+        let (owner, owner_level, owner_slice) = state.views.owner_place(handle, level, slice);
+        let owner_spec = state
+            .textures
+            .get(&owner)
+            .map(|texture| texture.spec.clone())
+            .unwrap_or_else(|| spec.clone());
+        return state
+            .compressed_blocks
+            .read(owner, &owner_spec, region, owner_level, owner_slice, &layout, output);
     }
     let fraction_type = matches!(format.gl_type, GL_BYTE | GL_SHORT | GL_UNSIGNED_SHORT) && !holds_whole(&format);
-    let drawn = target == GL_TEXTURE_TWO_DIMENSIONAL && (format.is_depth || fraction_type && !format.is_stencil);
-    let copied = drawn.then(|| as_numbers(state, name, spec, level));
-    let (source, source_target, level, slice) = match copied {
-        Some(copy) => (copy, GL_TEXTURE_TWO_DIMENSIONAL, 0, 0),
-        None => (name, target, level, slice),
-    };
-    let (read_format, read_type) = if copied.is_some() {
-        (GL_RGBA_INTEGER, GL_UNSIGNED_INT)
-    } else {
-        let widened = state
-            .textures
-            .get(&handle)
-            .is_some_and(|texture| texture.stored_internal == GL_RGBA16_FLOAT);
-        match format.gl_type {
-            // Packed fractions kept as half floats are read as floats.
-            GL_PACKED_1010102 if widened => (opengl::RGBA, GL_FLOAT),
-            _ => read_layout(&format),
-        }
-    };
+    let drawn = matches!(
+        target,
+        GL_TEXTURE_TWO_DIMENSIONAL | GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_THREE_DIMENSIONAL
+    ) && (format.is_depth || fraction_type && !format.is_stencil);
+    let widened = state
+        .textures
+        .get(&handle)
+        .is_some_and(|texture| texture.stored_internal == GL_RGBA16_FLOAT);
     let width = region.size.width.max(1);
     let height = region.size.height.max(1);
-    let lane = type_bytes(read_type);
-    let pixel = if read_type == GL_PACKED_1010102 {
-        lane
-    } else {
-        lane * LANES_READ
-    };
-    let mut wide = vec![0u8; width * height * pixel];
-    let mut complete = false;
-    unsafe {
-        opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, state.read_fbo);
-        attach_texture_raw(
-            opengl::READ_FRAMEBUFFER,
-            opengl::COLOR_ATTACHMENT0,
-            source,
-            source_target,
-            level,
-            slice,
-        );
-        if opengl::glCheckFramebufferStatus(opengl::READ_FRAMEBUFFER) == opengl::FRAMEBUFFER_COMPLETE {
-            complete = true;
-            opengl::glBindBuffer(opengl::PIXEL_PACK_BUFFER, 0);
-            opengl::glPixelStorei(opengl::PACK_ALIGNMENT, 1);
-            opengl::glPixelStorei(opengl::PACK_ROW_LENGTH, 0);
-            opengl::glReadPixels(
-                region.origin.x as i32,
-                region.origin.y as i32,
-                width as i32,
-                height as i32,
-                read_format,
-                read_type,
-                wide.as_mut_ptr(),
-            );
-        }
-        opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
-        if let Some(copy) = copied {
-            glDeleteTextures(1, &copy);
-        }
-    }
-    if !complete {
-        return;
-    }
     let stored = match format.bytes_per_block {
         DEPTH16_BYTES => DEPTH16_BYTES,
         _ if format.is_depth => WORD_BYTES,
         whole => whole,
     };
-    let stride = bytes_per_row.max(width * format.bytes_per_block);
-    for (row, pixels) in wide.chunks_exact(width * pixel).enumerate() {
-        for (column, lanes) in pixels.chunks_exact(pixel).enumerate() {
-            let start = row * stride + column * format.bytes_per_block;
-            let Some(place) = output.get_mut(start..start + stored) else {
-                return;
-            };
-            if format.is_depth && copied.is_some() {
-                pack_depth(lanes, place);
-            } else if copied.is_some() {
-                pack_fractions(lanes, format.gl_type, place);
-            } else {
-                pack(lanes, &format, spec.pixel_format, place);
+
+    for plane in 0..layout.images {
+        let plane_slice = if target == GL_TEXTURE_THREE_DIMENSIONAL {
+            region.origin.z + plane
+        } else {
+            slice
+        };
+        let copied = drawn.then(|| as_numbers(state, name, target, spec, level, plane_slice));
+        let (source, source_target, read_level, read_slice) = match copied {
+            Some(copy) => (copy, GL_TEXTURE_TWO_DIMENSIONAL, 0, 0),
+            None => (name, target, level, plane_slice),
+        };
+        let (read_format, read_type) = if copied.is_some() {
+            (GL_RGBA_INTEGER, GL_UNSIGNED_INT)
+        } else {
+            match format.gl_type {
+                // Packed fractions kept as half floats are read as floats.
+                GL_PACKED_1010102 if widened => (opengl::RGBA, GL_FLOAT),
+                _ => read_layout(&format),
+            }
+        };
+        let lane = type_bytes(read_type);
+        let pixel = if read_type == GL_PACKED_1010102 {
+            lane
+        } else {
+            lane * LANES_READ
+        };
+        let mut wide = vec![0u8; width * height * pixel];
+        let mut complete = false;
+        unsafe {
+            opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, state.read_fbo);
+            attach_texture_raw(
+                opengl::READ_FRAMEBUFFER,
+                opengl::COLOR_ATTACHMENT0,
+                source,
+                source_target,
+                read_level,
+                read_slice,
+            );
+            if opengl::glCheckFramebufferStatus(opengl::READ_FRAMEBUFFER) == opengl::FRAMEBUFFER_COMPLETE {
+                complete = true;
+                opengl::glBindBuffer(opengl::PIXEL_PACK_BUFFER, 0);
+                opengl::glPixelStorei(opengl::PACK_ALIGNMENT, 1);
+                opengl::glPixelStorei(opengl::PACK_ROW_LENGTH, 0);
+                opengl::glReadPixels(
+                    region.origin.x as i32,
+                    region.origin.y as i32,
+                    width as i32,
+                    height as i32,
+                    read_format,
+                    read_type,
+                    wide.as_mut_ptr(),
+                );
+            }
+            opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
+            if let Some(copy) = copied {
+                glDeleteTextures(1, &copy);
+            }
+        }
+        if !complete {
+            return false;
+        }
+        let plane_base = plane.saturating_mul(layout.image_stride);
+        for (row, pixels) in wide.chunks_exact(width * pixel).enumerate() {
+            let row_base = plane_base.saturating_add(row.saturating_mul(layout.row_stride));
+            for (column, lanes) in pixels.chunks_exact(pixel).enumerate() {
+                let start = row_base + column * format.bytes_per_block;
+                let Some(place) = output.get_mut(start..start + stored) else {
+                    return false;
+                };
+                if format.is_depth && copied.is_some() {
+                    pack_depth(lanes, place);
+                } else if copied.is_some() {
+                    pack_fractions(lanes, format.gl_type, place);
+                } else {
+                    pack(lanes, &format, spec.pixel_format, place);
+                }
             }
         }
     }
+    true
 }
 
 /// The widest type OpenGL ES lets this format be read as without losing anything.
@@ -309,21 +352,36 @@ fn pack_depth(read: &[u8], place: &mut [u8]) {
     }
 }
 
-/// Draws one level of a texture into a new texture of its floats' bits.
-fn as_numbers(state: &mut GlesState, name: u32, spec: &TextureSpec, level: usize) -> u32 {
+/// Draws one level and slice of a texture into a new texture of its floats' bits.
+fn as_numbers(state: &mut GlesState, name: u32, target: Enum, spec: &TextureSpec, level: usize, layer: usize) -> u32 {
+    let (slot, fragment) = match target {
+        GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => (&mut state.number_reader.two_dimensional_array, NUMBERS_FRAGMENT_ARRAY),
+        GL_TEXTURE_THREE_DIMENSIONAL => (
+            &mut state.number_reader.three_dimensional,
+            NUMBERS_FRAGMENT_THREE_DIMENSIONAL,
+        ),
+        _ => (
+            &mut state.number_reader.two_dimensional,
+            NUMBERS_FRAGMENT_TWO_DIMENSIONAL,
+        ),
+    };
+    if slot.program == 0 {
+        match compile_and_link_render_program(NUMBERS_VERTEX, fragment) {
+            Ok(program) => unsafe {
+                slot.program = program;
+                slot.level = opengl::glGetUniformLocation(program, c"level".as_ptr());
+                slot.layer = opengl::glGetUniformLocation(program, c"layer".as_ptr());
+            },
+            Err(reason) => crate::log!("Metal: some textures cannot be read back: {reason}"),
+        }
+    }
+    let chosen = *slot;
     let mut copy = 0;
     let width = (spec.width >> level).max(1) as i32;
     let height = (spec.height >> level).max(1) as i32;
     unsafe {
-        if state.number_reader.program == 0 {
-            match compile_and_link_render_program(NUMBERS_VERTEX, NUMBERS_FRAGMENT) {
-                Ok(program) => {
-                    state.number_reader.program = program;
-                    state.number_reader.level = opengl::glGetUniformLocation(program, c"level".as_ptr());
-                    opengl::glGenVertexArrays(1, &mut state.number_reader.vertex_array);
-                }
-                Err(reason) => crate::log!("Metal: some textures cannot be read back: {reason}"),
-            }
+        if state.number_reader.vertex_array == 0 {
+            opengl::glGenVertexArrays(1, &mut state.number_reader.vertex_array);
         }
         opengl::glGenTextures(1, &mut copy);
         opengl::glActiveTexture(opengl::TEXTURE0);
@@ -351,15 +409,18 @@ fn as_numbers(state: &mut GlesState, name: u32, spec: &TextureSpec, level: usize
         }
         opengl::glColorMask(1, 1, 1, 1);
         opengl::glViewport(0, 0, width, height);
-        opengl::glUseProgram(state.number_reader.program);
-        opengl::glUniform1i(state.number_reader.level, level as i32);
-        opengl::glBindTexture(GL_TEXTURE_TWO_DIMENSIONAL, name);
+        opengl::glUseProgram(chosen.program);
+        opengl::glUniform1i(chosen.level, level as i32);
+        if chosen.layer >= 0 {
+            opengl::glUniform1i(chosen.layer, layer as i32);
+        }
+        opengl::glBindTexture(target, name);
         opengl::glBindSampler(0, 0);
         opengl::glBindVertexArray(state.number_reader.vertex_array);
         opengl::glDrawArrays(GL_TRIANGLES, 0, 3);
         opengl::glBindVertexArray(0);
         opengl::glUseProgram(0);
-        opengl::glBindTexture(GL_TEXTURE_TWO_DIMENSIONAL, 0);
+        opengl::glBindTexture(target, 0);
         opengl::glBindFramebuffer(opengl::FRAMEBUFFER, 0);
     }
     copy

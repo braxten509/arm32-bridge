@@ -12,9 +12,11 @@ use std::sync::Arc;
 
 use super::color::new_color;
 use super::image::{new_image, recipe_of};
+use super::pixels::{bitmap_of_surface, bitmap_of_surface_plane};
 use super::raw_and_extras::CUSTOM_CONSTRUCTORS;
 use super::recipe::Recipe;
 use super::shapes::new_shape;
+use super::{adopt, make, payload, retain_object, Payload};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::{decode, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{Rect, Size, Transform};
@@ -168,6 +170,79 @@ pub(super) extern "C" fn image_init_bitmap(
             counted::release(this);
             0
         }
+    }
+}
+
+fn surface_payload(surface: Id, plane_format: Option<(usize, i32)>) -> Option<Payload> {
+    if surface == 0 {
+        return None;
+    }
+    let bitmap = match plane_format {
+        Some((plane, format)) => bitmap_of_surface_plane(surface, plane, format)?,
+        None => bitmap_of_surface(surface)?,
+    };
+    Some(Payload::Image {
+        recipe: Arc::new(Recipe::Bitmap(Arc::new(bitmap))),
+        source: retain_object(surface),
+    })
+}
+
+pub(super) extern "C" fn image_with_surface(class: Class, _: Sel, surface: Id) -> Id {
+    surface_payload(surface, None).map_or(0, |payload| counted::autorelease(make(class, payload)))
+}
+
+pub(super) extern "C" fn image_with_surface_options(class: Class, _: Sel, surface: Id, _options: Id) -> Id {
+    surface_payload(surface, None).map_or(0, |payload| counted::autorelease(make(class, payload)))
+}
+
+pub(super) extern "C" fn image_init_surface(this: Id, _: Sel, surface: Id) -> Id {
+    match surface_payload(surface, None) {
+        Some(payload) => adopt(this, payload),
+        None => {
+            counted::release(this);
+            0
+        }
+    }
+}
+
+pub(super) extern "C" fn image_init_surface_options(this: Id, _: Sel, surface: Id, _options: Id) -> Id {
+    match surface_payload(surface, None) {
+        Some(payload) => adopt(this, payload),
+        None => {
+            counted::release(this);
+            0
+        }
+    }
+}
+
+pub(super) extern "C" fn image_init_surface_plane(
+    this: Id,
+    _: Sel,
+    surface: Id,
+    plane: usize,
+    format: i32,
+    _options: Id,
+) -> Id {
+    match surface_payload(surface, Some((plane, format))) {
+        Some(payload) => adopt(this, payload),
+        None => {
+            counted::release(this);
+            0
+        }
+    }
+}
+
+pub(super) extern "C" fn image_surface(this: Id, _: Sel) -> Id {
+    match payload(this) {
+        Some(Payload::Image { source, .. }) if source != 0 => {
+            let class = runtime::class_named("IOSurface");
+            if class != 0 && runtime::is_kind_of(source, class) {
+                source
+            } else {
+                0
+            }
+        }
+        _ => 0,
     }
 }
 

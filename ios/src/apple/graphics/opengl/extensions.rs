@@ -9,10 +9,12 @@
 //! overrides (`pvrtc_on_chip`, `get_string`, `get_integerv`), and private chip capability checks.
 
 use super::constants::{
-    COMPRESSED_TEXTURE_FORMATS, COMPRESSED_TEXTURE_FORMAT_COUNT, EXTENSIONS, MAX_CUBE_MAP_TEXTURE_SIZE,
-    MAX_RENDERBUFFER_SIZE, MAX_TEXTURE_SIZE, PROGRAM_BINARY_FORMATS, PROGRAM_BINARY_FORMAT_COUNT, PVRTC_FORMATS,
+    COMPRESSED_TEXTURE_FORMATS, COMPRESSED_TEXTURE_FORMAT_COUNT, DRAW_FRAMEBUFFER_BINDING, EXTENSIONS,
+    MAX_CUBE_MAP_TEXTURE_SIZE, MAX_RENDERBUFFER_SIZE, MAX_SAMPLES, MAX_TEXTURE_SIZE, PROGRAM_BINARY_FORMATS,
+    PROGRAM_BINARY_FORMAT_COUNT, PVRTC_FORMATS, READ_FRAMEBUFFER_BINDING,
 };
 use super::errors::report_error;
+use super::es1_multisample;
 use super::library::{glGetBooleanv, glGetFloatv, glGetInteger64v, glGetIntegerv, glGetString, glGetStringi, Enum};
 use crate::apple::graphics::eagl;
 use crate::loader::symbols::leak_cstr;
@@ -411,6 +413,23 @@ pub(super) extern "C" fn get_integerv(name: Enum, out: *mut i32) {
             Err(error) => report_error(error),
         }
         return;
+    }
+    if eagl::current_is_es1() {
+        match name {
+            MAX_SAMPLES => {
+                unsafe { *out = es1_multisample::max_samples() };
+                return;
+            }
+            READ_FRAMEBUFFER_BINDING => {
+                unsafe { *out = es1_multisample::read_binding() };
+                return;
+            }
+            DRAW_FRAMEBUFFER_BINDING => {
+                unsafe { *out = es1_multisample::draw_binding() };
+                return;
+            }
+            _ => {}
+        }
     }
     unsafe {
         match name {

@@ -132,6 +132,8 @@ fn detach(layer: Id) {
         with(parent, |state| state.sublayers.retain(|&sublayer| sublayer != layer));
         with(layer, |state| state.superlayer = 0);
     }
+    crate::apple::graphics::metal::layer_frames::forget_layer(layer);
+    crate::apple::graphics::metal::wake_layer_waiters(layer);
 }
 
 /// Resolves the subview anchor and own-sublayer insertion slot for `index` in `parent`'s full child list.

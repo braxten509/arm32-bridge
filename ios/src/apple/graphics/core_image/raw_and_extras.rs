@@ -12,9 +12,11 @@ use std::sync::{Arc, Mutex};
 use super::image::{new_image, recipe_of};
 use super::image_extras::{
     activity_barcode_descriptor, image_by_cg_orientation, image_by_transform_hq, image_definition, image_empty_list,
-    image_false, image_init_bitmap, image_init_nil, image_nil, image_one_float, image_roi_for_image, image_self,
-    image_transform_cg_orientation, image_with_bitmap, image_zero_float, register_filter_extensions, solid_black,
-    solid_blue, solid_clear, solid_cyan, solid_gray, solid_green, solid_magenta, solid_red, solid_white, solid_yellow,
+    image_false, image_init_bitmap, image_init_nil, image_init_surface, image_init_surface_options,
+    image_init_surface_plane, image_nil, image_one_float, image_roi_for_image, image_self, image_surface,
+    image_transform_cg_orientation, image_with_bitmap, image_with_surface, image_with_surface_options,
+    image_zero_float, register_filter_extensions, solid_black, solid_blue, solid_clear, solid_cyan, solid_gray,
+    solid_green, solid_magenta, solid_red, solid_white, solid_yellow,
 };
 use super::kernels::Kernel;
 use super::recipe::Recipe;
@@ -266,8 +268,8 @@ fn register_image_extensions() {
                 "imageWithBitmapData:bytesPerRow:size:format:colorSpace:",
                 image_with_bitmap as usize,
             ),
-            ("imageWithIOSurface:", image_nil as usize),
-            ("imageWithIOSurface:options:", image_nil as usize),
+            ("imageWithIOSurface:", image_with_surface as usize),
+            ("imageWithIOSurface:options:", image_with_surface_options as usize),
             ("imageWithMTLTexture:options:", image_nil as usize),
             ("imageWithCGImageSource:index:options:", image_nil as usize),
             ("imageWithCGLayer:", image_nil as usize),
@@ -293,9 +295,12 @@ fn register_image_extensions() {
                 "initWithBitmapData:bytesPerRow:size:format:colorSpace:",
                 image_init_bitmap as usize,
             ),
-            ("initWithIOSurface:", image_init_nil as usize),
-            ("initWithIOSurface:options:", image_init_nil as usize),
-            ("initWithIOSurface:plane:format:options:", image_init_nil as usize),
+            ("initWithIOSurface:", image_init_surface as usize),
+            ("initWithIOSurface:options:", image_init_surface_options as usize),
+            (
+                "initWithIOSurface:plane:format:options:",
+                image_init_surface_plane as usize,
+            ),
             ("initWithMTLTexture:options:", image_init_nil as usize),
             ("initWithCGImageSource:index:options:", image_init_nil as usize),
             ("initWithCGLayer:", image_init_nil as usize),
@@ -343,6 +348,7 @@ fn register_image_extensions() {
             ("definition", image_definition as usize),
             ("isOpaque", image_false as usize),
             ("url", image_nil as usize),
+            ("IOSurface", image_surface as usize),
             ("metalTexture", image_nil as usize),
             ("depthData", image_nil as usize),
             ("portraitEffectsMatte", image_nil as usize),

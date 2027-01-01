@@ -514,7 +514,9 @@ fn present(layer: Id, picture: &ChipPicture) {
         texture_handle: picture.handle(),
         width: picture.width(),
         height: picture.height(),
+        pixel_format: picture.spec().pixel_format,
         layer,
+        transaction_id: None,
     });
 }
 

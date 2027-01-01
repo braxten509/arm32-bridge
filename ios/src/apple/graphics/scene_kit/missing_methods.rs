@@ -18,7 +18,7 @@ use crate::apple::shared::described::Answer::{EmptyList, Make, Nothing, Real as 
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Single, Strong, Whole};
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
@@ -256,21 +256,6 @@ fn register_simd_and_program_methods() {
             ],
         );
     }
-
-    let program = runtime::class_named("SCNProgram");
-    if program != 0 {
-        methods(
-            program,
-            &[
-                (
-                    "handleBindingOfBufferNamed:frequency:usingBlock:",
-                    program_handle_binding as usize,
-                ),
-                ("setSemantic:forSymbol:options:", program_set_semantic as usize),
-                ("semanticForSymbol:", program_semantic_for_symbol as usize),
-            ],
-        );
-    }
 }
 
 fn register_model_io_bridges() {
@@ -353,36 +338,6 @@ extern "C" fn light_vector_zero(_this: Id, _: Sel) -> VectorThree {
 }
 
 extern "C" fn light_set_vector(_this: Id, _: Sel, _vector: VectorThree) {}
-
-extern "C" fn program_handle_binding(_this: Id, _: Sel, _name: Id, _frequency: isize, _block: usize) {}
-
-extern "C" fn program_set_semantic(this: Id, _: Sel, semantic: Id, symbol: Id, _options: Id) {
-    let stored = property_get(this, "scnProgramSemantics").unwrap_or(0) as Id;
-    let dictionary = if stored != 0 {
-        stored
-    } else {
-        let mutable = runtime::send(collections::dictionary_from(&[]), "mutableCopy", &[]);
-        property_set_object(this, "scnProgramSemantics", mutable);
-        counted::release(mutable);
-        property_get(this, "scnProgramSemantics").unwrap_or(0) as Id
-    };
-    if symbol != 0 {
-        if semantic != 0 {
-            runtime::send(dictionary, "setObject:forKey:", &[semantic, symbol]);
-        } else {
-            runtime::send(dictionary, "removeObjectForKey:", &[symbol]);
-        }
-    }
-}
-
-extern "C" fn program_semantic_for_symbol(this: Id, _: Sel, symbol: Id) -> Id {
-    let stored = property_get(this, "scnProgramSemantics").unwrap_or(0) as Id;
-    if stored != 0 && symbol != 0 {
-        runtime::send(stored, "objectForKey:", &[symbol])
-    } else {
-        0
-    }
-}
 
 extern "C" fn export_javascript_module(context: Id) {
     if context != 0 && runtime::responds(context, "setObject:forKeyedSubscript:") {

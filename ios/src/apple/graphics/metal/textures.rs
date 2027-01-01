@@ -13,43 +13,46 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::backend::{backend, channels_within, Channels, TextureSpec, OWN_CHANNELS};
-use super::buffers::buffer_info;
-use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_CUBE_ARRAY};
-use super::gles_views::ViewPlace;
+use super::backend::{backend, TextureSpec};
+use super::buffers::{add_allocated_bytes, buffer_info, sub_allocated_bytes};
 use super::linear_textures::{self, OverBuffer};
+use super::surface_textures;
 use super::texture_descriptor::texture_descriptor_spec;
-use super::{argument_encoders, define_metal_class, MetalRange, MetalRegion};
+use super::texture_views::{
+    texture_channels, texture_new_view_channels, texture_new_view_format, texture_new_view_full,
+};
+pub(super) use super::transfer_layout::{region_fits, region_layout, texture_byte_size};
+use super::{argument_encoders, define_metal_class, MetalRegion};
 use crate::apple::core_data::string;
-use crate::apple::graphics::pvrtc;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Apple GPUs' largest texture side; a larger request returns `nil`.
 const MAX_TEXTURE_SIDE: usize = 16384;
 const MAX_TEXTURE_LAYERS: usize = 2048;
-const CUBE_FACES: usize = 6;
 const PURGEABLE_STATE_NON_VOLATILE: usize = 2;
 
-struct TextureState {
-    device: Id,
-    handle: u64,
-    spec: TextureSpec,
-    owns_handle: bool,
-    framebuffer_only: bool,
-    parent_texture: Id,
-    parent_level: usize,
-    parent_slice: usize,
-    buffer: Id,
-    buffer_offset: usize,
-    buffer_bytes_per_row: usize,
-    label: String,
+pub(super) struct TextureState {
+    pub(super) device: Id,
+    pub(super) handle: u64,
+    pub(super) spec: TextureSpec,
+    pub(super) owns_handle: bool,
+    pub(super) counted_bytes: usize,
+    pub(super) framebuffer_only: bool,
+    pub(super) parent_texture: Id,
+    pub(super) parent_level: usize,
+    pub(super) parent_slice: usize,
+    pub(super) buffer: Id,
+    pub(super) buffer_offset: usize,
+    pub(super) buffer_bytes_per_row: usize,
+    pub(super) label: String,
 }
 
 static TEXTURES: OnceLock<Mutex<HashMap<Id, TextureState>>> = OnceLock::new();
 
-fn textures() -> &'static Mutex<HashMap<Id, TextureState>> {
+pub(super) fn textures() -> &'static Mutex<HashMap<Id, TextureState>> {
     TEXTURES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -107,6 +110,7 @@ pub(super) fn register() {
             ),
             ("swizzle", texture_channels as usize),
             ("setPurgeableState:", texture_purgeable as usize),
+            ("allocatedSize", texture_allocated_size as usize),
             ("gpuResourceID", argument_encoders::texture_resource as usize),
         ],
     );
@@ -143,11 +147,13 @@ pub(crate) fn create_texture_with_spec(device: Id, mut spec: TextureSpec, frameb
         return 0;
     }
     let handle = backend().create_texture(&spec);
+    let counted_bytes = texture_byte_size(&spec);
     store_texture(TextureState {
         device,
         handle,
         spec,
         owns_handle: true,
+        counted_bytes,
         framebuffer_only,
         parent_texture: 0,
         parent_level: 0,
@@ -157,6 +163,35 @@ pub(crate) fn create_texture_with_spec(device: Id, mut spec: TextureSpec, frameb
         buffer_bytes_per_row: 0,
         label: String::new(),
     })
+}
+
+/// Creates a new `+1` `MTLTexture` sharing GPU backing storage for `plane` of `surface`.
+pub(crate) fn create_texture_for_surface(device: Id, mut spec: TextureSpec, surface: Id, plane: usize) -> Id {
+    if surface == 0 || !normalize_spec(&mut spec) || !backend().keeps_format(spec.pixel_format) {
+        return 0;
+    }
+    let Some(acquired) = surface_textures::acquire_plane_storage(surface, plane, &spec) else {
+        return 0;
+    };
+    let object = store_texture(TextureState {
+        device,
+        handle: acquired.handle,
+        spec,
+        owns_handle: acquired.owns_view_handle,
+        counted_bytes: 0,
+        framebuffer_only: false,
+        parent_texture: 0,
+        parent_level: 0,
+        parent_slice: 0,
+        buffer: 0,
+        buffer_offset: 0,
+        buffer_bytes_per_row: 0,
+        label: String::new(),
+    });
+    property_set_object(object, "iosurface", surface);
+    property_set(object, "iosurfacePlane", plane as u64);
+    surface_textures::attach_texture(object, surface, plane, acquired.handle, acquired.owns_view_handle);
+    object
 }
 
 /// Creates a new `+1` `MTLTexture` associated with an `MTLBuffer` range.
@@ -179,6 +214,7 @@ pub(super) fn create_texture_backed_by_buffer(
         handle,
         spec,
         owns_handle: true,
+        counted_bytes: 0,
         framebuffer_only: false,
         parent_texture: 0,
         parent_level: 0,
@@ -188,6 +224,27 @@ pub(super) fn create_texture_backed_by_buffer(
         buffer_bytes_per_row,
         label: String::new(),
     })
+}
+
+/// Stops counting `object` as a standalone texture once it belongs to an `MTLHeap`.
+pub(super) fn move_texture_to_heap(object: Id) {
+    let removed = {
+        let mut table = textures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        table
+            .get_mut(&object)
+            .map(|state| std::mem::take(&mut state.counted_bytes))
+            .unwrap_or(0)
+    };
+    sub_allocated_bytes(removed);
+}
+
+/// Returns `(backend_handle, texture_type)` for an `MTLTexture`, if valid.
+pub(crate) fn texture_handle_and_type(object: Id) -> Option<(u64, usize)> {
+    textures()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&object)
+        .map(|state| (state.handle, state.spec.texture_type))
 }
 
 /// Returns `(backend_handle, TextureSpec)` for an `MTLTexture`, if valid.
@@ -232,6 +289,7 @@ pub(crate) fn upload_texture_region(
     );
     if level == 0 {
         linear_textures::replaced(object, region, bytes, bytes_per_row);
+        surface_textures::replaced(object, region, bytes, bytes_per_row);
     }
 }
 
@@ -249,6 +307,7 @@ pub(crate) fn read_texture_region(
         return;
     };
     linear_textures::follow_texture(object);
+    surface_textures::follow_texture(object);
     backend().read_texture(
         handle,
         &spec,
@@ -277,22 +336,26 @@ fn normalize_spec(spec: &mut TextureSpec) -> bool {
         && spec.array_length <= MAX_TEXTURE_LAYERS
 }
 
-fn store_texture(state: TextureState) -> Id {
+pub(super) fn store_texture(state: TextureState) -> Id {
+    let counted_bytes = state.counted_bytes;
     let object = runtime::alloc_instance(runtime::class_named("MTLTexture"));
     textures()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(object, state);
+    add_allocated_bytes(counted_bytes);
     counted::track(object, free_texture);
     object
 }
 
 fn free_texture(object: Id) {
+    surface_textures::forget(object);
     let removed = textures()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object);
     if let Some(state) = removed {
+        sub_allocated_bytes(state.counted_bytes);
         if state.owns_handle {
             backend().destroy_texture(state.handle);
         }
@@ -375,6 +438,9 @@ extern "C" fn texture_purgeable(_this: Id, _: Sel, _state: usize) -> usize {
     // The previous state: memory here is never discarded.
     PURGEABLE_STATE_NON_VOLATILE
 }
+extern "C" fn texture_allocated_size(this: Id, _: Sel) -> usize {
+    read_texture(this, |state| texture_byte_size(&state.spec))
+}
 extern "C" fn texture_label(this: Id, _: Sel) -> Id {
     read_texture(this, |state| {
         if state.label.is_empty() {
@@ -421,6 +487,9 @@ extern "C" fn texture_replace_slice(
     let Some(layout) = region_layout(&spec, region, level, bytes_per_row, bytes_per_image) else {
         return;
     };
+    if (bytes as usize).checked_add(layout.total_bytes).is_none() {
+        return;
+    }
     let slice_bytes = unsafe { std::slice::from_raw_parts(bytes, layout.total_bytes) };
     backend().upload_texture(
         handle,
@@ -432,6 +501,10 @@ extern "C" fn texture_replace_slice(
         layout.row_stride,
         layout.image_stride,
     );
+    if level == 0 {
+        linear_textures::replaced(this, region, slice_bytes, layout.row_stride);
+        surface_textures::replaced(this, region, slice_bytes, layout.row_stride);
+    }
 }
 
 extern "C" fn texture_get_bytes_two_dimensional(
@@ -464,7 +537,12 @@ extern "C" fn texture_get_bytes_slice(
     let Some(layout) = region_layout(&spec, region, level, bytes_per_row, bytes_per_image) else {
         return;
     };
+    if (output as usize).checked_add(layout.total_bytes).is_none() {
+        return;
+    }
     let destination = unsafe { std::slice::from_raw_parts_mut(output, layout.total_bytes) };
+    linear_textures::follow_texture(this);
+    surface_textures::follow_texture(this);
     backend().read_texture(
         handle,
         &spec,
@@ -475,189 +553,4 @@ extern "C" fn texture_get_bytes_slice(
         layout.row_stride,
         layout.image_stride,
     );
-}
-
-extern "C" fn texture_new_view_format(this: Id, _: Sel, pixel_format: usize) -> Id {
-    let Some((_, spec)) = texture_info(this) else {
-        return 0;
-    };
-    let whole = |length: usize| MetalRange { location: 0, length };
-    let layers = layer_count(&spec);
-    make_view(
-        this,
-        pixel_format,
-        spec.texture_type,
-        whole(spec.mipmap_level_count),
-        whole(layers),
-        OWN_CHANNELS,
-    )
-}
-
-extern "C" fn texture_new_view_full(
-    this: Id,
-    _: Sel,
-    pixel_format: usize,
-    texture_type: usize,
-    levels: MetalRange,
-    slices: MetalRange,
-) -> Id {
-    make_view(this, pixel_format, texture_type, levels, slices, OWN_CHANNELS)
-}
-
-extern "C" fn texture_new_view_channels(
-    this: Id,
-    _: Sel,
-    pixel_format: usize,
-    texture_type: usize,
-    levels: MetalRange,
-    slices: MetalRange,
-    channels: u32,
-) -> Id {
-    make_view(this, pixel_format, texture_type, levels, slices, channels.to_le_bytes())
-}
-
-extern "C" fn texture_channels(this: Id, _: Sel) -> u32 {
-    let channels = texture_info(this).map_or(OWN_CHANNELS, |(_, spec)| spec.channels);
-    u32::from_le_bytes(channels)
-}
-
-fn is_of_cubes(texture_type: usize) -> bool {
-    matches!(texture_type, TEXTURE_TYPE_CUBE | TEXTURE_TYPE_CUBE_ARRAY)
-}
-
-/// How many slices a texture has, as a game counts them: six for each cube.
-fn layer_count(spec: &TextureSpec) -> usize {
-    let faces = if is_of_cubes(spec.texture_type) { CUBE_FACES } else { 1 };
-    spec.array_length.max(1) * faces
-}
-
-/// A `+1` texture that shows some levels and slices of another, or 0 if it has no such ones.
-fn make_view(
-    parent: Id,
-    pixel_format: usize,
-    texture_type: usize,
-    levels: MetalRange,
-    slices: MetalRange,
-    channels: Channels,
-) -> Id {
-    let known = textures()
-        .lock()
-        .unwrap()
-        .get(&parent)
-        .map(|state| (state.device, state.handle, state.spec.clone(), state.framebuffer_only));
-    let Some((device, parent_handle, mut spec, framebuffer_only)) = known else {
-        return 0;
-    };
-    let inside = |range: MetalRange, count: usize| {
-        let end = range.location.checked_add(range.length);
-        range.length > 0 && end.is_some_and(|end| end <= count)
-    };
-    if !inside(levels, spec.mipmap_level_count) || !inside(slices, layer_count(&spec)) {
-        return 0;
-    }
-    let side = |full: usize| (full >> levels.location).max(1);
-    spec.width = side(spec.width);
-    spec.height = side(spec.height);
-    spec.depth = side(spec.depth);
-    spec.pixel_format = pixel_format;
-    spec.texture_type = texture_type;
-    spec.channels = channels_within(channels, spec.channels);
-    spec.mipmap_level_count = levels.length;
-    let is_cube = is_of_cubes(texture_type);
-    let whole = if texture_type == TEXTURE_TYPE_CUBE {
-        slices.length == CUBE_FACES
-    } else {
-        slices.length.is_multiple_of(CUBE_FACES)
-    };
-    if is_cube && !whole {
-        return 0;
-    }
-    spec.array_length = if is_cube {
-        slices.length / CUBE_FACES
-    } else {
-        slices.length
-    }
-    .max(1);
-    let place = ViewPlace {
-        parent: parent_handle,
-        level: levels.location,
-        slice: slices.location,
-    };
-    // Without a way to make views, showing the whole parent is still better than nothing.
-    let view = backend().create_view(&spec, place);
-    store_texture(TextureState {
-        device,
-        handle: view.unwrap_or(parent_handle),
-        spec,
-        owns_handle: view.is_some(),
-        framebuffer_only,
-        parent_texture: counted::retain(parent),
-        parent_level: levels.location,
-        parent_slice: slices.location,
-        buffer: 0,
-        buffer_offset: 0,
-        buffer_bytes_per_row: 0,
-        label: String::new(),
-    })
-}
-
-/// Where a region's pixels lie in the game's memory.
-struct RegionLayout {
-    row_stride: usize,
-    image_stride: usize,
-    total_bytes: usize,
-}
-
-/// Reports whether `region` is non-empty and lies inside mip `level` of the texture.
-pub(super) fn region_fits(spec: &TextureSpec, region: MetalRegion, level: usize) -> bool {
-    let format = pixel_format_info(spec.pixel_format);
-    let (origin, size) = (region.origin, region.size);
-    if level >= spec.mipmap_level_count || size.width == 0 || size.height == 0 || size.depth == 0 {
-        return false;
-    }
-    let side = |full: usize| (full >> level).max(1);
-    let inside = |start: usize, length: usize, limit: usize| start.checked_add(length).is_some_and(|end| end <= limit);
-    let across = side(spec.width).next_multiple_of(format.block_width);
-    let down = side(spec.height).next_multiple_of(format.block_height);
-    inside(origin.x, size.width, across)
-        && inside(origin.y, size.height, down)
-        && inside(origin.z, size.depth, side(spec.depth))
-}
-
-/// Lays out `region` in CPU memory, ending at the last pixel so nothing past it is touched.
-///
-/// Returns `None` for an empty region or one that does not fit the mip level.
-fn region_layout(
-    spec: &TextureSpec,
-    region: MetalRegion,
-    level: usize,
-    bytes_per_row: usize,
-    bytes_per_image: usize,
-) -> Option<RegionLayout> {
-    if !region_fits(spec, region, level) {
-        return None;
-    }
-    let format = pixel_format_info(spec.pixel_format);
-    let (width, height, depth) = (region.size.width, region.size.height, region.size.depth);
-    let rows = height.div_ceil(format.block_height);
-    let row_bytes = width.div_ceil(format.block_width) * format.bytes_per_block;
-    let row_stride = if bytes_per_row > 0 { bytes_per_row } else { row_bytes };
-    let image_stride = if bytes_per_image > 0 {
-        bytes_per_image
-    } else {
-        row_stride.checked_mul(rows)?
-    };
-    // PVRTC has no rows in memory: the whole image has a minimum size.
-    let total_bytes = match format.pvrtc_two_bits {
-        Some(two_bits) => pvrtc::size(width as u32, height as u32, two_bits),
-        None => image_stride
-            .checked_mul(depth - 1)?
-            .checked_add(row_stride.checked_mul(rows - 1)?)?
-            .checked_add(row_bytes.min(row_stride))?,
-    };
-    Some(RegionLayout {
-        row_stride,
-        image_stride,
-        total_bytes,
-    })
 }

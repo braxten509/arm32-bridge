@@ -27,10 +27,12 @@ use super::math::{
     MATRIX4_IDENTITY,
 };
 use super::node::{box_corners, expand_bounds};
+use super::program_draw::{resolve_custom_draw, DrawContext};
 use super::renderer::{scene_items, DrawItem, RenderOptions, SceneItems};
 use super::shading::{FogSettings, SHINE_HARDNESS};
 use super::shadows::{outlook_of, Outlook, Seen, Shadow};
 use super::surface_pictures::{Part, SurfacePicture, PARTS};
+use super::technique_draw::draw_with_technique;
 use super::texture::{SampledTexture, WRAP_BORDER, WRAP_MIRROR, WRAP_REPEAT};
 use crate::apple::graphics::metal::{
     self, Caster, ChipPicture, Covering, LampView, Layers, Manner, MeshBuffers, Shape, SolidDraw, SolidFrame,
@@ -69,6 +71,18 @@ pub(super) fn is_allowed() -> bool {
 
 /// Draws the scene into `target`; `false` when the chip cannot.
 pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipPicture, targets: &mut Targets) -> bool {
+    if options.technique != 0 {
+        let handled = draw_with_technique(options.technique, target, &mut |destination| {
+            draw_scene_pass(options, samples, destination, targets)
+        });
+        if handled {
+            return true;
+        }
+    }
+    draw_scene_pass(options, samples, target, targets)
+}
+
+fn draw_scene_pass(options: &RenderOptions, samples: usize, target: &ChipPicture, targets: &mut Targets) -> bool {
     let (background, picture) = resolve_background(options.background_property, options.fallback_clear_color);
     let mut draws = Vec::new();
     let items = if options.root_node == 0 {
@@ -76,14 +90,15 @@ pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipP
     } else {
         scene_items(options, target.width(), target.height())
     };
+    let context = DrawContext::from_frame(options, &items, target.width(), target.height());
     let background_picture = picture.is_some();
     match (&items.sky, picture) {
-        (Some((sky, to_target)), _) => add_item(sky, *to_target, &[], &mut draws),
+        (Some((sky, to_target)), _) => add_item(&context, sky, *to_target, &[], &mut draws),
         (None, Some(picture)) => draws.extend(backdrop(&picture, background)),
         (None, None) => {}
     }
     for item in &items.draws {
-        add_item(item, items.view_projection, &items.lights, &mut draws);
+        add_item(&context, item, items.view_projection, &items.lights, &mut draws);
     }
     let lamps = lamps_of(&items);
     forget_old_meshes();
@@ -323,10 +338,17 @@ fn backdrop(picture: &SampledTexture, color: [f32; 4]) -> Option<SolidDraw> {
         unseen: Unseen::Nothing,
         mirrored: false,
         has_holes: false,
+        custom: None,
     })
 }
 
-fn add_item(item: &DrawItem, view_projection: ScnMatrix4, lights: &[ResolvedLight], draws: &mut Vec<SolidDraw>) {
+fn add_item(
+    context: &DrawContext,
+    item: &DrawItem,
+    view_projection: ScnMatrix4,
+    lights: &[ResolvedLight],
+    draws: &mut Vec<SolidDraw>,
+) {
     let resolved = &item.materials;
     let wired = resolved.iter().any(|material| material.wireframe);
     let Some(kept) = chip_mesh(&item.mesh, wired) else {
@@ -361,6 +383,8 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, lights: &[ResolvedLigh
             };
             let strength = item.opacity * material.transparency;
             let covering = material.diffuse_texture.as_ref().and_then(covering_of);
+            let mixing = mixing_of(material.blend_mode);
+            let custom = resolve_custom_draw(context, item, material, mixing, &covering_of);
             draws.push(SolidDraw {
                 mesh: kept.buffers.clone(),
                 shape,
@@ -373,7 +397,7 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, lights: &[ResolvedLigh
                 covering,
                 layers: layers_of(material),
                 takes_shadows: way == WAY_LIT,
-                mixing: mixing_of(material.blend_mode),
+                mixing,
                 reads_depth: material.reads_depth,
                 writes_depth: material.writes_depth,
                 unseen: match material.cull_mode {
@@ -383,6 +407,7 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, lights: &[ResolvedLigh
                     _ => Unseen::Nothing,
                 },
                 mirrored: item.mirrored,
+                custom,
             });
         };
         if material.wireframe {

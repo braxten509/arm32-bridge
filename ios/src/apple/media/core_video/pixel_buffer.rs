@@ -78,7 +78,7 @@ pub struct PixelBuffer {
     /// Optional caller `(data, data_size)` for planar buffers.
     lent_data: (usize, usize),
     /// Retained backing `IOSurface` when created from or sharing an `IOSurface`.
-    surface: Id,
+    pub(super) surface: Id,
     locks: usize,
     /// Texture objects made from this buffer.
     pub(super) textures: Vec<Id>,
@@ -553,9 +553,13 @@ extern "C" fn pixel_buffer_unlock(object: Id, flags: u64) -> i32 {
     let mut guard = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.locks = guard.locks.saturating_sub(1);
     if flags & LOCK_READ_ONLY == 0 {
-        // The game may have written: textures made from it see the change.
+        // The game may have written: textures made from it (and any IOSurface Metal textures) see the change.
+        let surface = guard.surface;
         let textures = guard.textures.clone();
         drop(guard);
+        if surface != 0 {
+            let _ = io_surface::bump_seed(surface);
+        }
         let all_uploaded = textures.into_iter().fold(true, |all, texture| {
             let uploaded = metal_texture_cache::upload_texture(texture) || texture_cache::upload_texture(texture);
             uploaded && all

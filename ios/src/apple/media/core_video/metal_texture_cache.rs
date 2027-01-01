@@ -17,8 +17,8 @@ use std::sync::{Mutex, OnceLock};
 use super::lifetime::new_object;
 use super::pixel_buffer::{buffer_of, PixelBuffer, RETURN_INVALID_ARGUMENT, RETURN_SUCCESS};
 use crate::apple::graphics::metal::{
-    self, create_texture_with_spec, pixel_format_info, read_texture_region, upload_texture_region, MetalOrigin,
-    MetalRegion, MetalSize,
+    self, create_texture_for_surface, create_texture_with_spec, flush_surface, pixel_format_info, read_texture_region,
+    upload_texture_region, MetalOrigin, MetalRegion, MetalSize,
 };
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::Id;
@@ -131,8 +131,11 @@ pub(super) fn upload_texture(object: Id) -> bool {
     let Some(buffer) = buffer_of(buffer_id) else {
         return true;
     };
-    let (bytes, stride) = {
+    let (bytes, stride, is_surface) = {
         let guard = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.surface != 0 {
+            return true;
+        }
         let Some(plane_info) = guard.planes.get(plane).copied() else {
             return true;
         };
@@ -145,8 +148,9 @@ pub(super) fn upload_texture(object: Id) -> bool {
         if end > plane_slice.len() {
             return true;
         }
-        (plane_slice[..end].to_vec(), plane_info.stride)
+        (plane_slice[..end].to_vec(), plane_info.stride, false)
     };
+    let _ = is_surface;
     let region = MetalRegion {
         origin: MetalOrigin { x: 0, y: 0, z: 0 },
         size: MetalSize {
@@ -161,6 +165,10 @@ pub(super) fn upload_texture(object: Id) -> bool {
 
 /// Reads GPU-rendered pixels from every `CVMetalTexture` plane back into `buffer` before CPU access.
 pub(super) fn read_back(buffer: &mut PixelBuffer) {
+    if buffer.surface != 0 {
+        flush_surface(buffer.surface);
+        return;
+    }
     if buffer.textures.is_empty() {
         return;
     }
@@ -246,9 +254,9 @@ extern "C" fn cache_create_texture(
         return RETURN_INVALID_ARGUMENT;
     };
     let format_info = pixel_format_info(pixel_format);
-    let plane_fits = {
+    let (plane_fits, surface) = {
         let guard = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.planes.get(plane_index).is_some_and(|plane| {
+        let fits = guard.planes.get(plane_index).is_some_and(|plane| {
             let Some(row_bytes) = width.checked_mul(format_info.bytes_per_block) else {
                 return false;
             };
@@ -262,14 +270,19 @@ extern "C" fn cache_create_texture(
                 && guard
                     .plane_bytes(plane_index)
                     .is_some_and(|bytes| needed_bytes <= bytes.len())
-        })
+        });
+        (fits, guard.surface)
     };
     if !plane_fits {
         return RETURN_INVALID_ARGUMENT;
     }
 
     let spec = metal::texture_spec_2d(pixel_format, width, height);
-    let metal_texture = create_texture_with_spec(device, spec, false);
+    let metal_texture = if surface != 0 {
+        create_texture_for_surface(device, spec, surface, plane_index)
+    } else {
+        create_texture_with_spec(device, spec, false)
+    };
     if metal_texture == 0 {
         return RETURN_INVALID_ARGUMENT;
     }
@@ -292,7 +305,9 @@ extern "C" fn cache_create_texture(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .textures
         .push(wrapper);
-    upload_texture(wrapper);
+    if surface == 0 {
+        upload_texture(wrapper);
+    }
     unsafe { *out_texture = wrapper };
     RETURN_SUCCESS
 }

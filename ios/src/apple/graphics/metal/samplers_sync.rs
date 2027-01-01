@@ -16,12 +16,12 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, SamplerSpec};
-use super::buffers::{buffer_info, make_buffer_with_length};
-use super::constants::{pixel_format_info, STORAGE_MODE_PRIVATE};
+use super::buffers::{add_allocated_bytes, buffer_info, make_buffer_with_length, sub_allocated_bytes};
+use super::constants::STORAGE_MODE_PRIVATE;
 use super::descriptor_parts::allow_copies;
 use super::device_answers::set_resource_heap;
 use super::texture_descriptor::texture_descriptor_spec;
-use super::textures::{make_texture_from_descriptor, texture_info};
+use super::textures::{make_texture_from_descriptor, texture_byte_size, texture_info};
 use super::{alloc_tracked, argument_encoders, define_metal_class, define_usize_property};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
@@ -229,8 +229,11 @@ pub(super) fn make_heap(device: Id, descriptor: Id) -> Id {
             made: Vec::new(),
         },
     );
+    add_allocated_bytes(size);
     counted::track(object, |dead| {
-        heaps().lock().unwrap().remove(&dead);
+        if let Some(state) = heaps().lock().unwrap().remove(&dead) {
+            sub_allocated_bytes(state.size);
+        }
     });
     object
 }
@@ -444,16 +447,9 @@ const HEAP_ALIGNMENT_BYTES: usize = 256;
 
 fn heap_texture_bytes(descriptor: Id) -> usize {
     let spec = texture_descriptor_spec(descriptor);
-    let format = pixel_format_info(spec.pixel_format);
-    let blocks_x = spec.width.max(1).div_ceil(format.block_width);
-    let blocks_y = spec.height.max(1).div_ceil(format.block_height);
-    let base_bytes = blocks_x * blocks_y * spec.depth.max(1) * spec.array_length.max(1) * format.bytes_per_block;
-    let total = if spec.mipmap_level_count > 1 {
-        base_bytes + base_bytes / 2
-    } else {
-        base_bytes
-    };
-    total.max(HEAP_ALIGNMENT_BYTES).next_multiple_of(HEAP_ALIGNMENT_BYTES)
+    texture_byte_size(&spec)
+        .max(HEAP_ALIGNMENT_BYTES)
+        .next_multiple_of(HEAP_ALIGNMENT_BYTES)
 }
 
 extern "C" fn heap_new_buffer(this: Id, _: Sel, length: usize, options: usize) -> Id {

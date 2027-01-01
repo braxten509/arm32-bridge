@@ -10,7 +10,7 @@
 /// How many lights `Frame` has room for.
 pub(crate) const MOST_LIGHTS: usize = 16;
 
-const SHADERS: &str = "
+pub(super) const SHADERS: &str = "
 #include <metal_stdlib>
 using namespace metal;
 struct Light {
@@ -317,7 +317,7 @@ fragment float4 solid_color(Point point [[stage_in]], bool from_front [[front_fa
 /// The place of the first lamp's picture among the pictures of `solid_color`.
 pub(super) const FIRST_LAMP: usize = 10;
 
-const LAMP_NUMBERS: &str = "
+pub(super) const LAMP_NUMBERS: &str = "
 struct Lamps {
     float4x4 from_world[3];
     float4 look[3];   // how far out of the surface and how much nearer to look, and how far apart
@@ -325,13 +325,13 @@ struct Lamps {
 };
 ";
 
-const LAMP_START: &str = "
+pub(super) const LAMP_START: &str = "
     float3 outward = point.normal / max(length(point.normal), 0.000001);
     outward = from_front || look.own_light.w < 0.5 ? outward : -outward;
 ";
 
 /// Finds how much of one lamp's light gets to a spot, from nine places around it.
-const LAMP_STEPS: &str = "
+pub(super) const LAMP_STEPS: &str = "
     if (look.way.x < 0.5) {
         float distance = (lamps.from_world[LAMP] * float4(point.world, 1.0)).w;
         float3 near_spot = point.world + outward * (lamps.look[LAMP].x * distance);
@@ -370,7 +370,7 @@ vertex Point lamp_corner(Corner corner [[stage_in]], constant float4x4& to_lamp 
 }
 ";
 
-const LAYER_HELPERS: &str = "
+pub(super) const LAYER_HELPERS: &str = "
 static float2 spot_on(constant Layers& layers, int part, float4 raw_spots) {
     float3 from = float3(layers.lines[part * 3].w > 1.5 ? raw_spots.zw : raw_spots.xy, 1.0);
     return float2(dot(layers.lines[part * 3].xyz, from), dot(layers.lines[part * 3 + 1].xyz, from));
@@ -391,7 +391,7 @@ static float3 flat_side(float3 side, float3 normal) {
 }
 ";
 
-const LAYER_INPUTS: &str = ", constant Layers& layers [[buffer(3)]],
+pub(super) const LAYER_INPUTS: &str = ", constant Layers& layers [[buffer(3)]],
                      texture2d<float> multiplied [[texture(1)]], sampler multiplied_reading [[sampler(1)]],
                      texture2d<float> clear [[texture(2)]], sampler clear_reading [[sampler(2)]],
                      texture2d<float> shiny [[texture(3)]], sampler shiny_reading [[sampler(3)]],
@@ -402,7 +402,7 @@ const LAYER_INPUTS: &str = ", constant Layers& layers [[buffer(3)]],
                      texture2d<float> bumps [[texture(8)]], sampler bumps_reading [[sampler(8)]],
                      texture2d<float> around [[texture(9)]], sampler around_reading [[sampler(9)]]";
 
-const LAYER_STEPS: &str = "
+pub(super) const LAYER_STEPS: &str = "
     float4 raw_spots = point.raw_spots;
     // Whether a part has a picture is the same for all spots, so that it can be read inside the condition.
     if (is_there(layers, 0)) {

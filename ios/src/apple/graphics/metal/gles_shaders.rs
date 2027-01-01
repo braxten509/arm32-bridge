@@ -32,6 +32,7 @@ const SHADER_LOG_BYTES: usize = 2048;
 const SMALLEST_BLOCK: u32 = 16;
 const OLD_VERSION_LINE: &str = "#version 300 es";
 const NEW_VERSION_LINE: &str = "#version 310 es";
+const HIGHEST_VERSION_LINE: &str = "#version 320 es";
 const MINIMAL_FRAGMENT_GLSL: &str = "#version 300 es\nprecision mediump float;\nvoid main() {}\n";
 const CLIP_PLANES_LINE: &str = "out highp float gl_ClipDistance[";
 const CLIP_EXTENSION: &str = "GL_EXT_clip_cull_distance";
@@ -122,7 +123,7 @@ pub(super) fn build_render_pipeline(
     version: (i32, i32),
     limits: UnitLimits,
 ) -> Result<CompiledRenderPipeline, String> {
-    build_render_pipeline_inner(spec, version, limits, false)
+    build_render_pipeline_inner(spec, version, limits, false, None)
 }
 
 /// Compiles, links, and enforces exact image-unit limits for a format-specific render pipeline.
@@ -131,14 +132,38 @@ pub(super) fn build_render_pipeline_exact(
     version: (i32, i32),
     limits: UnitLimits,
 ) -> Result<CompiledRenderPipeline, String> {
-    build_render_pipeline_inner(spec, version, limits, true)
+    build_render_pipeline_inner(spec, version, limits, true, None)
 }
+
+/// Compiles a counting-visibility variant of `spec` by applying `inject_counter` to the preprocessed
+/// fragment GLSL before linking, returning `None` if counting cannot be injected safely.
+pub(super) fn build_counting_render_pipeline<Output>(
+    spec: &RenderPipelineSpec,
+    version: (i32, i32),
+    limits: UnitLimits,
+    use_es32: bool,
+    inject_counter: impl FnOnce(&mut String, u32, u32) -> Option<Output>,
+) -> Option<(CompiledRenderPipeline, Output)> {
+    let mut injected = None;
+    let mut callback = Some(inject_counter);
+    let mut hook = |fragment: &mut String, vertex_ssbos: u32, fragment_ssbos: u32| -> bool {
+        if let Some(work) = callback.take() {
+            injected = work(fragment, vertex_ssbos, fragment_ssbos);
+        }
+        injected.is_some()
+    };
+    let compiled = build_render_pipeline_inner(spec, version, limits, true, Some((use_es32, &mut hook))).ok()?;
+    Some((compiled, injected?))
+}
+
+type CounterHook<'a> = (bool, &'a mut dyn FnMut(&mut String, u32, u32) -> bool);
 
 fn build_render_pipeline_inner(
     spec: &RenderPipelineSpec,
     version: (i32, i32),
     limits: UnitLimits,
     exact_formats: bool,
+    counter_hook: Option<CounterHook<'_>>,
 ) -> Result<CompiledRenderPipeline, String> {
     let mut vertex_source = rewrite_vertex_y_flip(&spec.vertex_function.glsl_source);
     // The flipped picture turns points over too: Metal counts their `y` from the top.
@@ -148,9 +173,18 @@ fn build_render_pipeline_inner(
         .map(|function| function.glsl_source.as_str())
         .unwrap_or(MINIMAL_FRAGMENT_GLSL);
     let mut fragment_source = replace_names(written, &[("gl_PointCoord", FLIPPED_POINT_COORD)]);
-    if version >= (3, 1) {
+    let target_version = if counter_hook.as_ref().is_some_and(|(es32, _)| *es32) {
+        Some(HIGHEST_VERSION_LINE)
+    } else if version >= (3, 1) {
+        Some(NEW_VERSION_LINE)
+    } else {
+        None
+    };
+    if let Some(line) = target_version {
         for source in [&mut vertex_source, &mut fragment_source] {
-            *source = source.replacen(OLD_VERSION_LINE, NEW_VERSION_LINE, 1);
+            *source = source
+                .replacen(OLD_VERSION_LINE, line, 1)
+                .replacen(NEW_VERSION_LINE, line, 1);
         }
     }
     let clip_planes = clip_planes(&mut vertex_source);
@@ -159,6 +193,12 @@ fn build_render_pipeline_inner(
     let vertex_storage_count = count_storage_blocks(&vertex_source);
     if vertex_storage_count > 0 {
         fragment_source = shift_storage_bindings(&fragment_source, vertex_storage_count);
+    }
+    if let Some((_, inject)) = counter_hook {
+        let fragment_storage_count = count_storage_blocks(&fragment_source);
+        if !inject(&mut fragment_source, vertex_storage_count, fragment_storage_count) {
+            return Err("counting visibility injection declined".to_string());
+        }
     }
     let writes_layer = vertex_source.contains(TARGET_LAYER);
     let writes_viewport = vertex_source.contains(TARGET_VIEWPORT);
@@ -247,6 +287,7 @@ fn build_render_pipeline_inner(
         } else {
             RenderImages::of(spec, version, limits, default_fits_images)
         },
+        counting_spec: (!exact_formats && program != 0).then(|| Box::new(spec.clone())),
     })
 }
 

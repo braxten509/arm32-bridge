@@ -38,6 +38,7 @@ mod gles_compile_pool;
 mod gles_compute;
 mod gles_context;
 mod gles_corners;
+mod gles_depth_resolve;
 mod gles_draw;
 mod gles_draw_layers;
 mod gles_framebuffers;
@@ -62,11 +63,14 @@ mod gles_visibility;
 mod handlers;
 mod indirect_commands;
 mod lamp_pictures;
+pub(crate) mod layer_frames;
+mod layer_pool;
 mod libraries;
 mod linear_textures;
 mod mesh_kit;
 mod metal_layer;
 mod metal_view;
+mod metal_view_pass;
 mod newer;
 mod pass_descriptors;
 mod pass_samples;
@@ -77,14 +81,20 @@ mod reflection;
 mod render_bindings;
 mod render_encoder;
 mod samplers_sync;
+mod solid_custom;
 mod solid_meshes;
+mod solid_modifiers;
 mod solid_shaders;
 mod stage_input;
+mod surface_textures;
+mod surface_writes;
 mod tessellation;
 mod texture_descriptor;
 mod texture_files;
 mod texture_loader;
+mod texture_views;
 mod textures;
+mod transfer_layout;
 mod view_frames;
 mod vulkan_backend;
 mod vulkan_bindings;
@@ -128,6 +138,9 @@ pub(crate) use chip_pictures::{
 };
 pub(crate) use constants::pixel_format_info;
 pub(crate) use device::system_default_device;
+pub(crate) use layer_frames::HeldLayerFrame;
+pub(crate) use libraries::function_from_library;
+pub(crate) use metal_layer::{notify_surface_available, notify_surface_lost, wake_layer_waiters};
 
 /// Runs `work` on the CPU once the GPU work of `command_buffer` has run.
 pub(crate) fn run_after_commands(command_buffer: Id, work: impl FnOnce() + Send + 'static) {
@@ -192,11 +205,19 @@ pub(crate) use flat_pictures::{draw_passes, Cut, Filling, FlatPass, FlatPiece, F
 pub(crate) use lamp_pictures::{Caster, LampView, MOST_LAMPS};
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
 pub(crate) use render_encoder::pass_size;
+pub(crate) use solid_custom::{
+    make_target_picture, program_pipeline, run_quad_pass, CustomDraw, TextureSource, MODIFIER_ARGS_SLOT,
+};
 pub(crate) use solid_meshes::{
     draw_solid, Covering, Layers, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Unseen, CORNER_NUMBERS,
 };
+pub(crate) use solid_modifiers::ShaderModifiers;
 pub(crate) use solid_shaders::MOST_LIGHTS;
-pub(crate) use textures::{create_texture_with_spec, read_texture_region, upload_texture_region};
+pub(crate) use surface_textures::{flush_surface, flush_surface_plane};
+pub(crate) use textures::{
+    create_texture_for_surface, create_texture_with_spec, read_texture_region, texture_handle_and_type,
+    upload_texture_region,
+};
 pub(crate) use view_frames::{forget_view, owned_picture, present_view, ViewFrame};
 
 const METAL_INSTANCE_SIZE: usize = 8;

@@ -32,6 +32,65 @@ pub fn picture_area(window_width: i32, window_height: i32) -> (i32, i32, i32, i3
     (x, y, x + width, y + height)
 }
 
+/// Captures a top-down RGBA bitmap from `renderbuffer` on the current context for in-order compositing.
+pub(super) fn capture_renderbuffer_bitmap(
+    state: &mut super::context::State,
+    renderbuffer: u32,
+    drawable: &std::sync::Arc<super::drawables::Drawable>,
+    opaque: bool,
+) -> drawing::Bitmap {
+    let (width, height) = drawable.size;
+    let pixels = unsafe {
+        if state.present_framebuffer == 0 {
+            opengl::glGenFramebuffers(1, &mut state.present_framebuffer);
+        }
+        let binding = if state.es1 {
+            opengl::es1::FRAMEBUFFER_BINDING
+        } else {
+            opengl::READ_FRAMEBUFFER_BINDING
+        };
+        let target = if state.es1 {
+            opengl::FRAMEBUFFER
+        } else {
+            opengl::READ_FRAMEBUFFER
+        };
+        let mut previous = 0;
+        opengl::glGetIntegerv(binding, &mut previous);
+        opengl::glBindFramebuffer(target, state.present_framebuffer);
+        if state.present_source != renderbuffer
+            || !std::ptr::eq(state.present_storage.as_ptr(), std::sync::Arc::as_ptr(drawable))
+        {
+            opengl::glFramebufferRenderbuffer(target, opengl::COLOR_ATTACHMENT0, opengl::RENDERBUFFER, renderbuffer);
+            state.present_source = renderbuffer;
+            state.present_storage = std::sync::Arc::downgrade(drawable);
+        }
+        let pixels = read_pixels(width, height, state.es1);
+        opengl::glBindFramebuffer(target, previous as u32);
+        pixels
+    };
+    let (width, height) = (width.max(1) as usize, height.max(1) as usize);
+    let row_bytes = width * RGBA_BYTES_PER_PIXEL;
+    let mut top_down = vec![0u8; height * row_bytes];
+    for row in 0..height {
+        let source_row = (height - 1 - row) * row_bytes;
+        top_down[row * row_bytes..(row + 1) * row_bytes].copy_from_slice(&pixels[source_row..source_row + row_bytes]);
+    }
+    if opaque {
+        for pixel in top_down.chunks_exact_mut(RGBA_BYTES_PER_PIXEL) {
+            pixel[3] = OPAQUE_ALPHA;
+        }
+    }
+    drawing::Bitmap {
+        width,
+        height,
+        bits_per_pixel: BITS_PER_RGBA_PIXEL,
+        bytes_per_row: row_bytes,
+        info: drawing::PREMULTIPLIED_LAST,
+        space: drawing::Space::Rgb,
+        data: top_down,
+    }
+}
+
 /// Captures a `CGImage` of the last frame presented by `layer` on the current thread.
 ///
 /// Looks up `layer`'s context and binds its present framebuffer for reading, flipping GL's

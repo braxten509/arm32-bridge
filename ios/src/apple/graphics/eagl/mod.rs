@@ -45,7 +45,7 @@ pub use display::{
 };
 pub(crate) use display::{shared_egl, SharedEgl};
 pub(crate) use drawables::{delete_renderbuffers, replace_storage};
-pub(crate) use present::{begin_metal_frame, finish_metal_frame};
+pub(crate) use present::{begin_metal_frame, expire_hidden_frame_layer, finish_metal_frame};
 pub use present::{frames_shown, show_waiting_frame, shown_frame_layer};
 pub(crate) use window::{detach_window_for_metal, window_for_present};
 

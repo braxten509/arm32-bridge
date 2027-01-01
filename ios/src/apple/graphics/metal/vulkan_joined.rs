@@ -11,7 +11,11 @@
 
 use ash::vk;
 
-use super::backend::TextureSpec;
+use super::backend::{RenderAttachmentSpec, RenderPassSpec, TextureSpec};
+use super::constants::{
+    LOAD_ACTION_LOAD, STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE,
+    STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE,
+};
 use super::vulkan_backend::State;
 use super::vulkan_formats::stored;
 use super::vulkan_helpers::{DepthWords, Job};
@@ -56,6 +60,202 @@ pub(super) struct Joined {
     pub(super) resolve: u64,
 }
 
+/// Builds a `Side` from a render pass attachment's texture handle, mip level, and slice.
+pub(super) fn side_of(target: &RenderAttachmentSpec) -> Side {
+    Side {
+        handle: target.texture_handle,
+        level: target.level,
+        slice: target.slice,
+    }
+}
+
+/// Reports whether `target` resolves multisampled data in a pass with `samples > 1`.
+pub(super) fn resolves_attachment(samples: u32, target: &RenderAttachmentSpec) -> bool {
+    samples > 1
+        && target.resolve_handle.is_some()
+        && matches!(
+            target.store_action,
+            STORE_ACTION_MULTISAMPLE_RESOLVE | STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE
+        )
+}
+
+/// Plans a single-sample intermediate resolve target when depth and stencil resolve differently.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_split_plan(
+    state: &State,
+    pass: &RenderPassSpec,
+    deep_format: vk::Format,
+    has_depth: bool,
+    has_stencil: bool,
+    width: u32,
+    height: u32,
+    layers: u32,
+    samples: u32,
+) -> Option<(JoinedKey, usize)> {
+    let depth_resolve = pass
+        .depth_attachment
+        .as_ref()
+        .filter(|_| has_depth)
+        .filter(|target| resolves_attachment(samples, target));
+    let stencil_resolve = pass
+        .stencil_attachment
+        .as_ref()
+        .filter(|_| has_stencil)
+        .filter(|target| resolves_attachment(samples, target));
+    let resolve_place = |target: &RenderAttachmentSpec| -> Option<(u64, u32, u32, vk::Format)> {
+        let handle = target.resolve_handle?;
+        let texture = state.textures.get(&handle)?;
+        Some((
+            texture.picture,
+            texture.base_level + target.resolve_level as u32,
+            texture.base_layer + target.resolve_slice as u32,
+            texture.format,
+        ))
+    };
+    let needs_intermediate = match (depth_resolve, stencil_resolve) {
+        (Some(first), Some(second)) => {
+            let first_place = resolve_place(first);
+            let second_place = resolve_place(second);
+            first_place != second_place || first_place.is_none_or(|(_, _, _, format)| format != deep_format)
+        }
+        (Some(single), None) | (None, Some(single)) => {
+            resolve_place(single).is_none_or(|(_, _, _, format)| format != deep_format)
+        }
+        (None, None) => false,
+    };
+    if !needs_intermediate {
+        return None;
+    }
+    let source_spec = if has_depth {
+        pass.depth_attachment.as_ref()?
+    } else {
+        pass.stencil_attachment.as_ref()?
+    };
+    let source_pixel_format = state.textures.get(&source_spec.texture_handle)?.spec.pixel_format;
+    let source_side = side_of(source_spec);
+    Some((
+        JoinedKey {
+            depth: source_side,
+            stencil: source_side,
+            width,
+            height,
+            layers,
+            samples,
+        },
+        source_pixel_format,
+    ))
+}
+
+/// Prepares joined or split-resolve depth/stencil textures before the render pass begins.
+pub(super) fn fill_joined_targets(
+    state: &mut State,
+    pass: &RenderPassSpec,
+    samples: u32,
+    apart: Option<JoinedKey>,
+    resolve_split: Option<(JoinedKey, usize)>,
+    joined: &mut Joined,
+) -> Result<(), String> {
+    if let Some((key, pixel_format)) = resolve_split {
+        joined.resolve = state.resolve_intermediate(&key, pixel_format)?;
+        return Ok(());
+    }
+    let Some(key) = apart else {
+        return Ok(());
+    };
+    let depth = pass.depth_attachment.as_ref();
+    let stencil = pass.stencil_attachment.as_ref();
+    let resolving = [depth, stencil]
+        .into_iter()
+        .flatten()
+        .any(|target| resolves_attachment(samples, target));
+    *joined = state.joined(&key, resolving)?;
+    if samples > 1 {
+        return Ok(());
+    }
+    let joined_side = Side {
+        handle: joined.texture,
+        level: 0,
+        slice: 0,
+    };
+    for (target, is_stencil) in [(depth, false), (stencil, true)] {
+        if let Some(target) = target.filter(|target| target.load_action == LOAD_ACTION_LOAD) {
+            carry(state, side_of(target), joined_side, is_stencil, &key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies stored or resolved aspects out of joined or intermediate depth/stencil targets.
+pub(super) fn empty_joined_targets(
+    state: &mut State,
+    pass: &RenderPassSpec,
+    samples: u32,
+    apart: Option<JoinedKey>,
+    resolve_split: Option<(JoinedKey, usize)>,
+    joined: Joined,
+) -> Result<(), String> {
+    let targets = [
+        (pass.depth_attachment.as_ref(), false),
+        (pass.stencil_attachment.as_ref(), true),
+    ];
+    if let Some((key, _)) = resolve_split {
+        for (target, is_stencil) in targets {
+            let Some(target) = target else {
+                continue;
+            };
+            if let (true, Some(handle)) = (resolves_attachment(samples, target), target.resolve_handle) {
+                let from = Side {
+                    handle: joined.resolve,
+                    level: 0,
+                    slice: 0,
+                };
+                let into = Side {
+                    handle,
+                    level: target.resolve_level,
+                    slice: target.resolve_slice,
+                };
+                carry(state, from, into, is_stencil, &key)?;
+            }
+        }
+        return Ok(());
+    }
+    let Some(key) = apart else {
+        return Ok(());
+    };
+    for (target, is_stencil) in targets {
+        let Some(target) = target else {
+            continue;
+        };
+        let kept = matches!(target.store_action, STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE)
+            || !matches!(
+                target.store_action,
+                STORE_ACTION_DONT_CARE | STORE_ACTION_MULTISAMPLE_RESOLVE
+            );
+        if kept && samples == 1 {
+            let joined_side = Side {
+                handle: joined.texture,
+                level: 0,
+                slice: 0,
+            };
+            carry(state, joined_side, side_of(target), is_stencil, &key)?;
+        }
+        if let (true, Some(handle)) = (resolves_attachment(samples, target), target.resolve_handle) {
+            let from = Side {
+                handle: joined.resolve,
+                level: 0,
+                slice: 0,
+            };
+            let into = Side {
+                handle,
+                level: target.resolve_level,
+                slice: target.resolve_slice,
+            };
+            carry(state, from, into, is_stencil, &key)?;
+        }
+    }
+    Ok(())
+}
+
 /// The Metal pixel format the joined picture has on this chip.
 pub(super) fn joined_format(device: &Device) -> usize {
     let attachable = stored(device, DEPTH32_FLOAT_STENCIL8).is_some_and(|kept| {
@@ -82,6 +282,32 @@ impl State {
         }
         self.joined.insert(*key, found);
         Ok(found)
+    }
+
+    /// Creates or reuses a single-sample intermediate resolve texture matching `pixel_format`.
+    pub(super) fn resolve_intermediate(&mut self, key: &JoinedKey, pixel_format: usize) -> Result<u64, String> {
+        let mut found = self.joined.get(key).copied().unwrap_or_default();
+        if found.resolve == 0 {
+            let layered = key.layers > 1;
+            let spec = TextureSpec {
+                texture_type: if layered {
+                    TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY
+                } else {
+                    TEXTURE_TYPE_TWO_DIMENSIONAL
+                },
+                pixel_format,
+                width: key.width as usize,
+                height: key.height as usize,
+                sample_count: 1,
+                array_length: key.layers as usize,
+                storage_mode: STORAGE_MODE_PRIVATE,
+                usage: USAGE_RENDER_TARGET,
+                ..TextureSpec::default()
+            };
+            found.resolve = self.make_texture(&spec)?;
+            self.joined.insert(*key, found);
+        }
+        Ok(found.resolve)
     }
 
     fn make_joined(&mut self, key: &JoinedKey, samples: u32) -> Result<u64, String> {

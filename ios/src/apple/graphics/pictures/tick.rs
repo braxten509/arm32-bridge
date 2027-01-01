@@ -34,7 +34,7 @@ use super::verify::{
     always_changing, anim_log, checked_against_full, commit_needed, first_differing_line, full_pictures, log_animated,
     log_not_skipped, mark_committed, shows_differently, verify_pictures, LAST_KEY,
 };
-use super::walk::frames;
+use super::walk::{finish_gpu_walk, frames};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::{animation, drawing, eagl, layers, metal};
 use crate::apple_objects::runtime::Id;
@@ -179,8 +179,10 @@ pub fn tick() {
         DRAW_SOON.store(true, Ordering::Relaxed);
     }
     keep_reusable(&nodes);
-    let gl_amount = gl_shown(&nodes, eagl::shown_frame_layer(), doors::video_showing());
     let (first, waiting) = first_frame(&nodes);
+    let (direct_gpu, composited_gpu) = finish_gpu_walk();
+    metal::layer_frames::update_screen_layers(direct_gpu, &composited_gpu);
+    let gl_amount = gl_shown(&nodes, eagl::shown_frame_layer(), doors::video_showing());
     static HOLDING: Mutex<Option<Instant>> = Mutex::new(None);
     if hold_list(
         waiting,

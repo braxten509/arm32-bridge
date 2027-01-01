@@ -43,7 +43,7 @@ use super::gles_symbols::{
 };
 use super::gles_uniforms::bind_uniform_block;
 use super::gles_views::{refresh, written};
-use super::gles_visibility::write_answers;
+use super::gles_visibility::{begin_counting_draw, write_answers};
 use super::{MetalScissorRect, MetalViewport};
 use crate::apple::graphics::metal_shaders::ShaderStage;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -58,6 +58,8 @@ const GL_UNSIGNED_INT: Enum = 0x1405;
 pub(super) struct PassBindings {
     settings: Settings,
     pub(super) pipeline_handle: u64,
+    /// OpenGL program currently bound on the context during this pass (`0` = none).
+    active_program: u32,
     depth_stencil: DepthStencilSpec,
     stencil_front_ref: u32,
     stencil_back_ref: u32,
@@ -70,7 +72,8 @@ pub(super) struct PassBindings {
     pub(super) viewports: Vec<MetalViewport>,
     pub(super) scissors: Vec<MetalScissorRect>,
     pub(super) scissor_enabled: bool,
-    sample_positions: [[f32; 4]; 16],
+    pub(super) sample_positions: [[f32; 4]; 16],
+    pub(super) pass_samples: usize,
     pub(super) lines: bool,
     vertex_strides: HashMap<usize, usize>,
     /// The textures that draws wrote into.
@@ -79,9 +82,20 @@ pub(super) struct PassBindings {
 
 impl PassBindings {
     fn new(pass: &RenderPassSpec, sample_positions: [[f32; 4]; 16]) -> Self {
+        let pass_samples = pass
+            .color_attachments
+            .iter()
+            .flatten()
+            .chain(&pass.depth_attachment)
+            .chain(&pass.stencil_attachment)
+            .map(|attachment| attachment.texture_spec.sample_count)
+            .max()
+            .unwrap_or(1)
+            .max(1);
         Self {
             settings: Settings::new(pass.width, pass.height),
             pipeline_handle: 0,
+            active_program: 0,
             depth_stencil: DepthStencilSpec::default(),
             stencil_front_ref: 0,
             stencil_back_ref: 0,
@@ -100,6 +114,7 @@ impl PassBindings {
             scissors: Vec::new(),
             scissor_enabled: false,
             sample_positions,
+            pass_samples,
             lines: false,
             vertex_strides: HashMap::new(),
             written_textures: Vec::new(),
@@ -117,7 +132,13 @@ pub(super) fn execute_render_pass(
     let color = pass.color_attachments.iter().flatten();
     let others = pass.depth_attachment.iter().chain(&pass.stencil_attachment);
     let targets: Vec<u64> = color.chain(others).map(|target| target.texture_handle).collect();
-    let resolved = pass.color_attachments.iter().flatten().filter_map(resolve_target);
+    let resolved = pass
+        .color_attachments
+        .iter()
+        .flatten()
+        .chain(&pass.depth_attachment)
+        .chain(&pass.stencil_attachment)
+        .filter_map(resolve_target);
     let changed: Vec<u64> = targets.into_iter().chain(resolved).collect();
     for &target in &changed {
         refresh(state, target);
@@ -189,17 +210,24 @@ pub(super) fn update_buffer_offset(map: &mut HashMap<usize, BoundBuffer>, index:
 }
 
 fn reset_pass_gl_state(state: &GlesState, pass: &RenderPassSpec) {
+    state.draw_abilities.use_clip_planes(0);
+    state.draw_abilities.clamp_depth(false);
     unsafe {
         opengl::glViewport(0, 0, pass.width as i32, pass.height as i32);
         glDepthRangef(0.0, 1.0);
         opengl::glDisable(opengl::SCISSOR_TEST);
         opengl::glDisable(opengl::CULL_FACE);
+        glCullFace(GL_BACK);
         glFrontFace(GL_CCW);
         opengl::glDisable(opengl::DEPTH_TEST);
         glDepthMask(0);
         opengl::glDisable(opengl::STENCIL_TEST);
         opengl::glDisable(opengl::POLYGON_OFFSET_FILL);
         opengl::glDisable(opengl::RASTERIZER_DISCARD);
+        opengl::glDisable(opengl::SAMPLE_ALPHA_TO_COVERAGE);
+        opengl::glDisable(opengl::BLEND);
+        opengl::glColorMask(1, 1, 1, 1);
+        glBlendColor(0.0, 0.0, 0.0, 0.0);
         // Metal always restarts a strip at the largest index.
         opengl::glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         opengl::glBindVertexArray(state.draw_vao);
@@ -218,9 +246,15 @@ fn apply_group(
         apply_render_action(state, pass, bindings, action)?;
     }
     let changed = std::mem::replace(bindings, before);
+    bindings.active_program = changed.active_program;
     if changed.settings.changes != bindings.settings.changes {
+        let was_scissor_enabled = bindings.scissor_enabled;
         for action in bindings.settings.again() {
             apply_render_action(state, pass, bindings, &action)?;
+        }
+        bindings.scissor_enabled = was_scissor_enabled;
+        if !was_scissor_enabled {
+            unsafe { opengl::glDisable(opengl::SCISSOR_TEST) };
         }
     }
     apply_render_action(
@@ -246,8 +280,9 @@ fn apply_render_action(
         RenderAction::SetPipeline(handle) => {
             bindings.pipeline_handle = *handle;
             if let Some(pipeline) = state.render_pipelines.get(handle) {
-                if pipeline.program != 0 {
+                if pipeline.program != 0 && bindings.active_program != pipeline.program {
                     unsafe { opengl::glUseProgram(pipeline.program) };
+                    bindings.active_program = pipeline.program;
                 }
                 apply_blend_states(&state.draw_abilities, &pipeline.color_attachments);
                 state.draw_abilities.use_clip_planes(pipeline.clip_planes);
@@ -317,7 +352,11 @@ fn apply_render_action(
             clamp,
         } => state.draw_abilities.set_depth_bias(*bias, *slope_scale, *clamp),
         RenderAction::SetDepthClamp(wanted) => state.draw_abilities.clamp_depth(*wanted),
-        RenderAction::SetVisibility(target) => state.visibility.begin(*target),
+        RenderAction::SetVisibility(target) => {
+            let version = (state.gles_major, state.gles_minor);
+            let alignment = state.compute_limits.storage_alignment();
+            state.visibility.begin(*target, version, alignment);
+        }
         RenderAction::SetBlendColor(color) => unsafe {
             glBlendColor(color[0], color[1], color[2], color[3]);
         },
@@ -400,6 +439,7 @@ fn apply_render_action(
                     },
                 );
                 note_draw_shader_writes(state, &pipeline);
+                state.visibility.end_draw();
             }
         }
         RenderAction::DrawIndexedPrimitives {
@@ -444,8 +484,12 @@ fn apply_render_action(
             unsafe {
                 opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.framebuffers.current);
                 opengl::glBindVertexArray(state.draw_vao);
+                bindings.active_program = 0;
                 if let Some(pipeline) = state.render_pipelines.get(&bindings.pipeline_handle) {
-                    opengl::glUseProgram(pipeline.program);
+                    if pipeline.program != 0 {
+                        opengl::glUseProgram(pipeline.program);
+                        bindings.active_program = pipeline.program;
+                    }
                 }
             }
         }
@@ -492,9 +536,17 @@ pub(super) fn prepare_draw(
         } else if pipeline.program == 0 {
             return None;
         }
-        unsafe { opengl::glUseProgram(pipeline.program) };
     } else if pipeline.program == 0 {
         return None;
+    }
+    if state.visibility.is_shader_counting() {
+        if let Some(counting) = begin_counting_draw(state, bindings.pipeline_handle, &pipeline, bindings.pass_samples) {
+            pipeline = counting;
+        }
+    }
+    if bindings.active_program != pipeline.program {
+        unsafe { opengl::glUseProgram(pipeline.program) };
+        bindings.active_program = pipeline.program;
     }
 
     sync_draw_barriers(state, &pipeline);

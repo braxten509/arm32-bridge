@@ -13,11 +13,11 @@ use std::collections::VecDeque;
 
 use super::super::backend::{backend, PresentRequest, RecordedCommand};
 use super::super::buffers::{sync_buffer_from_gpu, sync_buffers_to_gpu};
-use super::super::command_order::run_in_order;
+use super::super::command_order::{run_in_order, PresentOutcome};
 use super::super::constants::{COMMAND_STATUS_COMPLETED, COMMAND_STATUS_ERROR, COMMAND_STATUS_SCHEDULED};
 use super::super::handlers::{self, When};
-use super::super::metal_layer::drawable_mark_presented;
-use super::super::{events, linear_textures, newer::waiting};
+use super::super::metal_layer::{drawable_mark_presented, mark_drawables_finishing};
+use super::super::{events, layer_frames, linear_textures, newer::waiting, surface_textures};
 use super::{command_buffers, execution_error, nanoseconds_now, ChipPicture};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
@@ -162,10 +162,26 @@ pub(in crate::apple::graphics::metal) fn run_committed(this: Id) {
     let written_only = turn.sync_out.iter().filter(|&id| !turn.sync_in.contains(id));
     sync_buffers_to_gpu(turn.sync_in.iter().chain(written_only).copied());
     linear_textures::follow();
-    let result = if turn.failed {
-        Ok(())
+    surface_textures::follow();
+    if turn.last && !turn.failed {
+        // Nothing can hold these presents back any more, unless one is composited and waits for a
+        // `CATransaction`.
+        let shown_now = turn.drawables.iter().zip(&turn.presents);
+        mark_drawables_finishing(
+            shown_now
+                .filter(|(_, request)| {
+                    request.transaction_id.is_none() || !layer_frames::should_composite(request.layer)
+                })
+                .map(|(&drawable, _)| drawable),
+        );
+    }
+    let (result, presented_outcomes) = if turn.failed {
+        (Ok(()), Vec::new())
     } else {
-        run_in_order(&turn.piece.commands, &turn.presents)
+        match run_in_order(&turn.piece.commands, &turn.presents, &turn.drawables) {
+            Ok(outcomes) => (Ok(()), outcomes),
+            Err(message) => (Err(message), Vec::new()),
+        }
     };
     // The chip may still be working: whatever tells the game so waits for this mark.
     let mark = backend().completion_mark();
@@ -177,6 +193,7 @@ pub(in crate::apple::graphics::metal) fn run_committed(this: Id) {
         sync_buffer_from_gpu(buffer);
     }
     linear_textures::write_back();
+    surface_textures::note_gpu_writes(&turn.piece.commands);
     if !turn.last {
         if let Some(state) = command_buffers()
             .lock()
@@ -194,16 +211,28 @@ pub(in crate::apple::graphics::metal) fn run_committed(this: Id) {
         }
         return;
     }
-    finish(this, turn, result, mark);
+    finish(this, turn, result, presented_outcomes, mark);
 }
 
-fn finish(this: Id, turn: Turn, result: Result<(), String>, mark: u64) {
+fn finish(this: Id, turn: Turn, result: Result<(), String>, presented_outcomes: Vec<PresentOutcome>, mark: u64) {
     scheduled(this);
     let ended = nanoseconds_now().max(turn.started + 1);
     drop(turn.pictures);
     turn.after.into_iter().for_each(|work| work(turn.started, ended));
-    for &drawable in &turn.drawables {
-        drawable_mark_presented(drawable);
+    for (index, &drawable) in turn.drawables.iter().enumerate() {
+        let outcome = if result.is_ok() {
+            presented_outcomes
+                .get(index)
+                .copied()
+                .unwrap_or(PresentOutcome::Dropped)
+        } else {
+            PresentOutcome::Dropped
+        };
+        match outcome {
+            PresentOutcome::Shown => drawable_mark_presented(drawable, true),
+            PresentOutcome::Dropped => drawable_mark_presented(drawable, false),
+            PresentOutcome::Deferred => {}
+        }
     }
     let earlier = command_buffers()
         .lock()

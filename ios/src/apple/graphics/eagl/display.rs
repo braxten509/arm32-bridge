@@ -33,6 +33,7 @@ const EGL_OPENGL_ES_API: Enum = 0x30A0;
 const EGL_PLATFORM_SURFACELESS_MESA: Enum = 0x31DD;
 const EGL_EXTENSIONS: i32 = 0x3055;
 pub(super) const EGL_DRAW: i32 = 0x3059;
+pub(super) const EGL_READ: i32 = 0x305A;
 
 static NATIVE_WINDOW: AtomicUsize = AtomicUsize::new(0);
 

@@ -8,9 +8,9 @@
 //! Main parts, in order: `register` and the answers.
 
 use super::backend::chip_features;
+use super::buffers::move_buffer_to_heap;
 use super::texture_descriptor::texture_descriptor_spec;
-use super::textures::create_texture_with_spec;
-use super::MetalRegion;
+use super::textures::{create_texture_for_surface, move_texture_to_heap};
 use crate::apple::graphics::io_surface;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -95,6 +95,8 @@ pub(super) fn set_resource_heap(resource: Id, heap: Id, offset: usize) {
     if resource == 0 || heap == 0 {
         return;
     }
+    move_buffer_to_heap(resource);
+    move_texture_to_heap(resource);
     property_set_object(resource, "heap", heap);
     property_set(resource, "heapOffset", offset as u64);
     property_set(resource, "isAliasable", 0);
@@ -180,7 +182,7 @@ extern "C" fn device_new_texture_with_surface(this: Id, _: Sel, descriptor: Id, 
     if descriptor == 0 || surface == 0 {
         return 0;
     }
-    let Some((bytes, width, height, bytes_per_row)) = io_surface::read_plane(surface, plane) else {
+    let Some((_, width, height, _)) = io_surface::read_plane_raw(surface, plane) else {
         return 0;
     };
     let mut spec = texture_descriptor_spec(descriptor);
@@ -190,29 +192,7 @@ extern "C" fn device_new_texture_with_surface(this: Id, _: Sel, descriptor: Id, 
     if spec.height == 0 {
         spec.height = height;
     }
-    let copy_width = width.min(spec.width);
-    let copy_height = height.min(spec.height);
-    let texture = create_texture_with_spec(this, spec, false);
-    if texture == 0 {
-        return 0;
-    }
-    property_set_object(texture, "iosurface", surface);
-    property_set(texture, "iosurfacePlane", plane as u64);
-    let selector = runtime::sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:");
-    if let Some(implementation) = runtime::imp_for(texture, selector) {
-        let upload: extern "C" fn(Id, Sel, MetalRegion, usize, *const u8, usize) =
-            unsafe { std::mem::transmute(implementation) };
-        let region = MetalRegion {
-            origin: super::MetalOrigin { x: 0, y: 0, z: 0 },
-            size: super::MetalSize {
-                width: copy_width,
-                height: copy_height,
-                depth: 1,
-            },
-        };
-        upload(texture, selector, region, 0, bytes.as_ptr(), bytes_per_row);
-    }
-    texture
+    create_texture_for_surface(this, spec, surface, plane)
 }
 
 extern "C" fn texture_surface(this: Id, _: Sel) -> Id {

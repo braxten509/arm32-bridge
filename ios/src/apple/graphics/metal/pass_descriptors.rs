@@ -247,6 +247,7 @@ fn read_render_attachment(attachment: Id, load: usize, store: usize) -> Option<R
         resolve_handle,
         resolve_level: property_get(attachment, "resolveLevel").unwrap_or(0) as usize,
         resolve_slice: property_get(attachment, "resolveSlice").unwrap_or(0) as usize,
+        resolve_filter: property_get(attachment, "resolveFilter").unwrap_or(0) as usize,
         load_action: property_get(attachment, "loadAction").map_or(load, |action| action as usize),
         store_action: property_get(attachment, "storeAction").map_or(store, |action| action as usize),
         clear_color: read_clear_color(attachment),

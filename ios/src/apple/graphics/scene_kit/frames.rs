@@ -204,7 +204,10 @@ fn render_options(renderer: Id, (width, height): (usize, usize), clear: bool) ->
     } else {
         FogSettings::default()
     };
+    let time = property_get(renderer, "scnUpdateTime").map_or(0.0, f64::from_bits);
+    let technique = property_get(renderer, "technique").unwrap_or(0) as Id;
     RenderOptions {
+        renderer,
         root_node,
         point_of_view: property_get(renderer, POINT_OF_VIEW).unwrap_or(0) as Id,
         background_property,
@@ -212,6 +215,8 @@ fn render_options(renderer: Id, (width, height): (usize, usize), clear: bool) ->
         fallback_clear_color: if clear { [0.0; 4] } else { read_clear_color(renderer) },
         auto_default_lighting: property_get(renderer, AUTO_LIGHTING).is_some_and(|value| value != 0),
         fog,
+        time,
+        technique,
         width,
         height,
     }

@@ -111,6 +111,9 @@ pub struct ResolvedMaterial {
     pub writes_depth: bool,
     pub reads_depth: bool,
     pub wireframe: bool,
+    pub material_id: Id,
+    pub program: Id,
+    pub shader_modifiers: Id,
 }
 
 impl Default for ResolvedMaterial {
@@ -130,6 +133,9 @@ impl Default for ResolvedMaterial {
             writes_depth: true,
             reads_depth: true,
             wireframe: false,
+            material_id: 0,
+            program: 0,
+            shader_modifiers: 0,
         }
     }
 }
@@ -398,6 +404,9 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
         writes_depth: material_writes_depth(material, 0),
         reads_depth: material_reads_depth(material, 0),
         wireframe: material_fill_mode(material, 0) == 1,
+        material_id: material,
+        program: material_program(material, 0),
+        shader_modifiers: material_shader_modifiers(material, 0),
     }
 }
 

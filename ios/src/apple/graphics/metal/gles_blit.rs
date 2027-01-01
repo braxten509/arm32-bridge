@@ -23,6 +23,7 @@ use super::gles_symbols::{
 };
 use super::gles_textures::{attach_texture_raw, upload_texture_with_current_context};
 use super::gles_views::{refresh, written};
+use super::transfer_layout::TransferLayout;
 use super::{MetalOrigin, MetalRegion, MetalSize};
 use crate::apple::graphics::opengl;
 
@@ -85,23 +86,55 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     continue;
                 };
                 let available = source.length.saturating_sub(*source_offset);
-                if available == 0 {
+                let Some(layout) = TransferLayout::checked(
+                    destination_spec.pixel_format,
+                    *source_size,
+                    *source_bytes_per_row,
+                    *source_bytes_per_image,
+                ) else {
+                    continue;
+                };
+                let Some(needed) = layout.span_bytes() else {
+                    continue;
+                };
+                if needed == 0 || needed > available {
                     continue;
                 }
-                let staging = buffer_bytes(source.gl_name, *source_offset, available);
+                let staging = buffer_bytes(source.gl_name, *source_offset, needed);
+                let (dest_gl, dest_target) = (destination.gl_name, destination.target);
+                let region = MetalRegion {
+                    origin: *destination_origin,
+                    size: *source_size,
+                };
                 upload_texture_with_current_context(
-                    destination.gl_name,
-                    destination.target,
+                    dest_gl,
+                    dest_target,
                     destination_spec,
-                    MetalRegion {
-                        origin: *destination_origin,
-                        size: *source_size,
-                    },
+                    region,
                     *destination_level,
                     *destination_slice,
                     &staging,
-                    *source_bytes_per_row,
-                    *source_bytes_per_image,
+                    layout.row_stride,
+                    layout.image_stride,
+                );
+                let (owner, owner_level, owner_slice) =
+                    state
+                        .views
+                        .owner_place(*destination_handle, *destination_level, *destination_slice);
+                let owner_spec = state
+                    .textures
+                    .get(&owner)
+                    .map(|texture| texture.spec.clone())
+                    .unwrap_or_else(|| destination_spec.clone());
+                state.compressed_blocks.keep(
+                    owner,
+                    &owner_spec,
+                    region,
+                    owner_level,
+                    owner_slice,
+                    &staging,
+                    layout.row_stride,
+                    layout.image_stride,
                 );
                 written(state, *destination_handle);
             }
@@ -129,17 +162,23 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     continue;
                 };
                 let destination_name = destination.gl_name;
-                let format = pixel_format_info(source_spec.pixel_format);
-                let row_stride = (*destination_bytes_per_row).max(source_size.width * format.bytes_per_block);
-                let total = (*destination_bytes_per_image)
-                    .max(row_stride.saturating_mul(source_size.height))
-                    .min(destination.length.saturating_sub(*destination_offset));
-                if total == 0 {
+                let Some(layout) = TransferLayout::checked(
+                    source_spec.pixel_format,
+                    *source_size,
+                    *destination_bytes_per_row,
+                    *destination_bytes_per_image,
+                ) else {
+                    continue;
+                };
+                let Some(total) = layout.span_bytes() else {
+                    continue;
+                };
+                if total == 0 || total > destination.length.saturating_sub(*destination_offset) {
                     continue;
                 }
                 // Start from what the buffer holds, so bytes between and after rows survive.
                 let mut pixels = buffer_bytes(destination_name, *destination_offset, total);
-                read_texture(
+                if !read_texture(
                     state,
                     *source_handle,
                     source_spec,
@@ -150,8 +189,11 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     *source_level,
                     *source_slice,
                     &mut pixels,
-                    row_stride,
-                );
+                    layout.row_stride,
+                    layout.image_stride,
+                ) {
+                    continue;
+                }
                 state.turned_draws.forget(*destination_handle);
                 state.held_copies.forget(*destination_handle);
                 unsafe {
@@ -193,16 +235,96 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     written(state, *destination_handle);
                     continue;
                 }
+                let (source_owner, source_owner_level, source_owner_slice) =
+                    state.views.owner_place(*source_handle, *source_level, *source_slice);
+                let (dest_owner, dest_owner_level, dest_owner_slice) =
+                    state
+                        .views
+                        .owner_place(*destination_handle, *destination_level, *destination_slice);
+                let copied_natively = state
+                    .textures
+                    .get(source_handle)
+                    .zip(state.textures.get(destination_handle))
+                    .is_some_and(|(source, destination)| {
+                        let from = (source, *source_level, *source_slice, *source_origin);
+                        let to = (destination, *destination_level, *destination_slice, *destination_origin);
+                        copy_exactly(state, from, to, *source_size)
+                    });
+                let specs = state
+                    .textures
+                    .get(&source_owner)
+                    .zip(state.textures.get(&dest_owner))
+                    .map(|(source, destination)| (source.spec.clone(), destination.spec.clone()));
+                if copied_natively {
+                    if let Some((source_spec, destination_spec)) = specs {
+                        let _ = state.compressed_blocks.copy(
+                            source_owner,
+                            &source_spec,
+                            source_owner_level,
+                            source_owner_slice,
+                            *source_origin,
+                            dest_owner,
+                            &destination_spec,
+                            dest_owner_level,
+                            dest_owner_slice,
+                            *destination_origin,
+                            *source_size,
+                        );
+                    }
+                    written(state, *destination_handle);
+                    continue;
+                }
+                let is_compressed = specs.as_ref().is_some_and(|(source_spec, _)| {
+                    let info = pixel_format_info(source_spec.pixel_format);
+                    info.is_compressed || info.pvrtc_two_bits.is_some()
+                });
+                if is_compressed {
+                    if let (Some((source_spec, destination_spec)), Some((dest_gl, dest_target, dest_view_spec))) = (
+                        specs,
+                        state
+                            .textures
+                            .get(destination_handle)
+                            .map(|texture| (texture.gl_name, texture.target, texture.spec.clone())),
+                    ) {
+                        if let Some(tight) = state.compressed_blocks.copy(
+                            source_owner,
+                            &source_spec,
+                            source_owner_level,
+                            source_owner_slice,
+                            *source_origin,
+                            dest_owner,
+                            &destination_spec,
+                            dest_owner_level,
+                            dest_owner_slice,
+                            *destination_origin,
+                            *source_size,
+                        ) {
+                            if let Some(layout) = TransferLayout::checked(source_spec.pixel_format, *source_size, 0, 0)
+                            {
+                                upload_texture_with_current_context(
+                                    dest_gl,
+                                    dest_target,
+                                    &dest_view_spec,
+                                    MetalRegion {
+                                        origin: *destination_origin,
+                                        size: *source_size,
+                                    },
+                                    *destination_level,
+                                    *destination_slice,
+                                    &tight,
+                                    layout.row_bytes,
+                                    layout.row_bytes * layout.rows,
+                                );
+                                written(state, *destination_handle);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if let (Some(source), Some(destination)) = (
                     state.textures.get(source_handle),
                     state.textures.get(destination_handle),
                 ) {
-                    let from = (source, *source_level, *source_slice, *source_origin);
-                    let to = (destination, *destination_level, *destination_slice, *destination_origin);
-                    if copy_exactly(state, from, to, *source_size) {
-                        written(state, *destination_handle);
-                        continue;
-                    }
                     let (source_name, source_target) = (source.gl_name, source.target);
                     let (destination_name, destination_target) = (destination.gl_name, destination.target);
                     unsafe {

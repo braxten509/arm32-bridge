@@ -12,6 +12,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+pub use super::transaction_hooks::on_transaction_commit_id;
+use super::transaction_hooks::{fire_transaction_hooks, register_open_transaction};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -35,6 +37,8 @@ thread_local! {
 }
 
 struct Transaction {
+    /// Non-zero once cross-thread commit hooks have been requested for this transaction.
+    id: u64,
     /// Started by a setter outside begin/commit. Apple commits it at the end
     /// of the run loop turn; so does the main thread here (other threads at
     /// +flush).
@@ -44,19 +48,29 @@ struct Transaction {
     timing: Option<Id>,
     /// Its completion block's continuation (setCompletionBlock:).
     continuation: Option<Arc<Continuation>>,
+    /// Callbacks run when this transaction commits (e.g. `CAMetalLayer.presentsWithTransaction`).
+    on_commit: Vec<Box<dyn FnOnce() + Send>>,
     values: Id,
 }
 
 impl Transaction {
     fn new(implicit: bool) -> Self {
         Transaction {
+            id: 0,
             implicit,
             disable_actions: None,
             duration: None,
             timing: None,
             continuation: None,
+            on_commit: Vec::new(),
             values: 0,
         }
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        fire_transaction_hooks(std::mem::take(&mut self.id));
     }
 }
 
@@ -149,6 +163,18 @@ pub fn animation_delegate() -> Id {
 /// Whether layers' changes made now run no actions (+setDisableActions:).
 pub fn actions_disabled() -> bool {
     transaction_disable_actions(0, 0)
+}
+
+/// Returns a token for the outermost open `CATransaction` on the calling thread, if any.
+pub fn current_transaction_id() -> Option<u64> {
+    TRANSACTIONS.with(|stack| {
+        let mut list = stack.borrow_mut();
+        let outermost = list.first_mut()?;
+        if outermost.id == 0 {
+            outermost.id = register_open_transaction();
+        }
+        Some(outermost.id)
+    })
 }
 
 /// Registers NSIndexPath, NSAssertionHandler, NSURLCredential, and CATransaction classes.
@@ -508,9 +534,13 @@ fn current_continuation() -> Option<Arc<Continuation>> {
     })
 }
 
-/// A transaction ended: it lets go of its completion block.
-fn finish(transaction: Transaction) {
-    if let Some(continuation) = transaction.continuation {
+/// A transaction ended: it runs its commit hooks and lets go of its completion block.
+fn finish(mut transaction: Transaction) {
+    for action in std::mem::take(&mut transaction.on_commit) {
+        action();
+    }
+    fire_transaction_hooks(std::mem::take(&mut transaction.id));
+    if let Some(continuation) = transaction.continuation.take() {
         continuation.release();
     }
 }

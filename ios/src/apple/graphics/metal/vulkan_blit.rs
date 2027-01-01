@@ -216,12 +216,8 @@ fn needs_processor(spot: &Spot) -> bool {
 }
 
 /// The bytes a region takes in a buffer, from `offset` on.
-fn span(layout: &Layout) -> usize {
-    let rows = layout.rows * layout.images;
-    if rows == 0 {
-        return 0;
-    }
-    layout.start_of(rows - 1).saturating_add(layout.row_bytes)
+fn span(layout: &Layout) -> Result<usize, String> {
+    layout.span_bytes()
 }
 
 pub(super) fn buffer_to_texture(
@@ -239,8 +235,12 @@ pub(super) fn buffer_to_texture(
         return Ok(());
     };
     let pixel_format = found.spec.pixel_format;
-    let layout = Layout::new(pixel_format, part, rows);
+    let layout = Layout::checked(pixel_format, part, rows)?;
+    let required = span(&layout)?;
     let room = (source.length as usize).saturating_sub(offset);
+    if required > room {
+        return Err("Vulkan: a copy reads past its source buffer".to_string());
+    }
     if found.picture == 0 {
         let link = found.linked;
         let format = pixel_format_info(pixel_format);
@@ -283,19 +283,12 @@ pub(super) fn buffer_to_texture(
     };
     if needs_processor(&spot) || matches!(spot.stored.opening, Opening::Pvrtc(_)) {
         state.finish()?;
-        let length = if let Opening::Pvrtc(_) = spot.stored.opening {
-            room
-        } else {
-            span(&layout).min(room)
-        };
-        // SAFETY: the range lies inside the mapping, and the chip is idle.
+        let length = required;
+        // SAFETY: `required <= room` and `required <= isize::MAX`, and the chip is idle.
         let bytes = unsafe {
             std::slice::from_raw_parts(source.allocation.mapped.add(offset.min(source.length as usize)), length)
         };
         return vulkan_transfer::upload(state, texture, part, bytes, rows);
-    }
-    if span(&layout) > room {
-        return Err("Vulkan: a copy reads past its source buffer".to_string());
     }
     let format = pixel_format_info(pixel_format);
     let slice = state.slice(layout.tight_bytes() as u64)?;
@@ -350,18 +343,22 @@ pub(super) fn texture_to_buffer(
     };
     let pixel_format = found.spec.pixel_format;
     let multisampled = found.spec.sample_count > 1;
-    let layout = Layout::new(pixel_format, part, rows);
+    let layout = Layout::checked(pixel_format, part, rows)?;
+    let required = span(&layout)?;
     let room = (destination.length as usize).saturating_sub(offset);
+    if required > room {
+        return Err("Vulkan: a copy writes past its destination buffer".to_string());
+    }
     let found_spot = spot(state, texture, part);
     let direct = found_spot.filter(|spot| !needs_processor(spot) && !multisampled);
     let Some(spot) = direct else {
         state.finish()?;
-        let length = span(&layout).min(room);
+        let length = required;
         if length == 0 {
             return Ok(());
         }
         let mut bytes = vec![0; length];
-        // SAFETY: the range lies inside the mapping, and the chip is idle.
+        // SAFETY: `required <= room` and `required <= isize::MAX`, and the chip is idle.
         unsafe {
             std::ptr::copy_nonoverlapping(destination.allocation.mapped.add(offset), bytes.as_mut_ptr(), length);
         }
@@ -370,9 +367,6 @@ pub(super) fn texture_to_buffer(
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination.allocation.mapped.add(offset), length) };
         return Ok(());
     };
-    if span(&layout) > room {
-        return Err("Vulkan: a copy writes past its destination buffer".to_string());
-    }
     let format = pixel_format_info(pixel_format);
     let slice = state.slice(layout.tight_bytes() as u64)?;
     let row_length = part.region.size.width.div_ceil(format.block_width) * format.block_width;

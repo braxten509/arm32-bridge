@@ -17,6 +17,7 @@ use super::backend::{backend, ComputePipelineSpec, DepthStencilSpec, RenderPipel
 use super::constants::{COMPARE_ALWAYS, LIBRARY_ERROR_DOMAIN, STENCIL_KEEP};
 use super::descriptor_parts::{allow_copies, ensure_child_object, set_copy};
 use super::newer::linking::{resolve_linked_compute, snapshot_linked_compute, LinkedComputeInput};
+use super::surface_textures;
 use super::{define_metal_class, define_u32_property, define_usize_property, write_error};
 use crate::apple::core_data::string;
 use crate::apple::graphics::metal_shaders::TranslatedFunction;
@@ -193,6 +194,11 @@ pub(super) fn make_render_pipeline_state_with_label(
             return 0;
         }
     };
+    let fragment_args = spec
+        .fragment_function
+        .as_ref()
+        .map_or(&[][..], |function| function.reflected_arguments.as_slice());
+    surface_textures::register_render_pipeline(handle, &spec.vertex_function.reflected_arguments, fragment_args);
     let object = runtime::alloc_instance(runtime::class_named("MTLRenderPipelineState"));
     render_pipelines()
         .lock()
@@ -200,6 +206,7 @@ pub(super) fn make_render_pipeline_state_with_label(
         .insert(object, RenderPipelineState { device, handle, label });
     counted::track(object, |dead| {
         if let Some(state) = render_pipelines().lock().unwrap().remove(&dead) {
+            surface_textures::forget_render_pipeline(state.handle);
             backend().destroy_render_pipeline(state.handle);
         }
     });
@@ -283,6 +290,7 @@ pub(super) fn make_compute_pipeline_from_input(
             return (0, None);
         }
     };
+    surface_textures::register_compute_pipeline(handle, &translated.reflected_arguments);
     let object = runtime::alloc_instance(runtime::class_named("MTLComputePipelineState"));
     compute_pipelines()
         .lock()
@@ -290,6 +298,7 @@ pub(super) fn make_compute_pipeline_from_input(
         .insert(object, ComputePipelineState { device, handle, label });
     counted::track(object, |dead| {
         if let Some(state) = compute_pipelines().lock().unwrap().remove(&dead) {
+            surface_textures::forget_compute_pipeline(state.handle);
             backend().destroy_compute_pipeline(state.handle);
         }
     });

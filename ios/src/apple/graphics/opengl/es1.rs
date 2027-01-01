@@ -17,6 +17,8 @@ pub const STENCIL_TEST: Enum = 0x0B90;
 pub const CULL_FACE: Enum = 0x0B44;
 pub const FOG: Enum = 0x0B60;
 pub const COLOR_LOGIC_OP: Enum = 0x0BF2;
+pub const CURRENT_COLOR: Enum = 0x0B00;
+pub const SAMPLE_ALPHA_TO_ONE: Enum = 0x809F;
 pub const CLIP_PLANE0: Enum = 0x3000;
 pub const MAX_CLIP_PLANES: Enum = 0x0D32;
 pub const MAX_TEXTURE_UNITS: Enum = 0x84E2;
@@ -80,7 +82,9 @@ system! {
     glTexCoordPointer(size: i32, kind: Enum, stride: i32, pointer: usize);
     glGetPointerv(name: Enum, out: *mut usize);
     glDrawArrays(mode: Enum, first: i32, count: i32);
+    glColor4f(red: f32, green: f32, blue: f32, alpha: f32);
     glGenTextures(count: i32, out: *mut u32);
+    glDeleteTextures(count: i32, textures: *const u32);
     glCopyTexSubImage2D(
         target: Enum,
         level: i32,

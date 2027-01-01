@@ -12,23 +12,22 @@
 //! Main parts, in order: view defaults, `register`, layout and display-link helpers, drawable and
 //! render-pass descriptor builders, and `MTKView` Objective-C property and draw handlers.
 
-use super::backend::TextureSpec;
 use super::constants::{
-    pixel_format_info, LOAD_ACTION_CLEAR, PIXEL_FORMAT_BGRA8_UNORM, PIXEL_FORMAT_INVALID, STORAGE_MODE_PRIVATE,
-    STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE, STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL,
-    TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE, TEXTURE_USAGE_RENDER_TARGET,
+    PIXEL_FORMAT_BGRA8_UNORM, PIXEL_FORMAT_INVALID, STORAGE_MODE_PRIVATE, TEXTURE_USAGE_RENDER_TARGET,
 };
 use super::device::system_default_device;
+use super::layer_frames;
 use super::metal_layer::{
     layer_preferred_device, next_drawable_for_layer, sync_layer_device, sync_layer_drawable_size,
-    sync_layer_framebuffer_only, sync_layer_pixel_format, sync_layer_presents_with_transaction, texture_for_drawable,
+    sync_layer_framebuffer_only, sync_layer_pixel_format, sync_layer_presents_with_transaction, wake_layer_waiters,
 };
-use super::textures::{create_texture_with_spec, texture_info};
+use super::metal_view_pass::{
+    view_current_render_pass_descriptor, view_depth_stencil_texture, view_multisample_color_texture,
+};
 use super::MetalClearColor;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::views::{self, view_state};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -129,12 +128,15 @@ pub(super) fn register() {
 
 define_property!(view_delegate, view_set_delegate, "delegate", assign, 0);
 define_property!(
-    view_clear_depth,
+    view_clear_depth_raw,
     view_set_clear_depth,
     "clearDepth",
     f64,
     DEFAULT_CLEAR_DEPTH
 );
+pub(super) extern "C" fn view_clear_depth(this: Id, selector: Sel) -> f64 {
+    view_clear_depth_raw(this, selector)
+}
 define_property!(
     view_auto_resize_drawable,
     view_set_auto_resize_drawable,
@@ -298,6 +300,13 @@ extern "C" fn view_set_bounds(this: Id, _: Sel, bounds: Rect) {
 }
 
 extern "C" fn view_did_move_to_window(this: Id, _: Sel) {
+    if views::window_of(this) == 0 {
+        let layer = metal_layer_of(this);
+        if layer != 0 {
+            wake_layer_waiters(layer);
+            layer_frames::forget_layer(layer);
+        }
+    }
     view_set_needs_display(this, 0);
     sync_display_link(this);
 }
@@ -314,7 +323,7 @@ extern "C" fn view_set_needs_display_in_rect(this: Id, _: Sel, _rect: Rect) {
     view_set_needs_display(this, 0);
 }
 
-extern "C" fn view_device(this: Id, _: Sel) -> Id {
+pub(super) extern "C" fn view_device(this: Id, _: Sel) -> Id {
     property_get(this, "device").unwrap_or(0) as Id
 }
 
@@ -354,7 +363,7 @@ extern "C" fn view_set_presents_with_transaction(this: Id, _: Sel, value: bool) 
     }
 }
 
-extern "C" fn view_current_drawable(this: Id, _: Sel) -> Id {
+pub(super) extern "C" fn view_current_drawable(this: Id, _: Sel) -> Id {
     let cached = property_get(this, "cachedDrawable").unwrap_or(0) as Id;
     if cached != 0 {
         return cached;
@@ -372,157 +381,19 @@ extern "C" fn view_current_drawable(this: Id, _: Sel) -> Id {
     drawable
 }
 
-fn ensure_auxiliary_texture(
-    this: Id,
-    key: &'static str,
-    format: usize,
-    sample_count: usize,
-    storage_mode: usize,
-    usage: usize,
-) -> Id {
-    let size = view_drawable_size(this, 0);
-    let width = (size.width.round() as usize).max(1);
-    let height = (size.height.round() as usize).max(1);
-    let existing = property_get(this, key).unwrap_or(0) as Id;
-    if existing != 0 {
-        if let Some((_, spec)) = texture_info(existing) {
-            if spec.width == width
-                && spec.height == height
-                && spec.pixel_format == format
-                && spec.sample_count == sample_count
-            {
-                return existing;
-            }
-        }
-    }
-    let device = {
-        let assigned = view_device(this, 0);
-        if assigned != 0 {
-            assigned
-        } else {
-            system_default_device()
-        }
-    };
-    let spec = TextureSpec {
-        texture_type: if sample_count > 1 {
-            TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE
-        } else {
-            TEXTURE_TYPE_TWO_DIMENSIONAL
-        },
-        pixel_format: format,
-        width,
-        height,
-        sample_count,
-        storage_mode,
-        usage,
-        ..TextureSpec::default()
-    };
-    let texture = create_texture_with_spec(device, spec, true);
-    property_set_object(this, key, texture);
-    counted::release(texture);
-    texture
-}
-
-extern "C" fn view_depth_stencil_texture(this: Id, _: Sel) -> Id {
-    let format = view_depth_stencil_pixel_format(this, 0);
-    if format == PIXEL_FORMAT_INVALID {
-        return 0;
-    }
-    ensure_auxiliary_texture(
-        this,
-        "depthStencilTexture",
-        format,
-        view_sample_count(this, 0).max(1),
-        view_depth_stencil_storage_mode(this, 0),
-        view_depth_stencil_usage(this, 0),
-    )
-}
-
-extern "C" fn view_multisample_color_texture(this: Id, _: Sel) -> Id {
-    let sample_count = view_sample_count(this, 0);
-    if sample_count <= 1 {
-        return 0;
-    }
-    ensure_auxiliary_texture(
-        this,
-        "multisampleColorTexture",
-        view_color_pixel_format(this, 0),
-        sample_count,
-        STORAGE_MODE_PRIVATE,
-        view_multisample_usage(this, 0),
-    )
-}
-
-extern "C" fn view_current_render_pass_descriptor(this: Id, _: Sel) -> Id {
-    let drawable = view_current_drawable(this, 0);
-    if drawable == 0 {
-        return 0;
-    }
-    let drawable_texture = texture_for_drawable(drawable);
-    let descriptor = runtime::send(
-        runtime::class_named("MTLRenderPassDescriptor"),
-        "renderPassDescriptor",
-        &[],
-    );
-    let color_attachments = runtime::send(descriptor, "colorAttachments", &[]);
-    let color_zero = runtime::send(color_attachments, "objectAtIndexedSubscript:", &[0]);
-    let multisample_texture = view_multisample_color_texture(this, 0);
-    if multisample_texture != 0 {
-        runtime::send(color_zero, "setTexture:", &[multisample_texture]);
-        runtime::send(color_zero, "setResolveTexture:", &[drawable_texture]);
-        runtime::send(color_zero, "setStoreAction:", &[STORE_ACTION_MULTISAMPLE_RESOLVE]);
-    } else {
-        runtime::send(color_zero, "setTexture:", &[drawable_texture]);
-        runtime::send(color_zero, "setStoreAction:", &[STORE_ACTION_STORE]);
-    }
-    runtime::send(color_zero, "setLoadAction:", &[LOAD_ACTION_CLEAR]);
-    let color = view_clear_color(this, 0);
-    let set_clear = runtime::sel("setClearColor:");
-    if let Some(implementation) = runtime::imp_for(color_zero, set_clear) {
-        let function: extern "C" fn(Id, Sel, MetalClearColor) = unsafe { std::mem::transmute(implementation) };
-        function(color_zero, set_clear, color);
-    }
-
-    let depth_stencil_format = view_depth_stencil_pixel_format(this, 0);
-    if depth_stencil_format != PIXEL_FORMAT_INVALID {
-        let format_info = pixel_format_info(depth_stencil_format);
-        let attachment_texture = view_depth_stencil_texture(this, 0);
-        if format_info.is_depth {
-            let depth = runtime::send(descriptor, "depthAttachment", &[]);
-            runtime::send(depth, "setTexture:", &[attachment_texture]);
-            runtime::send(depth, "setLoadAction:", &[LOAD_ACTION_CLEAR]);
-            runtime::send(depth, "setStoreAction:", &[STORE_ACTION_DONT_CARE]);
-            let clear_depth = view_clear_depth(this, 0);
-            let set_depth = runtime::sel("setClearDepth:");
-            if let Some(implementation) = runtime::imp_for(depth, set_depth) {
-                let function: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
-                function(depth, set_depth, clear_depth);
-            }
-        }
-        if format_info.is_stencil {
-            let stencil = runtime::send(descriptor, "stencilAttachment", &[]);
-            runtime::send(stencil, "setTexture:", &[attachment_texture]);
-            runtime::send(stencil, "setLoadAction:", &[LOAD_ACTION_CLEAR]);
-            runtime::send(stencil, "setStoreAction:", &[STORE_ACTION_DONT_CARE]);
-            runtime::send(stencil, "setClearStencil:", &[view_clear_stencil(this, 0) as usize]);
-        }
-    }
-    descriptor
-}
-
-extern "C" fn view_depth_stencil_usage(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn view_depth_stencil_usage(this: Id, _: Sel) -> usize {
     property_get(this, "depthStencilUsage").unwrap_or(TEXTURE_USAGE_RENDER_TARGET as u64) as usize
 }
 extern "C" fn view_set_depth_stencil_usage(this: Id, _: Sel, usage: usize) {
     property_set(this, "depthStencilUsage", usage as u64);
 }
-extern "C" fn view_multisample_usage(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn view_multisample_usage(this: Id, _: Sel) -> usize {
     property_get(this, "multisampleUsage").unwrap_or(TEXTURE_USAGE_RENDER_TARGET as u64) as usize
 }
 extern "C" fn view_set_multisample_usage(this: Id, _: Sel, usage: usize) {
     property_set(this, "multisampleUsage", usage as u64);
 }
-extern "C" fn view_color_pixel_format(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn view_color_pixel_format(this: Id, _: Sel) -> usize {
     property_get(this, "colorPixelFormat").unwrap_or(PIXEL_FORMAT_BGRA8_UNORM as u64) as usize
 }
 extern "C" fn view_set_color_pixel_format(this: Id, _: Sel, format: usize) {
@@ -532,26 +403,26 @@ extern "C" fn view_set_color_pixel_format(this: Id, _: Sel, format: usize) {
         sync_layer_pixel_format(layer, format);
     }
 }
-extern "C" fn view_depth_stencil_pixel_format(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn view_depth_stencil_pixel_format(this: Id, _: Sel) -> usize {
     property_get(this, "depthStencilPixelFormat").unwrap_or(PIXEL_FORMAT_INVALID as u64) as usize
 }
 extern "C" fn view_set_depth_stencil_pixel_format(this: Id, _: Sel, format: usize) {
     property_set(this, "depthStencilPixelFormat", format as u64);
 }
-extern "C" fn view_depth_stencil_storage_mode(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn view_depth_stencil_storage_mode(this: Id, _: Sel) -> usize {
     property_get(this, "depthStencilStorageMode").unwrap_or(STORAGE_MODE_PRIVATE as u64) as usize
 }
 extern "C" fn view_set_depth_stencil_storage_mode(this: Id, _: Sel, mode: usize) {
     property_set(this, "depthStencilStorageMode", mode as u64);
 }
-extern "C" fn view_sample_count(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn view_sample_count(this: Id, _: Sel) -> usize {
     property_get(this, "sampleCount").unwrap_or(DEFAULT_SAMPLE_COUNT as u64) as usize
 }
 extern "C" fn view_set_sample_count(this: Id, _: Sel, count: usize) {
     property_set(this, "sampleCount", count.max(1) as u64);
 }
 
-extern "C" fn view_clear_color(this: Id, _: Sel) -> MetalClearColor {
+pub(super) extern "C" fn view_clear_color(this: Id, _: Sel) -> MetalClearColor {
     let channel = |key, default| property_get(this, key).map(f64::from_bits).unwrap_or(default);
     MetalClearColor {
         red: channel("clearRed", 0.0),
@@ -568,7 +439,7 @@ extern "C" fn view_set_clear_color(this: Id, _: Sel, color: MetalClearColor) {
     property_set(this, "clearAlpha", color.alpha.to_bits());
 }
 
-extern "C" fn view_clear_stencil(this: Id, _: Sel) -> u32 {
+pub(super) extern "C" fn view_clear_stencil(this: Id, _: Sel) -> u32 {
     property_get(this, "clearStencil").unwrap_or(0) as u32
 }
 extern "C" fn view_set_clear_stencil(this: Id, _: Sel, value: u32) {
@@ -599,10 +470,16 @@ extern "C" fn view_paused(this: Id, _: Sel) -> bool {
 }
 extern "C" fn view_set_paused(this: Id, _: Sel, paused: bool) {
     property_set(this, "paused", u64::from(paused));
+    if paused {
+        let layer = metal_layer_of(this);
+        if layer != 0 {
+            wake_layer_waiters(layer);
+        }
+    }
     sync_display_link(this);
 }
 
-extern "C" fn view_drawable_size(this: Id, _: Sel) -> Size {
+pub(super) extern "C" fn view_drawable_size(this: Id, _: Sel) -> Size {
     if property_get(this, "drawableSizeSet").unwrap_or(0) != 0 {
         Size {
             width: property_get(this, "drawableWidth").map(f64::from_bits).unwrap_or(0.0),
@@ -630,6 +507,10 @@ extern "C" fn view_release_drawables(this: Id, _: Sel) {
     property_set_object(this, "cachedDrawable", 0);
     property_set_object(this, "depthStencilTexture", 0);
     property_set_object(this, "multisampleColorTexture", 0);
+    let layer = metal_layer_of(this);
+    if layer != 0 {
+        wake_layer_waiters(layer);
+    }
 }
 
 extern "C" fn view_draw(this: Id, _: Sel) {

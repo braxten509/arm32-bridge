@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::encode::push_number;
-use super::resolve::{box_path, color_path, parts};
+use super::gpu_layers::{backdrop_is_plain_or_empty, cut_covered_in_scope};
+use super::resolve::{box_path, color_path, parts, CG_IMAGE_PREFIX};
 use super::transitions::{with_old_pictures, TRANSITIONS};
 use super::types::{
     mark_picture, moved, phone_anim, with_marked, Corner, Group, Node, Picture, Pose, Proj, Shadow, Shown, CUT_MARK,
@@ -23,6 +24,8 @@ use super::types::{
 };
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Transform, Transform3D};
 use crate::apple::graphics::layers::affine_to_3d;
+use crate::apple::graphics::metal::layer_frames;
+use crate::apple_objects::runtime::Id;
 
 /// The turn (3x3, a point a row on the left) of the window's plane: none.
 pub(super) const FACING_VIEWER: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -30,8 +33,28 @@ pub(super) const FACING_VIEWER: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0
 thread_local! {
     /// How many groups (drawn together on this side) `walk` is inside: no cut inside one.
     static IN_GROUP: Cell<usize> = const { Cell::new(0) };
+    /// How many phone-side clip cuts (`CUT_MARK`) `walk` is inside.
+    static IN_CUT: Cell<usize> = const { Cell::new(0) };
     /// Thread-local live-scene still-layer cache and recorder.
     pub(super) static STILL: RefCell<Still> = RefCell::new(Still::default());
+    /// Sole GPU layer using the direct bottom window during the current walk (`0` for none).
+    static WALK_DIRECT_GPU: Cell<Id> = const { Cell::new(0) };
+    /// GPU layers drawn in true order during the current walk, with the reason each left the fast path.
+    static WALK_COMPOSITED_GPU: RefCell<Vec<(Id, &'static str)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Resets per-walk GPU layer classification before flattening a frame across windows.
+pub(super) fn begin_gpu_walk() {
+    WALK_DIRECT_GPU.with(|direct| direct.set(0));
+    WALK_COMPOSITED_GPU.with(|composited| composited.borrow_mut().clear());
+}
+
+/// Returns the direct bottom GPU layer and composited GPU layers seen in the last walk.
+pub(super) fn finish_gpu_walk() -> (Id, Vec<(Id, &'static str)>) {
+    (
+        WALK_DIRECT_GPU.with(|direct| direct.get()),
+        WALK_COMPOSITED_GPU.with(|composited| composited.borrow().clone()),
+    )
 }
 
 /// `IOS_PHONE_ANIM=1`: a live scene's still layers drawn as one picture
@@ -50,6 +73,7 @@ pub(super) struct Still {
 /// The pictures under `node` (a window, at the screen's top-left, turned
 /// as an old app's window is: `doors::window_turn`), back to front.
 pub fn flatten(node: &Node) -> Vec<Picture> {
+    begin_gpu_walk();
     let mut out = Vec::new();
     // A window clips nothing (its own clipsToBounds aside), the screen does:
     // on an iPhone 5 a 320x480 window still shows its views below 480. The
@@ -146,6 +170,7 @@ pub(super) fn frames(windows: &[Arc<Node>], count: usize) -> Vec<Vec<Picture>> {
     with_marked(layers, || {
         (0..count.max(1))
             .map(|frame_index| {
+                begin_gpu_walk();
                 with_old_pictures(
                     windows
                         .iter()
@@ -251,22 +276,13 @@ pub(super) fn walk(
     }
 }
 
-/// The parts of `area` outside `hole` (a part of it): the bands above and
-/// below it, then left and right of it, the empty ones left out.
-fn outside(area: Rect, hole: Rect) -> Vec<Rect> {
-    let (left, top) = (area.origin.x, area.origin.y);
-    let (right, bottom) = (left + area.size.width, top + area.size.height);
-    let (hole_left, hole_top) = (hole.origin.x, hole.origin.y);
-    let (hole_right, hole_bottom) = (hole_left + hole.size.width, hole_top + hole.size.height);
-    [
-        Rect::new(left, top, area.size.width, hole_top - top),
-        Rect::new(left, hole_bottom, area.size.width, bottom - hole_bottom),
-        Rect::new(left, hole_top, hole_left - left, hole.size.height),
-        Rect::new(hole_right, hole_top, right - hole_right, hole.size.height),
-    ]
-    .into_iter()
-    .filter(|band| band.size.width > 0.0 && band.size.height > 0.0)
-    .collect()
+/// The picture kept of `layer`'s last frame while a picture is made of the tree (`with_gl_contents`).
+fn kept_frame(layer: Id) -> Option<String> {
+    GL_CONTENTS.with(|contents| {
+        let contents = contents.borrow();
+        let kept = contents.as_ref().filter(|(known, _)| *known == layer);
+        kept.map(|(_, path)| path.clone())
+    })
 }
 
 /// Emits marks, backgrounds, contents, children, borders, and masks for one `Node`.
@@ -350,57 +366,6 @@ fn walk_node(
         origin: bounds_origin,
         size,
     };
-    if node.video || node.gl {
-        // What is under its box is covered (the video or GL picture is drawn
-        // under every UIKit picture); what is beside it stays, a picture
-        // partly under it cut to the parts outside.
-        let covered = meet(screen_box(flat, visible), clip);
-        let pictures = std::mem::take(out);
-        for picture in pictures {
-            let shown = meet(
-                screen_box(picture.place, Rect::new(0.0, 0.0, picture.area.0, picture.area.1)),
-                picture.clip,
-            );
-            let met = meet(shown, covered);
-            if met.size.width <= 0.0 || met.size.height <= 0.0 || picture.path.starts_with(TRANSITION_MARK) {
-                out.push(picture);
-            } else if ![GROUP_MARK, MASK_MARK, END_MARK].contains(&picture.path.as_str()) {
-                out.extend(outside(shown, met).into_iter().map(|piece| Picture {
-                    clip: piece,
-                    ..picture.clone()
-                }));
-            }
-        }
-    }
-    // A GL view's last frame, when one is kept for its transition's old side:
-    // drawn where the view is, under its UIKit pictures, as Core Animation
-    // draws the CAEAGLLayer's contents.
-    if node.gl {
-        if let Some(path) = GL_CONTENTS.with(|contents| {
-            contents
-                .borrow()
-                .as_ref()
-                .filter(|(layer, _)| *layer == node.gl_layer)
-                .map(|(_, path)| path.clone())
-        }) {
-            let (place, perspective) = Proj::affine(moved(bounds_origin.x, bounds_origin.y))
-                .then(own)
-                .for_picture();
-            out.push(Picture {
-                path,
-                place,
-                area: (size.width, size.height),
-                alpha,
-                mode: 0,
-                size: (size.width, size.height),
-                text: None,
-                clip,
-                group: None,
-                corner,
-                perspective,
-            });
-        }
-    }
     // A rasterized layer is drawn as one picture and faded as a whole: what
     // is inside is drawn at full strength into it.
     let has_effects = !node.effects.is_empty() || node.mixes_inside();
@@ -410,7 +375,18 @@ fn walk_node(
     // drawn together (after resolve, by drawing/compose.rs) when cut to
     // turned bounds or round ones inside round ones, masked, shadowed or rasterized and faded.
     let turned = flat.b.abs() > 1e-9 || flat.c.abs() > 1e-9 || !own.is_affine();
-    let rounded = node.clips
+    // A plain rectangular clip covering the entire screen (including 90/180/270 degree turns)
+    // changes nothing beyond the screen boundary and must not push full-screen games off the fast path.
+    let screen_equivalent_clip = node.clips
+        && node.radius <= 0.0
+        && node.mask.is_none()
+        && node.shadow.is_none()
+        && !faded
+        && !has_effects
+        && own.is_affine()
+        && layer_frames::fills_screen_box(flat, visible, clip);
+    let effective_clips = node.clips && !screen_equivalent_clip;
+    let rounded = effective_clips
         && node.radius > 0.0
         && !turned
         && node.mask.is_none()
@@ -420,7 +396,7 @@ fn walk_node(
         && !has_effects
         && Corner::can_leave_square(node.square_corners);
     // IOS_PHONE_ANIM=1: turned, clipping to plain bounds only, cut on the phone (`CUT_MARK`).
-    let cut = node.clips
+    let cut = effective_clips
         && turned
         && node.radius <= 0.0
         && node.mask.is_none()
@@ -429,32 +405,79 @@ fn walk_node(
         && !has_effects
         && IN_GROUP.with(|depth| depth.get()) == 0
         && phone_anim();
-    let group = (!cut
-        && (node.clips && (node.radius > 0.0 && !rounded || turned)
+    let will_group = !cut
+        && (effective_clips && (node.radius > 0.0 && !rounded || turned)
             || node.mask.is_some()
             || node.shadow.is_some()
             || has_effects
-            || faded))
-        .then(|| Group {
-            place: own.for_picture().0,
-            perspective: own.for_picture().1,
-            bounds: visible,
-            clips: node.clips,
-            radius: node.radius,
-            square_corners: node.square_corners,
-            masked: node.mask.is_some(),
-            shadow: node.shadow.clone().map(|shadow| Shadow {
-                color: [
-                    shadow.color[0],
-                    shadow.color[1],
-                    shadow.color[2],
-                    shadow.color[3] * inner_alpha,
-                ],
-                ..shadow
-            }),
-            opacity: if faded { alpha } else { 1.0 },
-            effects: node.effects.clone(),
-        });
+            || faded);
+    // Decide whether a GPU layer stays on today's direct bottom-window fast path or composites in order.
+    let covered = meet(screen_box(flat, visible), clip);
+    let direct_gl = if node.gl && node.gl_layer == 0 {
+        true
+    } else if node.gl {
+        let already_direct = WALK_DIRECT_GPU.with(|direct| direct.get());
+        let inside_group = IN_GROUP.with(|depth| depth.get()) > 0 || IN_CUT.with(|depth| depth.get()) > 0;
+        let composite_reason = if inside_group || corner.is_some() {
+            Some("inside ancestor group or clip")
+        } else if already_direct != 0 && already_direct != node.gl_layer {
+            Some("multiple GPU layers")
+        } else if turned_away {
+            Some("turned away")
+        } else if will_group || rounded || cut || !own.is_affine() {
+            Some("rounded corners, effects, or transform")
+        } else if !layer_frames::fills_screen_box(flat, visible, clip) {
+            Some("partial screen or angled transform")
+        } else if (alpha < 0.999 || !node.gl_opaque) && !backdrop_is_plain_or_empty(out, covered) {
+            Some("translucent over content")
+        } else {
+            None
+        };
+        match composite_reason {
+            None => {
+                WALK_DIRECT_GPU.with(|direct| direct.set(node.gl_layer));
+                true
+            }
+            Some(reason) => {
+                WALK_COMPOSITED_GPU.with(|composited| {
+                    let mut list = composited.borrow_mut();
+                    if !list.iter().any(|&(layer, _)| layer == node.gl_layer) {
+                        list.push((node.gl_layer, reason));
+                    }
+                });
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let composited_gl = node.gl && !direct_gl;
+    if node.video || direct_gl {
+        // What is under its box is covered (the video or direct GL picture is drawn
+        // under every UIKit picture); limit cutting to pictures in the current compositing scope
+        // so enclosing or sibling group/clip boundaries stay balanced.
+        cut_covered_in_scope(out, covered, direct_gl && node.gl_opaque && alpha >= 0.999);
+    }
+    let group = will_group.then(|| Group {
+        place: own.for_picture().0,
+        perspective: own.for_picture().1,
+        bounds: visible,
+        clips: node.clips,
+        radius: node.radius,
+        square_corners: node.square_corners,
+        masked: node.mask.is_some(),
+        shadow: node.shadow.clone().map(|shadow| Shadow {
+            color: [
+                shadow.color[0],
+                shadow.color[1],
+                shadow.color[2],
+                shadow.color[3] * inner_alpha,
+            ],
+            ..shadow
+        }),
+        opacity: if faded { alpha } else { 1.0 },
+        effects: node.effects.clone(),
+    });
     let mark = |path: &str, group: Option<Group>| Picture {
         path: path.into(),
         place: flat,
@@ -484,6 +507,7 @@ fn walk_node(
             }
         }
         out.push(mark(&path, None));
+        IN_CUT.with(|depth| depth.set(depth.get() + 1));
     }
     let clip = if node.clips {
         meet(clip, own.screen_box(visible))
@@ -508,14 +532,27 @@ fn walk_node(
         text: None,
         alpha: 1.0,
     };
-    // The background colour first, under what the view shows (the GL picture covers a GL view's).
-    let background = pose.background.filter(|color| color[3] > 0.0 && !node.gl).map(|color| {
-        if node.radius > 0.0 {
-            over_bounds(box_path(node, size, color, None))
-        } else {
-            over_bounds(color_path(color))
-        }
-    });
+    // The background colour first, under what the view shows (the direct GL picture covers a direct GL view's).
+    let background = pose
+        .background
+        .filter(|color| color[3] > 0.0 && !direct_gl)
+        .map(|color| {
+            if node.radius > 0.0 {
+                over_bounds(box_path(node, size, color, None))
+            } else {
+                over_bounds(color_path(color))
+            }
+        });
+    // A GPU layer's own contents here: the last frame kept while a picture is made of the tree
+    // (a transition's old side, a view's image), whatever its route to the screen, since such a
+    // picture has no bottom window; else the frame held for a composited layer.
+    let kept = node.gl.then(|| kept_frame(node.gl_layer)).flatten();
+    let gpu_picture = kept
+        .or_else(|| {
+            let held = composited_gl.then_some(node.gl_frame.as_ref()).flatten();
+            held.map(|frame| format!("{CG_IMAGE_PREFIX}{:x}", frame.image_id()))
+        })
+        .map(over_bounds);
     let border = node
         .border
         .map(|border| over_bounds(box_path(node, size, [0.0; 4], Some(border))));
@@ -567,9 +604,13 @@ fn walk_node(
             }
         }
     };
-    // Core Animation's order: background, contents, sublayers, the border on top.
+    // Core Animation's order: background, GPU frame, contents, sublayers, the border on top.
     if !turned_away {
-        for shown in background.iter().chain(node.pictures_at(frame_index)) {
+        for shown in background
+            .iter()
+            .chain(gpu_picture.iter())
+            .chain(node.pictures_at(frame_index))
+        {
             draw(shown, out);
         }
     }
@@ -590,6 +631,7 @@ fn walk_node(
     }
     if cut {
         out.push(mark(UNCUT_MARK, None));
+        IN_CUT.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
     if grouped {
         if let Some(mask) = &node.mask {

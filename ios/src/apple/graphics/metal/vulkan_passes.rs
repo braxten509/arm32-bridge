@@ -29,6 +29,10 @@ pub(super) struct DepthKey {
     pub(super) stencil_load: usize,
     pub(super) stencil_store: bool,
     pub(super) resolve: bool,
+    pub(super) resolve_depth: bool,
+    pub(super) resolve_stencil: bool,
+    pub(super) depth_resolve_filter: usize,
+    pub(super) stencil_resolve_filter: usize,
 }
 
 /// What a render pass is made of.
@@ -62,6 +66,10 @@ impl PassKey {
             stencil_load: LOAD_ACTION_DONT_CARE,
             stencil_store: false,
             resolve: false,
+            resolve_depth: false,
+            resolve_stencil: false,
+            depth_resolve_filter: 0,
+            stencil_resolve_filter: 0,
             ..depth
         });
         PassKey {
@@ -165,9 +173,13 @@ impl State {
                 );
             }
         }
+        let (depth_mode, stencil_mode) = key.depth.map_or(
+            (vk::ResolveModeFlags::SAMPLE_ZERO, vk::ResolveModeFlags::SAMPLE_ZERO),
+            |depth| choose_depth_stencil_resolve_modes(&self.device.features, depth),
+        );
         let mut resolving = vk::SubpassDescriptionDepthStencilResolve::default()
-            .depth_resolve_mode(vk::ResolveModeFlags::SAMPLE_ZERO)
-            .stencil_resolve_mode(vk::ResolveModeFlags::SAMPLE_ZERO);
+            .depth_resolve_mode(depth_mode)
+            .stencil_resolve_mode(stencil_mode);
         let mut subpass = vk::SubpassDescription2::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
             .color_attachments(&colors)
@@ -224,4 +236,61 @@ pub(super) fn aspects_of(format: vk::Format) -> vk::ImageAspectFlags {
         vk::Format::D16_UNORM | vk::Format::D32_SFLOAT => vk::ImageAspectFlags::DEPTH,
         _ => vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL,
     }
+}
+
+const RESOLVE_FILTER_MIN: usize = 1;
+const RESOLVE_FILTER_MAX: usize = 2;
+const STENCIL_FILTER_DEPTH_RESOLVED: usize = 1;
+
+fn choose_depth_stencil_resolve_modes(
+    features: &crate::apple::graphics::vulkan::device::Features,
+    depth: DepthKey,
+) -> (vk::ResolveModeFlags, vk::ResolveModeFlags) {
+    let aspects = aspects_of(depth.format);
+    let has_depth = aspects.contains(vk::ImageAspectFlags::DEPTH);
+    let has_stencil = aspects.contains(vk::ImageAspectFlags::STENCIL);
+    let supported_depth = vk::ResolveModeFlags::from_raw(features.depth_resolve_modes);
+    let supported_stencil = vk::ResolveModeFlags::from_raw(features.stencil_resolve_modes);
+
+    let mut depth_mode = if !has_depth || (!depth.resolve_depth && features.independent_resolve_none) {
+        vk::ResolveModeFlags::NONE
+    } else {
+        match depth.depth_resolve_filter {
+            RESOLVE_FILTER_MIN if supported_depth.contains(vk::ResolveModeFlags::MIN) => vk::ResolveModeFlags::MIN,
+            RESOLVE_FILTER_MAX if supported_depth.contains(vk::ResolveModeFlags::MAX) => vk::ResolveModeFlags::MAX,
+            _ => vk::ResolveModeFlags::SAMPLE_ZERO,
+        }
+    };
+
+    let mut stencil_mode = if !has_stencil || (!depth.resolve_stencil && features.independent_resolve_none) {
+        vk::ResolveModeFlags::NONE
+    } else if depth.stencil_resolve_filter == STENCIL_FILTER_DEPTH_RESOLVED {
+        match depth_mode {
+            vk::ResolveModeFlags::MIN if supported_stencil.contains(vk::ResolveModeFlags::MIN) => {
+                vk::ResolveModeFlags::MIN
+            }
+            vk::ResolveModeFlags::MAX if supported_stencil.contains(vk::ResolveModeFlags::MAX) => {
+                vk::ResolveModeFlags::MAX
+            }
+            _ => vk::ResolveModeFlags::SAMPLE_ZERO,
+        }
+    } else {
+        vk::ResolveModeFlags::SAMPLE_ZERO
+    };
+
+    // Vulkan requires matching modes when both aspects resolve and `independentResolve` is false.
+    if !features.independent_resolve
+        && depth_mode != vk::ResolveModeFlags::NONE
+        && stencil_mode != vk::ResolveModeFlags::NONE
+        && depth_mode != stencil_mode
+    {
+        if supported_stencil.contains(depth_mode) {
+            stencil_mode = depth_mode;
+        } else {
+            depth_mode = vk::ResolveModeFlags::SAMPLE_ZERO;
+            stencil_mode = vk::ResolveModeFlags::SAMPLE_ZERO;
+        }
+    }
+
+    (depth_mode, stencil_mode)
 }

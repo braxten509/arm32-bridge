@@ -24,6 +24,7 @@ use super::gles_compute::{
 };
 use super::gles_context::EglContextGuard;
 use super::gles_corners::TurnedDraws;
+use super::gles_depth_resolve::DepthResolvers;
 use super::gles_framebuffers::{delete_texture, Framebuffers};
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
@@ -39,8 +40,11 @@ use super::gles_symbols::{
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, upload_texture_with_current_context};
 use super::gles_uniforms::UniformStream;
-use super::gles_views::{add_mirror, add_shared, make_view, refresh, written, ViewPlace, Views};
+use super::gles_views::{
+    add_mirror, add_shared, keep_compressed_blocks, make_view, refresh, written, ViewPlace, Views,
+};
 use super::gles_visibility::Visibility;
+use super::transfer_layout::CompressedBlocks;
 use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
 use crate::apple::graphics::eagl::{
     self, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetError, SharedEgl,
@@ -106,6 +110,8 @@ pub(super) struct CompiledRenderPipeline {
     pub clip_planes: u32,
     /// For shaders that write textures, whose pixel formats their source has to name.
     pub images: Option<RenderImages>,
+    /// Original pipeline specification kept for lazy counting-visibility shader variants.
+    pub counting_spec: Option<Box<RenderPipelineSpec>>,
 }
 
 /// Metadata stored per backend GLES 3 texture object.
@@ -159,6 +165,8 @@ pub(super) struct GlesState {
     pub pending_barrier_bits: u32,
     pub number_reader: NumberReader,
     pub depth_pairs: DepthPairs,
+    pub depth_resolvers: DepthResolvers,
+    pub compressed_blocks: CompressedBlocks,
     pub turned_draws: TurnedDraws,
     pub held_copies: HeldCopies,
     pub views: Views,
@@ -218,6 +226,8 @@ impl GlesState {
             pending_barrier_bits: 0,
             number_reader: NumberReader::default(),
             depth_pairs: DepthPairs::default(),
+            depth_resolvers: DepthResolvers::default(),
+            compressed_blocks: CompressedBlocks::default(),
             turned_draws: TurnedDraws::default(),
             held_copies: HeldCopies::default(),
             views: Views::default(),
@@ -500,6 +510,17 @@ impl MetalBackend for GlesBackend {
                 bytes_per_row,
                 bytes_per_image,
             );
+            keep_compressed_blocks(
+                state,
+                handle,
+                spec,
+                region,
+                level,
+                slice,
+                bytes,
+                bytes_per_row,
+                bytes_per_image,
+            );
             written(state, handle);
         });
     }
@@ -513,17 +534,27 @@ impl MetalBackend for GlesBackend {
         slice: usize,
         output: &mut [u8],
         bytes_per_row: usize,
-        _bytes_per_image: usize,
-    ) {
+        bytes_per_image: usize,
+    ) -> bool {
         self.with_state(|state| {
-            if let Some(_guard) = EglContextGuard::enter(state) {
-                state.sync_writes(
-                    GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT,
-                );
-                refresh(state, handle);
-                read_texture(state, handle, spec, region, level, slice, output, bytes_per_row);
-            }
-        });
+            let Some(_guard) = EglContextGuard::enter(state) else {
+                return false;
+            };
+            state
+                .sync_writes(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+            refresh(state, handle);
+            read_texture(
+                state,
+                handle,
+                spec,
+                region,
+                level,
+                slice,
+                output,
+                bytes_per_row,
+                bytes_per_image,
+            )
+        })
     }
 
     fn destroy_texture(&self, handle: u64) {
@@ -532,6 +563,7 @@ impl MetalBackend for GlesBackend {
             if guard.is_some() {
                 give_back_stencils(state, handle);
             }
+            state.compressed_blocks.forget(handle);
             if let Some(texture) = state.textures.remove(&handle) {
                 if guard.is_some() {
                     state.views.forget(handle);
@@ -568,6 +600,7 @@ impl MetalBackend for GlesBackend {
         self.with_state(|state| {
             if let Some(pipeline) = state.render_pipelines.remove(&handle) {
                 if let Some(_guard) = EglContextGuard::enter(state) {
+                    state.visibility.forget_pipeline(handle);
                     if pipeline.program != 0 {
                         unsafe { glDeleteProgram(pipeline.program) };
                     }
@@ -609,7 +642,7 @@ impl MetalBackend for GlesBackend {
         });
     }
 
-    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {
+    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<Vec<bool>, String> {
         self.with_state(|state| {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return Err("Metal EGL context unavailable".to_string());
@@ -625,18 +658,21 @@ impl MetalBackend for GlesBackend {
                     RecordedCommand::Processor(_) => {}
                 }
             }
-            for request in presents {
-                gles_present::present_drawable_texture(state, request);
-            }
-            Ok(())
+            let shown = presents
+                .iter()
+                .map(|request| gles_present::present_drawable_texture(state, request))
+                .collect();
+            Ok(shown)
         })
     }
 
-    fn present_texture(&self, request: &PresentRequest) {
+    fn present_texture(&self, request: &PresentRequest) -> bool {
         self.with_state(|state| {
             if let Some(_guard) = EglContextGuard::enter(state) {
-                gles_present::present_drawable_texture(state, request);
+                gles_present::present_drawable_texture(state, request)
+            } else {
+                false
             }
-        });
+        })
     }
 }
