@@ -559,7 +559,10 @@ fn new_identity_with(
     custom_stack: Option<(u32, u32)>,
     requested_stack_size: Option<u32>,
 ) -> Arc<Identity> {
-    let handle = NEXT_HANDLE.fetch_add(4, Ordering::Relaxed) + 4;
+    let handle = match runtime::platform().thread_record {
+        Some(make_record) => make_record(),
+        None => NEXT_HANDLE.fetch_add(4, Ordering::Relaxed) + 4,
+    };
     let made = Arc::new(Identity::with_options(
         handle,
         initial_blocked,

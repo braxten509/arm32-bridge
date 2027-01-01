@@ -16,7 +16,7 @@ use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
 
 use super::system::{apple_status_flags, host_open_flags};
-use super::{data_address, event_queue, function};
+use super::{data_address, event_queue, function, net_messages};
 use crate::apple_system::file_control;
 use crate::apple_system::kernel_queue;
 use crate::apple_system::net::{self, AddressEntry, Hints};
@@ -52,6 +52,7 @@ pub fn register() {
     socket_options();
     control();
     event_queue::register();
+    net_messages::register();
     names();
 }
 

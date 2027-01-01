@@ -319,6 +319,17 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         ("object_getClass", |context, words| {
             ok(if words(0) == 0 { 0 } else { context.word(words(0)) })
         }),
+        // nil has no class, and an object keeps the one it has when the new one is Nil.
+        ("object_setClass", |context, words| {
+            if words(0) == 0 {
+                return ok(0);
+            }
+            let before = context.word(words(0));
+            if words(1) != 0 {
+                context.set_word(words(0), words(1));
+            }
+            ok(before)
+        }),
         ("object_getClassName", |context, words| {
             let name = if words(0) == 0 {
                 "nil".to_string()

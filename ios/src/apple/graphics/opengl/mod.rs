@@ -120,6 +120,11 @@ pub fn register(registry: &mut Registry) {
         "glCompressedTexImage2D",
         textures::compressed_tex_image_two_dimensional as usize,
     );
+    registry.function(
+        "glCompressedTexSubImage2D",
+        textures::compressed_tex_sub_image_two_dimensional as usize,
+    );
+    registry.function("glTexStorage2D", textures::tex_storage_two_dimensional as usize);
     registry.function("glTexParameteri", textures::tex_parameter_int as usize);
     registry.function("glTexParameterf", textures::tex_parameter_float as usize);
     registry.function("glTexParameteriv", textures::tex_parameter_int_vector as usize);

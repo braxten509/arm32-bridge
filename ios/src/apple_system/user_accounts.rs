@@ -29,8 +29,8 @@ const USERS: [(&str, u32, u32, &str); 2] = [
 const GROUPS: [(&str, u32, &[&str]); 2] = [("wheel", ROOT_ID, &["root"]), ("mobile", MOBILE_ID, &[])];
 
 const ROOT_HOME: &str = "/var/root";
-const SHELL: &str = "/bin/sh";
-const NO_PASSWORD: &str = "*";
+pub const SHELL: &str = "/bin/sh";
+pub const NO_PASSWORD: &str = "*";
 /// Room for the texts of an answer: a home folder's path is the longest.
 const ANSWER_BYTES: usize = libc::PATH_MAX as usize + 256;
 
@@ -73,6 +73,42 @@ thread_local! {
 struct Room {
     next: *mut u8,
     left: usize,
+}
+
+/// A user as the lookups answer, in no particular layout.
+pub struct User {
+    pub name: &'static str,
+    pub user: u32,
+    pub group: u32,
+    pub full_name: &'static str,
+    pub home: String,
+}
+
+pub struct Group {
+    pub name: &'static str,
+    pub group: u32,
+    pub members: &'static [&'static str],
+}
+
+pub fn find_user(wanted: impl Fn(&str, u32) -> bool) -> Option<User> {
+    let &(name, user, group, full_name) = USERS.iter().find(|row| wanted(row.0, row.1))?;
+    let home = if user == ROOT_ID {
+        ROOT_HOME.to_string()
+    } else {
+        foundation::home()
+    };
+    Some(User {
+        name,
+        user,
+        group,
+        full_name,
+        home,
+    })
+}
+
+pub fn find_group(wanted: impl Fn(&str, u32) -> bool) -> Option<Group> {
+    let &(name, group, members) = GROUPS.iter().find(|row| wanted(row.0, row.1))?;
+    Some(Group { name, group, members })
 }
 
 /// The iPhone's number for the owner of a host file: the app's own files belong to `mobile`.
@@ -119,8 +155,8 @@ unsafe extern "C" fn ios_password_by_user(
     length: usize,
     result: *mut *mut ApplePassword,
 ) -> i32 {
-    let index = USERS.iter().position(|row| row.1 == user);
-    answer_user(index, entry, Room::new(buffer, length), result)
+    let found = find_user(|_, number| number == user);
+    answer_user(found, entry, Room::new(buffer, length), result)
 }
 
 unsafe extern "C" fn ios_password_by_name(
@@ -130,8 +166,8 @@ unsafe extern "C" fn ios_password_by_name(
     length: usize,
     result: *mut *mut ApplePassword,
 ) -> i32 {
-    let index = text_of(name).and_then(|name| USERS.iter().position(|row| row.0.as_bytes() == name));
-    answer_user(index, entry, Room::new(buffer, length), result)
+    let found = text_of(name).and_then(|wanted| find_user(|name, _| name.as_bytes() == wanted));
+    answer_user(found, entry, Room::new(buffer, length), result)
 }
 
 unsafe extern "C" fn ios_group_by_number(
@@ -141,8 +177,8 @@ unsafe extern "C" fn ios_group_by_number(
     length: usize,
     result: *mut *mut AppleGroup,
 ) -> i32 {
-    let index = GROUPS.iter().position(|row| row.1 == group);
-    answer_group(index, entry, Room::new(buffer, length), result)
+    let found = find_group(|_, number| number == group);
+    answer_group(found, entry, Room::new(buffer, length), result)
 }
 
 unsafe extern "C" fn ios_group_by_name(
@@ -152,8 +188,8 @@ unsafe extern "C" fn ios_group_by_name(
     length: usize,
     result: *mut *mut AppleGroup,
 ) -> i32 {
-    let index = text_of(name).and_then(|name| GROUPS.iter().position(|row| row.0.as_bytes() == name));
-    answer_group(index, entry, Room::new(buffer, length), result)
+    let found = text_of(name).and_then(|wanted| find_group(|name, _| name.as_bytes() == wanted));
+    answer_group(found, entry, Room::new(buffer, length), result)
 }
 
 extern "C" fn ios_own_password_by_user(user: u32) -> *mut ApplePassword {
@@ -215,30 +251,25 @@ unsafe fn text_of<'a>(name: *const libc::c_char) -> Option<&'a [u8]> {
 
 /// The `_r` calls return an error number (not through errno); an unknown entry is not an error.
 unsafe fn answer_user(
-    index: Option<usize>,
+    found: Option<User>,
     entry: *mut ApplePassword,
     mut room: Room,
     result: *mut *mut ApplePassword,
 ) -> i32 {
     *result = std::ptr::null_mut();
-    let Some(&(name, user, group, full_name)) = index.map(|index| &USERS[index]) else {
+    let Some(found) = found else {
         return 0;
-    };
-    let home = if user == ROOT_ID {
-        ROOT_HOME.to_string()
-    } else {
-        foundation::home()
     };
     let filled = (|| {
         Some(ApplePassword {
-            name: room.text(name)?,
+            name: room.text(found.name)?,
             password: room.text(NO_PASSWORD)?,
-            user,
-            group,
+            user: found.user,
+            group: found.group,
             change_time: 0,
             class: room.text("")?,
-            full_name: room.text(full_name)?,
-            home: room.text(&home)?,
+            full_name: room.text(found.full_name)?,
+            home: room.text(&found.home)?,
             shell: room.text(SHELL)?,
             expire_time: 0,
         })
@@ -252,13 +283,13 @@ unsafe fn answer_user(
 }
 
 unsafe fn answer_group(
-    index: Option<usize>,
+    found: Option<Group>,
     entry: *mut AppleGroup,
     mut room: Room,
     result: *mut *mut AppleGroup,
 ) -> i32 {
     *result = std::ptr::null_mut();
-    let Some(&(name, group, members)) = index.map(|index| &GROUPS[index]) else {
+    let Some(Group { name, group, members }) = found else {
         return 0;
     };
     let filled = (|| {

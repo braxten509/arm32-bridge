@@ -16,8 +16,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use arm32_bridge::android::system_calls::{self, threads};
-use arm32_bridge::engine::runtime::{mem, ArgSource, Handler, Ret};
+use arm32_bridge::engine::runtime::{call_guest, mem, stop_with_fault, ArgSource, Handler, Ret, Uc};
 use arm32_bridge::handler;
+use arm32_bridge::iphone_32bit::THREAD_CLEANUP_STACK;
 
 use super::super::function;
 use super::scheduling::{
@@ -453,6 +454,14 @@ pub(super) fn register() {
         .unwrap(),
     );
     function(
+        "pthread_exit",
+        handler!(|uc, args| {
+            let value = args.u32();
+            exit_thread(uc, value)
+        })
+        .unwrap(),
+    );
+    function(
         "pthread_testcancel",
         handler!(|uc, _args| check_pending_cancel(uc).unwrap_or(Ret::Void)).unwrap(),
     );
@@ -462,13 +471,33 @@ pub(super) fn register() {
     );
 }
 
-fn check_pending_cancel(uc: &mut arm32_bridge::engine::runtime::Uc) -> Option<Ret> {
+fn check_pending_cancel(uc: &mut Uc) -> Option<Ret> {
     let current = threads::current_handle();
     let should_cancel = with_cancel_table(|table| {
         let disabled = table.disabled.get(&current).copied().unwrap_or(false);
         !disabled && table.pending.remove(&current)
     });
-    should_cancel.then(|| forward(uc, bionic!("pthread_exit"), [PTHREAD_CANCELED, 0, 0, 0]))
+    should_cancel.then(|| exit_thread(uc, PTHREAD_CANCELED))
+}
+
+/// Ends the calling thread with `value`, after its `pthread_cleanup_push` handlers ran, newest first.
+///
+/// They run here, on top of the caller's stack, because their records lie on that stack. Each is taken off the
+/// list before it runs, as Apple does, so one that ends the thread again isn't run twice.
+fn exit_thread(uc: &mut Uc, value: u32) -> Ret {
+    let newest = threads::current_handle() + THREAD_CLEANUP_STACK;
+    loop {
+        let handler = mem().read_u32(newest);
+        if handler == 0 {
+            return forward(uc, bionic!("pthread_exit"), [value, 0, 0, 0]);
+        }
+        let [routine, argument, next] = [0, 4, 8].map(|offset| mem().read_u32(handler + offset));
+        mem().write_u32(newest, next);
+        if let Err(error) = call_guest(uc, routine, &[argument]) {
+            stop_with_fault(uc, error);
+            return Ret::Void;
+        }
+    }
 }
 
 fn with_cancel_table<R>(work: impl FnOnce(&mut CancelTable) -> R) -> R {

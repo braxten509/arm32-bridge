@@ -22,7 +22,7 @@ use super::bundle_info::{
 };
 use super::bundle_languages::{language_folders, language_objects, ordered, resource_places, strings_table};
 use crate::apple::core_data::files::locale::language_preferences;
-use crate::apple::core_data::{collections, plist, string};
+use crate::apple::core_data::{collections, plist, string, told_version};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::system_information;
@@ -267,7 +267,10 @@ pub(super) fn info_dictionary_object() -> Id {
     *INFO.get_or_init(|| {
         let path = format!("{}/Info.plist", app_folder());
         match std::fs::read(&path).ok().and_then(|bytes| plist::parse(&bytes)) {
-            Some(value) => plist::to_object(&value),
+            Some(mut value) => {
+                told_version::apply(&mut value);
+                plist::to_object(&value)
+            }
             None => {
                 crate::log!("can't read {path}");
                 collections::dictionary_from(&[])

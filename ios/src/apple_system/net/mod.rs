@@ -33,6 +33,7 @@ pub use lookup::{
 #[cfg(feature = "own_tests")]
 pub(crate) use lookup::{ios_getaddrinfo, AppleAddrinfo};
 pub use lookup_errors::last_lookup_error;
+pub use messages::{ios_recvmsg, ios_sendmsg, AppleMessage, MOST_PIECES};
 pub use options::{ios_getsockopt, ios_setsockopt};
 pub use sockets::{
     ios_accept, ios_bind, ios_connect, ios_getpeername, ios_getsockname, ios_listen, ios_recv, ios_recvfrom, ios_send,

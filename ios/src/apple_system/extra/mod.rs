@@ -18,6 +18,7 @@ mod rarer_calls;
 
 pub(crate) use locale::is_utf8;
 pub use locale::with_guest_ctype;
+pub use locale_objects::language_text;
 pub(crate) use locale_objects::with_locale;
 pub(crate) use posix_extras::{bsd_block_sort, ios_vasprintf};
 pub(crate) use process_calls::fill_entropy;

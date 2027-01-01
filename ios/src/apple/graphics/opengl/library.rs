@@ -197,6 +197,18 @@ system! {
         size: i32,
         data: *const u8
     );
+    glCompressedTexSubImage2D(
+        target: Enum,
+        level: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        format: Enum,
+        size: i32,
+        data: *const u8
+    );
+    glTexStorage2D(target: Enum, levels: i32, internal: Enum, width: i32, height: i32);
     glCompileShader(shader: u32);
     glShaderSource(shader: u32, count: i32, sources: *const *const u8, lengths: *const i32);
     glGetShaderiv(shader: u32, name: Enum, out: *mut i32);

@@ -96,6 +96,8 @@ pub(super) const MAX_CUBE_MAP_TEXTURE_SIZE: Enum = 0x851C;
 pub(super) const MAX_RENDERBUFFER_SIZE: Enum = 0x84E8;
 pub(super) const PROGRAM_BINARY_FORMAT_COUNT: Enum = 0x87FE;
 pub(super) const PROGRAM_BINARY_FORMATS: Enum = 0x87FF;
+pub(super) const RGBA_EIGHT_BITS: Enum = 0x8058;
+pub(super) const BGRA_EIGHT_BITS: Enum = 0x93A1;
 pub(super) const PVRTC_FORMATS: RangeInclusive<Enum> = 0x8C00..=0x8C03;
 pub(super) const TEXTURE_MAX_LEVEL: Enum = 0x813D;
 pub(super) const TEXTURE_MAX_ANISOTROPY: Enum = 0x84FE;

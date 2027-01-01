@@ -44,6 +44,13 @@ const DARWIN_SYMBOL_SUFFIXES: &[&str] = &[
     "$DARWIN_EXTSN_NOCANCEL",
 ];
 
+/// `_PTHREAD_SIG`, the first word of every thread record.
+const THREAD_SIGNATURE: u32 = 0x5448_5244;
+/// Where a thread record keeps the newest `pthread_cleanup_push` handler (`__cleanup_stack`).
+pub const THREAD_CLEANUP_STACK: u32 = 4;
+/// The record's two public words, rounded up to what `malloc` gives anyway.
+const THREAD_RECORD_SIZE: u32 = 16;
+
 pub static APPLE32: PlatformHooks = PlatformHooks {
     name: "iPhone (32-bit)",
     resolve_stub,
@@ -53,6 +60,7 @@ pub static APPLE32: PlatformHooks = PlatformHooks {
     packed_pairs: true,
     errno_from_host: darwin_errno,
     library_import: Some(library_import),
+    thread_record: Some(thread_record),
 };
 
 /// Makes a data import's guest object once and returns its guest address.
@@ -229,6 +237,19 @@ fn with_registry<ResultValue>(work: impl FnOnce(&mut Registry) -> ResultValue) -
 /// Apple's libSystem masks the low 2 bits of TPIDRURO; the 8-aligned block already matches.
 fn thread_pointer(tls_block: u32) -> u32 {
     tls_block & !3
+}
+
+/// Makes the start of Apple's thread record (`struct _opaque_pthread_t`), which a `pthread_t` points to.
+///
+/// Programs write into it themselves: `pthread_cleanup_push` is a macro that links its handler into the second
+/// word. The rest of Apple's record is private. Records stay after a thread ends, as thread identities do.
+fn thread_record() -> u32 {
+    let record = runtime::heap().malloc(THREAD_RECORD_SIZE);
+    assert!(record != 0, "no game memory left for a thread's record");
+    let memory = runtime::mem();
+    memory.write_u32(record, THREAD_SIGNATURE);
+    memory.write_u32(record + THREAD_CLEANUP_STACK, 0);
+    record
 }
 
 fn strip_darwin_suffix(name: &str) -> Option<&str> {

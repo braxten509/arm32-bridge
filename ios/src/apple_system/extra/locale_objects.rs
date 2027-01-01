@@ -217,11 +217,16 @@ extern "C" fn number_format() -> usize {
 }
 
 extern "C" fn locale_text(item: i32) -> usize {
-    lasting_text(match item {
+    lasting_text(language_text(item))
+}
+
+/// What `nl_langinfo` answers for one of Apple's numbers.
+pub fn language_text(item: i32) -> &'static str {
+    match item {
         0 if is_utf8() => "UTF-8",
         0 => "US-ASCII",
         _ => TEXTS.get(item.wrapping_sub(1) as usize).copied().unwrap_or(""),
-    })
+    }
 }
 
 extern "C" fn text_of_locale(item: i32, locale: usize) -> usize {

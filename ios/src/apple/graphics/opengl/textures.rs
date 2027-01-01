@@ -1,26 +1,27 @@
 //! OpenGL ES texture uploads, BGRA swizzling, PVRTC software decoding, and anisotropic sharpening.
 //!
 //! Used by `super::{merged_textures, mod}` for `glTexImage2D`, `glTexSubImage2D`,
-//! `glCompressedTexImage2D`, and `glTexParameter*`. Uses `super::{constants, extensions, library,
+//! `glTexStorage2D`, `glCompressedTex(Sub)Image2D`, and `glTexParameter*`. Uses `super::{constants, extensions, library,
 //! merged_textures}` and `crate::apple::graphics::{eagl, pvrtc, texture_cache}`.
 //!
 //! Main parts, in order: pixel-layout and sharpening constants, `Unpack` state, sibling unpack and
 //! GL entry points, and private pixel conversion, tracing, and anisotropic filtering helpers.
 
 use super::constants::{
-    BGRA, BUFFER_SIZE, HALF_FLOAT, HALF_FLOAT_OES, MAP_READ_BIT, MAX_TEXTURE_MAX_ANISOTROPY, PIXEL_UNPACK_BUFFER,
-    PIXEL_UNPACK_BUFFER_BINDING, PVRTC_FORMATS, RGBA, TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_MAX_ANISOTROPY,
-    TEXTURE_MIN_FILTER, UNPACK_ALIGNMENT, UNPACK_ROW_LENGTH, UNPACK_SKIP_PIXELS, UNPACK_SKIP_ROWS, UNSIGNED_BYTE,
+    BGRA, BGRA_EIGHT_BITS, BUFFER_SIZE, HALF_FLOAT, HALF_FLOAT_OES, MAP_READ_BIT, MAX_TEXTURE_MAX_ANISOTROPY,
+    PIXEL_UNPACK_BUFFER, PIXEL_UNPACK_BUFFER_BINDING, PVRTC_FORMATS, RGBA, RGBA_EIGHT_BITS,
+    TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_MAX_ANISOTROPY, TEXTURE_MIN_FILTER, UNPACK_ALIGNMENT, UNPACK_ROW_LENGTH,
+    UNPACK_SKIP_PIXELS, UNPACK_SKIP_ROWS, UNSIGNED_BYTE,
 };
 use super::extensions::{pvrtc_on_chip, system_has_extension};
 use super::library::{
-    glBindBuffer, glCompressedTexImage2D, glGetBufferParameteriv, glGetFloatv, glGetIntegerv, glMapBufferRange,
-    glPixelStorei, glTexImage2D, glTexParameterf, glTexParameterfv, glTexParameteri, glTexParameteriv, glTexSubImage2D,
-    glUnmapBuffer, Enum,
+    glBindBuffer, glCompressedTexImage2D, glCompressedTexSubImage2D, glGetBufferParameteriv, glGetFloatv,
+    glGetIntegerv, glMapBufferRange, glPixelStorei, glTexImage2D, glTexParameterf, glTexParameterfv, glTexParameteri,
+    glTexParameteriv, glTexStorage2D, glTexSubImage2D, glUnmapBuffer, Enum,
 };
 use super::merged_textures::{merge_decision, picture_key, texture_redefined, Merge, KEY_SAMPLE_BYTES};
 use crate::apple::graphics::{eagl, pvrtc, texture_cache};
-use std::sync::{Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 
 const RGBA_BYTES_PER_PIXEL: usize = 4;
 const UNPACK_ALIGNMENT_RGBA: i32 = 4;
@@ -184,22 +185,18 @@ pub(super) extern "C" fn compressed_tex_image_two_dimensional(
             }
         }
     }
-    if PVRTC_FORMATS.contains(&internal) && !pvrtc_on_chip() {
-        // 0x8C00/0x8C02 are 4 bits per pixel, 0x8C01/0x8C03 are 2.
-        let two_bits = internal & 1 == 1;
-        let needed = pvrtc::size(width.max(0) as u32, height.max(0) as u32, two_bits);
+    if unpacked_here(internal) {
         let unpack = unpack_state();
-        // Small mipmap levels: Apple's tools write fewer bytes than the
-        // 8x8-block minimum the decoder reads; the rest is taken as zero.
-        let given = (size.max(0) as usize).min(needed);
-        let pixels = read_source(&unpack, data, given).and_then(|mut bytes| {
-            bytes.resize(needed, 0);
-            texture_cache::unpacked(&bytes, width as u32, height as u32, internal, || {
-                pvrtc::decode(&bytes, width as u32, height as u32, two_bits)
-            })
-        });
-        match pixels {
-            Some(rgba) => upload_plain(&unpack, || unsafe {
+        // Without bytes the game only asks for room, which it fills in later.
+        let only_room = data.is_null() && unpack.buffer == 0;
+        let pixels = if only_room {
+            None
+        } else {
+            pvrtc_to_rgba(&unpack, internal, width, height, size, data)
+        };
+        if pixels.is_some() || only_room {
+            let pointer = pixels.as_ref().map_or(std::ptr::null(), |rgba| rgba.as_ptr());
+            upload_plain(&unpack, || unsafe {
                 glTexImage2D(
                     target,
                     level,
@@ -209,21 +206,95 @@ pub(super) extern "C" fn compressed_tex_image_two_dimensional(
                     border,
                     RGBA,
                     UNSIGNED_BYTE,
-                    rgba.as_ptr(),
+                    pointer,
                 )
-            }),
-            None => {
-                static ONCE: Once = Once::new();
-                ONCE.call_once(|| {
-                    crate::log!(
-                        "graphics: a PVRTC texture ({width}x{height}, {size} bytes) could not be decoded; it stays empty"
-                    )
-                });
-            }
+            });
         }
         return;
     }
     unsafe { glCompressedTexImage2D(target, level, internal, width, height, border, size, data) };
+}
+
+/// `glCompressedTexSubImage2D`: fills a texture made earlier, unpacking PVRTC where the chip can't.
+pub(super) extern "C" fn compressed_tex_sub_image_two_dimensional(
+    target: Enum,
+    level: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    format: Enum,
+    size: i32,
+    data: *const u8,
+) {
+    trace_texture("compressed part", level, format, width, height, size, data);
+    if !unpacked_here(format) {
+        unsafe { glCompressedTexSubImage2D(target, level, x, y, width, height, format, size, data) };
+        return;
+    }
+    let unpack = unpack_state();
+    if let Some(rgba) = pvrtc_to_rgba(&unpack, format, width, height, size, data) {
+        upload_plain(&unpack, || unsafe {
+            glTexSubImage2D(target, level, x, y, width, height, RGBA, UNSIGNED_BYTE, rgba.as_ptr())
+        });
+    }
+}
+
+/// `glTexStorage2D`: makes room in the format this layer's uploads really send.
+///
+/// PVRTC unpacked here and Apple's BGRA both arrive as RGBA; the chip refuses their own names.
+pub(super) extern "C" fn tex_storage_two_dimensional(
+    target: Enum,
+    levels: i32,
+    internal: Enum,
+    width: i32,
+    height: i32,
+) {
+    trace_texture("room", levels, internal, width, height, 0, std::ptr::null());
+    texture_redefined(target, 0);
+    let stored = if internal == BGRA_EIGHT_BITS || unpacked_here(internal) {
+        RGBA_EIGHT_BITS
+    } else {
+        internal
+    };
+    unsafe { glTexStorage2D(target, levels, stored, width, height) };
+}
+
+/// Reports whether `format` is PVRTC that this layer has to unpack itself.
+fn unpacked_here(format: Enum) -> bool {
+    PVRTC_FORMATS.contains(&format) && !pvrtc_on_chip()
+}
+
+/// Reads the game's PVRTC bytes and returns them as RGBA, or `None` (logged once) if unreadable.
+fn pvrtc_to_rgba(
+    unpack: &Unpack,
+    format: Enum,
+    width: i32,
+    height: i32,
+    size: i32,
+    data: *const u8,
+) -> Option<Arc<Vec<u8>>> {
+    // 0x8C00/0x8C02 are 4 bits per pixel, 0x8C01/0x8C03 are 2.
+    let two_bits = format & 1 == 1;
+    let needed = pvrtc::size(width.max(0) as u32, height.max(0) as u32, two_bits);
+    // Small mipmap levels: Apple's tools write fewer bytes than the
+    // 8x8-block minimum the decoder reads; the rest is taken as zero.
+    let given = (size.max(0) as usize).min(needed);
+    let pixels = read_source(unpack, data, given).and_then(|mut bytes| {
+        bytes.resize(needed, 0);
+        texture_cache::unpacked(&bytes, width as u32, height as u32, format, || {
+            pvrtc::decode(&bytes, width as u32, height as u32, two_bits)
+        })
+    });
+    if pixels.is_none() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            crate::log!(
+                "graphics: a PVRTC texture ({width}x{height}, {size} bytes) could not be decoded; it stays empty"
+            )
+        });
+    }
+    pixels
 }
 
 pub(super) extern "C" fn tex_parameter_int(target: Enum, name: Enum, value: i32) {

@@ -60,14 +60,15 @@ object GameSettings {
     fun settingsFor(id: String): List<Setting> = settings.filter { !it.onlyThere || id in it.onFor }
 
     /** The file of the game with CFBundleIdentifier `id`; null for an id that isn't a plain name. */
-    private fun file(
+    internal fun file(
         root: File,
         id: String,
+        folder: String = "game-settings",
     ): File? =
         if (id.isEmpty() || id == "." || id == ".." || id.any { !it.isLetterOrDigit() && it !in "._-" }) {
             null
         } else {
-            File(File(root, "game-settings"), id)
+            File(File(root, folder), id)
         }
 
     private fun saved(

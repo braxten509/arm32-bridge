@@ -19,6 +19,16 @@ const CPU_SUBTYPE_ARMV7: u32 = 9;
 const NX_LITTLE_ENDIAN: u32 = 1;
 const NX_ARCH_INFO_SIZE: u32 = 20;
 
+/// Apple's 32-bit `mach_header`, `segment_command` and `section`.
+const HEADER_BYTES: u32 = 28;
+const COMMAND_COUNT_OFFSET: u32 = 16;
+const SEGMENT_COMMAND: u32 = 1;
+const SEGMENT_NAME_OFFSET: u32 = 8;
+const SECTION_COUNT_OFFSET: u32 = 48;
+const SEGMENT_COMMAND_BYTES: u32 = 56;
+const SECTION_BYTES: u32 = 68;
+const NAME_BYTES: u32 = 16;
+
 /// Registers Darwin `dyld` image inspection, `dladdr`, and `backtrace` C functions.
 pub(super) fn register() {
     // dyld's view of loaded images: only the main 32-bit executable.
@@ -115,11 +125,52 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    // getsectbynamefromheader(header, segment, section): the section's own record in the header, or null.
+    function(
+        "getsectbynamefromheader",
+        handler!(|uc, args| {
+            let (header, segment, section) = (args.u32(), args.u32(), args.u32());
+            if header == 0 || segment == 0 || section == 0 {
+                return Ret::U32(0);
+            }
+            Ret::U32(section_record(header, segment, section).unwrap_or(0))
+        })
+        .unwrap(),
+    );
     function("NSVersionOfLinkTimeLibrary", |_uc, _args| Ret::U32(u32::MAX));
     function(
         "NXGetLocalArchInfo",
         handler!(|_uc, _args| Ret::U32(local_arch_info())).unwrap(),
     );
+}
+
+/// Walks a 32-bit header's segments for the section with these names (up to 16 letters each).
+fn section_record(header: u32, segment: u32, section: u32) -> Option<u32> {
+    let memory = mem();
+    let same = |at: u32, wanted: u32| {
+        for letter in 0..NAME_BYTES {
+            let (one, other) = (memory.read_u8(at + letter), memory.read_u8(wanted + letter));
+            if one != other {
+                return false;
+            }
+            if one == 0 {
+                break;
+            }
+        }
+        true
+    };
+    let mut command = header + HEADER_BYTES;
+    for _ in 0..memory.read_u32(header + COMMAND_COUNT_OFFSET) {
+        if memory.read_u32(command) == SEGMENT_COMMAND && same(command + SEGMENT_NAME_OFFSET, segment) {
+            let count = memory.read_u32(command + SECTION_COUNT_OFFSET);
+            let mut sections = (0..count).map(|index| command + SEGMENT_COMMAND_BYTES + index * SECTION_BYTES);
+            if let Some(found) = sections.find(|&record| same(record, section)) {
+                return Some(found);
+            }
+        }
+        command += memory.read_u32(command + 4);
+    }
+    None
 }
 
 /// Returns a permanent 32-bit `NXArchInfo` describing Apple armv7.

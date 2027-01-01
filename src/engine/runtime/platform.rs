@@ -30,6 +30,8 @@ pub struct PlatformHooks {
     pub errno_from_host: fn(i32) -> i32,
     /// Resolves an undefined 32-bit ELF library import on non-Android platforms.
     pub library_import: Option<fn(&str, bool, bool, bool) -> u32>,
+    /// Makes the guest record a new thread's `pthread_t` points to (`None`: a `pthread_t` is a plain number).
+    pub thread_record: Option<fn() -> u32>,
 }
 
 /// Android: bionic phone functions, Linux system calls, TPIDRURO equals the TLS block.
@@ -42,6 +44,7 @@ pub static ANDROID: PlatformHooks = PlatformHooks {
     packed_pairs: false,
     errno_from_host: same_errno,
     library_import: None,
+    thread_record: None,
 };
 
 static PLATFORM: OnceLock<&'static PlatformHooks> = OnceLock::new();

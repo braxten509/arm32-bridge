@@ -1,6 +1,6 @@
 // A game's settings: internet access and recording, its saved data, and an iPhone game's own switches.
-// Used by MainScreen.kt. Uses PanelParts.kt for its looks, OfflineAccess.kt and OfflineBridge.kt, and GameSettings.kt.
-// Main parts: GameSettingsPanel, InternetBox, SavedDataBox, GameBox, ProblemsDialog and formatOfflineBytes.
+// Used by MainScreen.kt. Uses PanelParts.kt for its looks, OfflineAccess.kt and OfflineBridge.kt, GameSettings.kt, and NewestVersion.kt.
+// Main parts: GameSettingsPanel, InternetBox, SavedDataBox, GameBox, NewestVersionSwitch, ProblemsDialog and formatOfflineBytes.
 
 package dev.braxten.gamebridge
 
@@ -39,6 +39,13 @@ private val RECORD_INFO =
     InfoNote(
         "Record",
         "Keeps a copy of what the game downloads while you play, so it can still work with internet access off.",
+    )
+
+private val NEWEST_VERSION_INFO =
+    InfoNote(
+        "Pretend to be up to date",
+        "Tells the game it is the newest version, for games that stop and ask for an update. " +
+            "It works for some games. It could hurt an online save or get an account blocked. A change counts from the game's next start.",
     )
 
 /** Everything that can be set for one game, in boxes. */
@@ -184,6 +191,44 @@ private fun MainActivity.GameBox(game: Game) {
             ) { on ->
                 GameSettings.set(filesDir, game.packageName, item.key, on)
                 choices = GameSettings.choices(filesDir, game.packageName)
+            }
+        }
+        PanelLine()
+        NewestVersionSwitch(game)
+    }
+}
+
+/** Tells the game it is the App Store's newest version (NewestVersion); turning it on asks the App Store first. */
+@Composable
+private fun MainActivity.NewestVersionSwitch(game: Game) {
+    val scope = rememberCoroutineScope()
+    var on by remember { mutableStateOf(NewestVersion.isOn(filesDir, game.packageName)) }
+    var asking by remember { mutableStateOf(false) }
+    PanelSwitch(
+        "Pretend to be up to date",
+        on = on || asking,
+        info = NEWEST_VERSION_INFO,
+        enabled = !asking,
+    ) { turnOn ->
+        if (!turnOn) {
+            NewestVersion.turnOff(filesDir, game.packageName)
+            on = false
+            return@PanelSwitch
+        }
+        asking = true
+        scope.launch {
+            val listed =
+                withContext(Dispatchers.IO) { runCatching { NewestVersion.turnOn(filesDir, game.packageName) } }
+            on = listed.getOrDefault(false)
+            asking = false
+            if (!on) {
+                val message =
+                    if (listed.isSuccess) {
+                        "The App Store doesn't have this game anymore."
+                    } else {
+                        "Couldn't reach the App Store."
+                    }
+                Toast.makeText(this@NewestVersionSwitch, message, Toast.LENGTH_LONG).show()
             }
         }
     }

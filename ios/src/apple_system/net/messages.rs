@@ -24,20 +24,20 @@ const APPLE_SCM_RIGHTS: i32 = 1;
 const APPLE_CONTROL_HEADER: usize = 12;
 const APPLE_CONTROL_ALIGNMENT: usize = 4;
 const DESCRIPTOR_BYTES: usize = 4;
-const MOST_PIECES: i32 = 1024;
+pub const MOST_PIECES: i32 = 1024;
 /// Room beyond twice Apple's for the host's bigger control headers.
 const HOST_CONTROL_SPARE: usize = 64;
 
 /// Apple's `struct msghdr`.
 #[repr(C)]
-struct AppleMessage {
-    name: *mut u8,
-    name_length: u32,
-    pieces: *mut libc::iovec,
-    piece_count: i32,
-    control: *mut u8,
-    control_length: u32,
-    flags: i32,
+pub struct AppleMessage {
+    pub name: *mut u8,
+    pub name_length: u32,
+    pub pieces: *mut libc::iovec,
+    pub piece_count: i32,
+    pub control: *mut u8,
+    pub control_length: u32,
+    pub flags: i32,
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -61,7 +61,9 @@ unsafe fn host_message(message: *const AppleMessage) -> Option<libc::msghdr> {
     Some(host)
 }
 
-unsafe extern "C" fn ios_sendmsg(descriptor: i32, message: *const AppleMessage, flags: i32) -> isize {
+/// # Safety
+/// The message and everything it points at must be readable, and for receiving writable.
+pub unsafe extern "C" fn ios_sendmsg(descriptor: i32, message: *const AppleMessage, flags: i32) -> isize {
     let Some(mut host) = host_message(message) else {
         return -1;
     };
@@ -99,7 +101,9 @@ unsafe extern "C" fn ios_sendmsg(descriptor: i32, message: *const AppleMessage, 
     blocking(|| unsafe { libc::sendmsg(descriptor, &host, host_message_flags(flags)) })
 }
 
-unsafe extern "C" fn ios_recvmsg(descriptor: i32, message: *mut AppleMessage, flags: i32) -> isize {
+/// # Safety
+/// The message and everything it points at must be readable, and for receiving writable.
+pub unsafe extern "C" fn ios_recvmsg(descriptor: i32, message: *mut AppleMessage, flags: i32) -> isize {
     let Some(mut host) = host_message(message) else {
         return -1;
     };

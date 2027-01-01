@@ -45,6 +45,7 @@ pub mod game_fixes;
 pub mod locale;
 pub mod mach;
 pub mod net;
+mod net_messages;
 pub mod objects;
 pub mod regex;
 pub mod signals;

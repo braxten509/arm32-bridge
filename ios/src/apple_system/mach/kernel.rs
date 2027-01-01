@@ -24,19 +24,24 @@ const HOST_PAGE_BYTES: u64 = 4096;
 pub(crate) const APPLE_PAGE_SIZE: usize = 16384;
 const HOST_VM_INFO_FLAVOR: i32 = 2;
 const HOST_VM_INFO_MAX_WORDS: usize = 15;
-const TASK_BASIC_INFO_64_FLAVOR: i32 = 5;
-const TASK_BASIC_INFO_64_ALT_FLAVOR: i32 = 18;
+/// From before iOS 5, when the sizes in `TASK_BASIC_INFO_64` were still 32 bits wide.
+const TASK_BASIC_INFO_NARROW_FLAVOR: i32 = 5;
+const TASK_BASIC_INFO_64_FLAVOR: i32 = 18;
 const TASK_LOADER_INFO_FLAVOR: i32 = 17;
-const TASK_LOADER_INFO_BYTES: usize = 20;
+const TASK_LOADER_INFO_WORDS: usize = 5;
 const TASK_VM_INFO_FLAVOR: i32 = 22;
-/// The 64-bit words of `task_vm_info` up to `limit_bytes_remaining`, the last one filled in.
-const TASK_VM_INFO_WORDS: usize = 43;
-/// Its fields for memory in use: resident, its peak, internal, its peak, and `phys_footprint`.
+/// The 32-bit words of `task_vm_info` up to `limit_bytes_remaining`, the last field filled in.
+const TASK_VM_INFO_WORDS: usize = 86;
+/// The least room a caller must have: up to the resident size.
+const TASK_VM_INFO_LEAST_WORDS: usize = 6;
+/// Its 64-bit fields for memory in use: resident, its peak, internal, its peak, and `phys_footprint`.
 const TASK_VM_INFO_IN_USE: [usize; 5] = [2, 3, 6, 7, 18];
 /// Its field for what the app may still take, `limit_bytes_remaining`.
 const TASK_VM_INFO_LEFT: usize = 42;
 const MACH_TASK_BASIC_INFO_FLAVOR: i32 = 20;
-const TASK_BASIC_INFO_MIN_BYTES: usize = 24;
+const TASK_BASIC_INFO_NARROW_WORDS: usize = 8;
+const TASK_BASIC_INFO_64_WORDS: usize = 10;
+const MACH_TASK_BASIC_INFO_WORDS: usize = 12;
 const KERN_INVALID_ARGUMENT: i32 = 4;
 const VM_FLAGS_ANYWHERE: i32 = 1;
 const VM_FLAGS_OVERWRITE: i32 = 0x4000;
@@ -262,8 +267,81 @@ extern "C" fn host_statistics(_host: u32, flavor: i32, info: *mut u32, count: *m
 }
 
 /// `task_info`: fills in virtual and resident memory sizes for supported task flavors.
-extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32) -> i32 {
-    let resident = std::fs::read_to_string("/proc/self/statm")
+///
+/// Only the flavor's own size is ever written, whatever room the caller claims: many games pass
+/// `sizeof(info)`, four times the true count of 32-bit words, and their variable ends where Apple's answer does.
+extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u32, count: *mut u32) -> i32 {
+    if info.is_null() || count.is_null() {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let room = unsafe { *count } as usize;
+    let virtual_size = phone_models::memory_bytes();
+    let mut words = [0u32; TASK_VM_INFO_WORDS];
+    let (needed, filled) = match flavor {
+        // suspend_count, then virtual and resident size; Apple packs them without a gap.
+        TASK_BASIC_INFO_64_FLAVOR => {
+            put_long(&mut words, 1, virtual_size);
+            put_long(&mut words, 3, resident_bytes());
+            (TASK_BASIC_INFO_64_WORDS, TASK_BASIC_INFO_64_WORDS)
+        }
+        TASK_BASIC_INFO_NARROW_FLAVOR => {
+            words[1] = virtual_size.min(u64::from(u32::MAX)) as u32;
+            words[2] = resident_bytes().min(u64::from(u32::MAX)) as u32;
+            (TASK_BASIC_INFO_NARROW_WORDS, TASK_BASIC_INFO_NARROW_WORDS)
+        }
+        // virtual, resident and largest resident size.
+        MACH_TASK_BASIC_INFO_FLAVOR => {
+            let resident = resident_bytes();
+            put_long(&mut words, 0, virtual_size);
+            put_long(&mut words, 2, resident);
+            put_long(&mut words, 4, resident);
+            (MACH_TASK_BASIC_INFO_WORDS, MACH_TASK_BASIC_INFO_WORDS)
+        }
+        // As many of the fields as the caller has room for: each iOS version added some.
+        TASK_VM_INFO_FLAVOR => {
+            let resident = resident_bytes();
+            put_long(&mut words, 0, virtual_size);
+            // Word 2 is the number of regions, word 3 the page size.
+            words[3] = APPLE_PAGE_SIZE as u32;
+            for resident_field in TASK_VM_INFO_IN_USE {
+                put_long(&mut words, resident_field * 2, resident);
+            }
+            let left = u64::from(page_counts()[0]) * APPLE_PAGE_SIZE as u64;
+            put_long(&mut words, TASK_VM_INFO_LEFT * 2, left);
+            (TASK_VM_INFO_LEAST_WORDS, room.min(TASK_VM_INFO_WORDS))
+        }
+        // TASK_DYLD_INFO: an address and a size, then 1 for "64-bit".
+        TASK_LOADER_INFO_FLAVOR => {
+            let (address, size) = loader_facts::address_and_size();
+            put_long(&mut words, 0, address as u64);
+            put_long(&mut words, 2, size as u64);
+            words[4] = 1;
+            (TASK_LOADER_INFO_WORDS, TASK_LOADER_INFO_WORDS)
+        }
+        _ => {
+            crate::log!("task_info flavor {flavor}: not known");
+            return KERN_FAILURE;
+        }
+    };
+    if room < needed {
+        return KERN_INVALID_ARGUMENT;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(words.as_ptr(), info, filled);
+        *count = filled as u32;
+    }
+    KERN_SUCCESS
+}
+
+/// Puts a 64-bit value into `words`, its low half at `index`.
+fn put_long(words: &mut [u32], index: usize, value: u64) {
+    words[index] = value as u32;
+    words[index + 1] = (value >> 32) as u32;
+}
+
+/// How much real memory this program uses now.
+fn resident_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|text| {
             text.split_whitespace()
@@ -271,51 +349,7 @@ extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32)
                 .and_then(|number| number.parse::<u64>().ok())
         })
         .unwrap_or(0)
-        * HOST_PAGE_BYTES;
-    unsafe {
-        let bytes = (*count as usize) * std::mem::size_of::<u32>();
-        std::ptr::write_bytes(info, 0, bytes);
-        match flavor {
-            // TASK_BASIC_INFO_64 (5) on 64-bit: suspend_count i32, virtual u64, resident u64.
-            TASK_BASIC_INFO_64_FLAVOR | TASK_BASIC_INFO_64_ALT_FLAVOR if bytes >= TASK_BASIC_INFO_MIN_BYTES => {
-                *(info.add(8) as *mut u64) = phone_models::memory_bytes();
-                *(info.add(16) as *mut u64) = resident;
-            }
-            // MACH_TASK_BASIC_INFO (20): virtual u64, resident u64, resident max u64.
-            MACH_TASK_BASIC_INFO_FLAVOR if bytes >= TASK_BASIC_INFO_MIN_BYTES => {
-                *(info as *mut u64) = phone_models::memory_bytes();
-                *(info.add(8) as *mut u64) = resident;
-                *(info.add(16) as *mut u64) = resident;
-            }
-            // TASK_VM_INFO: as many of the fields as the caller has room for.
-            TASK_VM_INFO_FLAVOR if bytes >= TASK_BASIC_INFO_MIN_BYTES => {
-                let mut fields = [0u64; TASK_VM_INFO_WORDS];
-                fields[0] = phone_models::memory_bytes();
-                // Two 32-bit fields: the number of regions, then the page size.
-                fields[1] = (APPLE_PAGE_SIZE as u64) << 32;
-                for resident_field in TASK_VM_INFO_IN_USE {
-                    fields[resident_field] = resident;
-                }
-                fields[TASK_VM_INFO_LEFT] = u64::from(page_counts()[0]) * APPLE_PAGE_SIZE as u64;
-                let given = bytes.min(std::mem::size_of_val(&fields));
-                std::ptr::copy_nonoverlapping(fields.as_ptr() as *const u8, info, given);
-                *count = (given / std::mem::size_of::<u32>()) as u32;
-            }
-            // TASK_DYLD_INFO: an address and a size, then 1 for "64-bit".
-            TASK_LOADER_INFO_FLAVOR if bytes >= TASK_LOADER_INFO_BYTES => {
-                let (address, size) = loader_facts::address_and_size();
-                (info as *mut u64).write_unaligned(address as u64);
-                (info.add(8) as *mut u64).write_unaligned(size as u64);
-                (info.add(16) as *mut u32).write_unaligned(1);
-                *count = (TASK_LOADER_INFO_BYTES / size_of::<u32>()) as u32;
-            }
-            _ => {
-                crate::log!("task_info flavor {flavor}: not known");
-                return KERN_FAILURE;
-            }
-        }
-    }
-    KERN_SUCCESS
+        * HOST_PAGE_BYTES
 }
 
 pub(super) extern "C" fn vm_deallocate(_task: u32, address: usize, size: usize) -> i32 {

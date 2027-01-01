@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use super::urls::{file_path_of, make_file_url};
 use crate::apple::core_data::foundation::bundle_loading;
-use crate::apple::core_data::{collections, plist, string};
+use crate::apple::core_data::{collections, plist, string, told_version};
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -134,7 +134,12 @@ fn info_dict_for_directory(directory: &str) -> Id {
     ];
     for candidate in candidates {
         if let Ok(bytes) = std::fs::read(&candidate) {
-            if let Some(parsed) = plist::parse(&bytes) {
+            if let Some(mut parsed) = plist::parse(&bytes) {
+                if crate::loader::try_app_folder()
+                    .is_some_and(|app| app.trim_end_matches('/') == directory.trim_end_matches('/'))
+                {
+                    told_version::apply(&mut parsed);
+                }
                 return plist::to_immutable_object(&parsed);
             }
         }

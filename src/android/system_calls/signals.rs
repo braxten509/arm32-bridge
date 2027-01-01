@@ -552,6 +552,52 @@ pub(super) fn set_action(signal: u32, action: Option<Action>) -> Action {
     old
 }
 
+/// A handler set by a game whose own system (an iPhone's) keeps its handlers elsewhere.
+pub struct SharedHandler {
+    pub handler: u32,
+    pub mask: u32,
+    /// The handler takes three arguments.
+    pub with_information: bool,
+    pub restarts: bool,
+    /// The handler serves one signal, then the default comes back.
+    pub only_once: bool,
+    /// The same signal may come again while it is handled.
+    pub may_nest: bool,
+}
+
+/// Enters such a handler here, where timers and signals between threads look for it.
+///
+/// Signals keep the number the game's system gives them.
+pub fn share_handler(signal: u32, shared: &SharedHandler) {
+    let flag = |wanted: bool, flag: u32| if wanted { flag } else { 0 };
+    let action = Action {
+        handler: shared.handler,
+        mask: u64::from(shared.mask),
+        flags: flag(shared.with_information, SA_SIGINFO)
+            | flag(shared.restarts, SA_RESTART)
+            | flag(shared.only_once, SA_RESETHAND)
+            | flag(shared.may_nest, SA_NODEFER),
+        ..Action::default()
+    };
+    set_action(signal, Some(action));
+}
+
+/// The signals this thread blocks, numbers 1 to 32 from the lowest bit on.
+pub fn blocked_signals() -> u32 {
+    current_identity().blocked.load(Ordering::SeqCst) as u32
+}
+
+pub fn set_blocked_signals(mask: u32) {
+    let me = current_identity();
+    let above = me.blocked.load(Ordering::SeqCst) & !u64::from(u32::MAX);
+    me.blocked.store(above | u64::from(mask), Ordering::SeqCst);
+}
+
+/// Queues a signal for one thread and wakes it; returns an errno value (0 = sent).
+pub fn send_to_thread(thread: u32, signal: u32) -> u32 {
+    send(thread, signal)
+}
+
 /// Updates only `SA_RESTART` on `signal`'s stored action under one lock acquisition.
 pub(super) fn set_restart_flag(signal: u32, restart: bool) {
     let mut shared = shared();

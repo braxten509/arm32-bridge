@@ -9,12 +9,14 @@
 //! handler tables, `register`, and shared helpers (`bionic!`, errno/status translation, and
 //! argument forwarding).
 
+mod accounts;
 mod atomics;
 mod data;
 mod directories;
 mod files;
 mod images;
 mod numbers;
+mod other_programs;
 mod process;
 mod scheduling;
 mod semaphores;
@@ -50,7 +52,6 @@ const REUSED: &[&str] = &[
     "munmap",
     "mprotect",
     "nan",
-    "dlclose",
     "dlerror",
     "memcpy",
     "memmove",
@@ -287,7 +288,6 @@ const REUSED: &[&str] = &[
     "pthread_equal",
     "pthread_join",
     "pthread_detach",
-    "pthread_exit",
     "pthread_key_create",
     "pthread_key_delete",
     "pthread_getspecific",
@@ -330,6 +330,8 @@ pub fn register() {
     text::register();
     numbers::register();
     process::register();
+    other_programs::register();
+    accounts::register();
     images::register();
     threads::register();
     semaphores::register();

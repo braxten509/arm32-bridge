@@ -30,6 +30,10 @@ const CPU_SUBTYPE_ARMV7: i32 = 9;
 const KINFO_PROC_SIZE: usize = 492;
 const UTSNAME_FIELD_SIZE: usize = 256;
 const RTLD_NOLOAD: u32 = 0x10;
+const RTLD_FIRST: u32 = 0x100;
+/// What `dlopen(NULL)` gives instead of a real handle: search everything, or only the program.
+const RTLD_DEFAULT: u32 = -2i32 as u32;
+const RTLD_MAIN_ONLY: u32 = -5i32 as u32;
 
 const IFADDRS_BLOCK_SIZE: u32 = 512;
 const IFADDRS_NODE_SIZE: u32 = 28;
@@ -38,6 +42,11 @@ const IFF_BROADCAST: u32 = 0x2;
 const IFF_LOOPBACK: u32 = 0x8;
 const IFF_RUNNING: u32 = 0x40;
 const IFF_MULTICAST: u32 = 0x8000;
+
+/// The address of something the program itself offers by name.
+fn own_export(name: &str) -> Option<u32> {
+    shared().macho_exports.get("")?.get(name).copied()
+}
 
 /// Registers Darwin process/system queries, clocks, dynamic lookup, `exit`, `reallocf`, and interfaces.
 pub(super) fn register() {
@@ -180,20 +189,44 @@ pub(super) fn register() {
         "dlopen",
         handler!(|uc, args| {
             let (name, flags) = (args.u32(), args.u32());
-            if name != 0 && flags & RTLD_NOLOAD != 0 {
+            // Mono looks a game's own functions up in its own list only when it gets exactly this value.
+            if name == 0 {
+                return Ret::U32(if flags & RTLD_FIRST != 0 {
+                    RTLD_MAIN_ONLY
+                } else {
+                    RTLD_DEFAULT
+                });
+            }
+            if flags & RTLD_NOLOAD != 0 {
                 return Ret::U32(0);
             }
             forward(uc, bionic!("dlopen"), [name, flags, 0, 0])
         })
         .unwrap(),
     );
-    // dlsym(handle, name): checks guest library exports, then this layer's data/function tables.
+    function(
+        "dlclose",
+        handler!(|uc, args| {
+            let handle = args.u32();
+            if matches!(handle, RTLD_DEFAULT | RTLD_MAIN_ONLY) {
+                return Ret::U32(0);
+            }
+            forward(uc, bionic!("dlclose"), [handle, 0, 0, 0])
+        })
+        .unwrap(),
+    );
+    // dlsym(handle, name): the program's own names, then (unless only those are asked for) the libraries' and ours.
     function(
         "dlsym",
         handler!(|uc, args| {
-            let (_handle, name) = (args.u32(), args.u32());
+            let (handle, name) = (args.u32(), args.u32());
             let name = mem().string(name);
-            let address = guest_export(&name)
+            let own = own_export(&name);
+            if handle == RTLD_MAIN_ONLY {
+                return Ret::U32(own.unwrap_or(0));
+            }
+            let address = own
+                .or_else(|| guest_export(&name))
                 .or_else(|| iphone_32bit::data_address(&name))
                 .or_else(|| iphone_32bit::provides_function(&name).then(|| runtime::stub_for(&name)))
                 .unwrap_or(0);

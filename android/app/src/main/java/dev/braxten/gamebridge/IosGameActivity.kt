@@ -2,7 +2,7 @@
 //
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
 // Each game has a process of its own (IosPlaces.kt); IosGamePlaces.kt declares the screens of the further places.
-// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosServicesActivity.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosServicesActivity.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt, NewestVersion.kt and Plist.kt.
 //
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
@@ -306,8 +306,10 @@ open class IosGameActivity :
         nativeSetReport(name, iosReportFolder().path)
         // The settings on in its card's Settings (saved, so they hold after a restart).
         nativeSetSettings(
-            GameSettings.env(filesDir, iosGameId(owner)) + moreSettings() + IosApps.proofSetting(File(app)),
+            GameSettings.env(filesDir, iosGameId(owner)) + NewestVersion.env(filesDir, iosGameId(owner)) +
+                moreSettings() + IosApps.proofSetting(File(app)),
         )
+        NewestVersion.refresh(filesDir, iosGameId(owner))
         nativeSetScreenRate(topScreenRate())
         nativeAccessibility(iosAccessibilitySwitches(this))
         sensors?.let {
