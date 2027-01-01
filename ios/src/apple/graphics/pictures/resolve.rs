@@ -21,9 +21,8 @@ use super::types::{
 };
 #[cfg(feature = "own_tests")]
 use super::walk::flatten;
-use crate::apple::graphics::drawing::{self, StrokeStyle, TextLook};
+use crate::apple::graphics::drawing::{self, Stretch, StrokeStyle, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-#[cfg(feature = "own_tests")]
 use crate::apple_objects::runtime::Id;
 use crate::doors::graphics as doors;
 
@@ -35,6 +34,9 @@ pub(super) const COLOR_PREFIX: &str = "\u{1}color:";
 
 /// Stands for a `CGImage` (a layer's contents) until `resolve`.
 pub(super) const CG_IMAGE_PREFIX: &str = "\u{1}cgimage:";
+
+/// Stands for a `CGImage` that a layer's `contentsCenter` cuts in nine, until `resolve` (see `cut_path`).
+const CUT_PREFIX: &str = "\u{1}cgcut:";
 
 /// Stands for a layer's background or border until `resolve`.
 const BOX_PREFIX: &str = "\u{1}box:";
@@ -161,6 +163,29 @@ pub(super) fn parts(shown: &Shown) -> Vec<(String, Rect, (f64, f64), Option<Rect
     out
 }
 
+/// The path standing for a `CGImage` cut as `stretch` says; `parts` splits it like a stretchable `UIImage`.
+pub(super) fn cut_path(picture: Id, stretch: &Stretch) -> String {
+    let ([x, y, width, height], [top, left, bottom, right]) = (stretch.area, stretch.caps);
+    format!("{CUT_PREFIX}{picture:x},{x},{y},{width},{height},{top},{left},{bottom},{right}")
+}
+
+/// The file of one part of a cut `CGImage`, or of all it shows where it was not split.
+fn cut_file(text: &str) -> Option<String> {
+    let (text, part) = match text.split_once(PART_MARK) {
+        Some((text, part)) => (text, Some(part.parse().ok()?)),
+        None => (text, None),
+    };
+    let (id, cut) = text.split_once(',')?;
+    let cut: Vec<usize> = cut.split(',').filter_map(|number| number.parse().ok()).collect();
+    let [x, y, width, height, top, left, bottom, right] = cut.try_into().ok()?;
+    let stretch = Stretch {
+        area: [x, y, width, height],
+        caps: [top, left, bottom, right],
+    };
+    let area = part.map_or(stretch.area, |part| stretch.part(part));
+    drawing::cg_cut_picture(usize::from_str_radix(id, 16).ok()?, area)
+}
+
 /// The path standing for a colour (straight red, green, blue, alpha).
 pub(super) fn color_path(rgba: [f64; 4]) -> String {
     format!("{COLOR_PREFIX}{},{},{},{}", rgba[0], rgba[1], rgba[2], rgba[3])
@@ -186,6 +211,9 @@ pub(super) fn drawn_file(path: &str, scale: f64) -> Option<Option<String>> {
     let rgba = |values: &[f64]| [values[0], values[1], values[2], values[3]];
     if let Some(id) = path.strip_prefix(CG_IMAGE_PREFIX) {
         return Some(usize::from_str_radix(id, 16).ok().and_then(drawing::cg_picture));
+    }
+    if let Some(cut) = path.strip_prefix(CUT_PREFIX) {
+        return Some(cut_file(cut));
     }
     if let Some(rest) = path.strip_prefix(BOX_PREFIX) {
         return Some(numbers(rest).filter(|values| values.len() == 13).and_then(|values| {

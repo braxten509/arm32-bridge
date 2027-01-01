@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use super::cache::{cached, reusable, with_caching, Classes, BUILT};
-use super::resolve::{CG_IMAGE_PREFIX, GRADIENT_PREFIX, IMAGE_PREFIX, SHAPE_PREFIX};
+use super::resolve::{cut_path, CG_IMAGE_PREFIX, GRADIENT_PREFIX, IMAGE_PREFIX, SHAPE_PREFIX};
 use super::snapshot::{coming_times, in_z_order, poses, presented, shown_now, snapshot, z_of, DELAY};
 use super::types::{live_anim, Node, Pose, Shadow, Shown};
 use crate::apple::graphics::animation;
@@ -225,20 +225,18 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
         None
     } else if Classes::is(contents, classes.image) {
         let points = views::image_points(contents);
-        Some((format!("{IMAGE_PREFIX}{contents:x}"), (points.width, points.height)))
+        Some((
+            format!("{IMAGE_PREFIX}{contents:x}"),
+            (points.width, points.height),
+            None,
+        ))
     } else {
-        let scale = layers::contents_scale(layer);
-        let scale = if scale > 0.0 { scale } else { 1.0 };
-        drawing::cg_size(contents).map(|(w, h)| {
-            (
-                format!("{CG_IMAGE_PREFIX}{contents:x}"),
-                (w as f64 / scale, h as f64 / scale),
-            )
-        })
+        cg_contents(layer, contents)
     };
-    if let Some((path, own)) = own {
+    if let Some((path, own, caps)) = own {
         out.push(Shown {
             size: own,
+            caps,
             ..plain(
                 path,
                 gravity_rect(
@@ -366,6 +364,27 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
         }
     }
     out
+}
+
+/// A `CGImage` as a layer's contents: its path, its size at `contentsScale` pixels per point and, where
+/// `contentsCenter` cuts it, the points that keep their size (top, left, bottom, right).
+fn cg_contents(layer: Id, contents: Id) -> Option<(String, (f64, f64), Option<[f64; 4]>)> {
+    let scale = layers::contents_scale(layer);
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let (width, height) = drawing::cg_size(contents)?;
+    let points = |pixels: usize| pixels as f64 / scale;
+    Some(match layers::contents_stretch(layer, width, height) {
+        Some(stretch) => (
+            cut_path(contents, &stretch),
+            (points(stretch.area[2]), points(stretch.area[3])),
+            Some(stretch.caps.map(points)),
+        ),
+        None => (
+            format!("{CG_IMAGE_PREFIX}{contents:x}"),
+            (points(width), points(height)),
+            None,
+        ),
+    })
 }
 
 /// Where contents of `own` size go in a layer of `size` for a `contentsGravity`.

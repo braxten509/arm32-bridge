@@ -17,6 +17,7 @@ use std::ffi::CString;
 use libc::c_char;
 
 use crate::apple_system::io::apple_errno;
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::symbols::{lasting_text, leak, Registry};
 
 /// Apple's `sys_errlist`, from number 0 to `ELAST` (107).
@@ -146,14 +147,13 @@ pub(crate) fn error_message(error_number: i32) -> Option<&'static str> {
 
 /// Apple's `strerror`. The text stays valid until the same thread asks again.
 extern "C" fn error_string(error_number: i32) -> *const c_char {
-    thread_local! {
-        static LAST: RefCell<CString> = RefCell::default();
-    }
+    static LAST: Lasting<RefCell<CString>> = Lasting::new();
     let message = match error_message(error_number) {
         Some(text) => text.to_string(),
         None => format!("Unknown error: {error_number}"),
     };
-    LAST.with_borrow_mut(|last| {
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
         *last = CString::new(message).unwrap_or_default();
         last.as_ptr()
     })

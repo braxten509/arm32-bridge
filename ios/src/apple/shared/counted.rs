@@ -28,6 +28,7 @@ use crate::apple::shared::{properties, self_counted, sweeper};
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::heap;
 use crate::apple_system::mach::{block_drop, BlockHeader};
+use crate::apple_system::threads::lasting::Lasting;
 
 /// Slot count (a power of two) for host classes whose instances use real reference counting.
 const COUNTED_CLASS_SLOTS: usize = 4096;
@@ -80,15 +81,18 @@ static ENDING: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
 static ENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// This thread's game objects whose count reached zero, oldest first.
-    static TO_DEALLOC: RefCell<VecDeque<Id>> = const { RefCell::new(VecDeque::new()) };
     /// How many of our own releases this thread is inside. Endings wait meanwhile.
     static HOLDING_BACK: Cell<usize> = const { Cell::new(0) };
-    /// Per-thread autorelease pool stack (objects and `BLOCK_MARK`-tagged blocks).
-    static POOL: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
-    /// Open `NSAutoreleasePool` objects on this thread with each pool's start mark.
-    static POOL_OBJECTS: RefCell<Vec<(Id, usize)>> = const { RefCell::new(Vec::new()) };
 }
+
+// A game releases and autoreleases from a thread's end too, so these outlast `thread_local!` values.
+
+/// A thread's game objects whose count reached zero, oldest first.
+static TO_DEALLOC: Lasting<RefCell<VecDeque<Id>>> = Lasting::new();
+/// A thread's autorelease pool stack (objects and `BLOCK_MARK`-tagged blocks).
+static POOL: Lasting<RefCell<Vec<Id>>> = Lasting::new();
+/// A thread's open `NSAutoreleasePool` objects with each pool's start mark.
+static POOL_OBJECTS: Lasting<RefCell<Vec<(Id, usize)>>> = Lasting::new();
 
 /// Objects of `class` count references from now on (see `track`).
 pub fn count_class(class: usize) {

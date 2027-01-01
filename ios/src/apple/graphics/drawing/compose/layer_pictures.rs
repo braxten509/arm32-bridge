@@ -12,7 +12,8 @@ use std::sync::Arc;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple_objects::runtime::Id;
 
-use super::super::{encode_png, image, shapes, write_png_file, Gradient, StrokeStyle};
+use super::super::stretched_contents::cut;
+use super::super::{drawable as ready_pixels, encode_png, image, shapes, write_png_file, Gradient, StrokeStyle};
 use super::cache::{canvas_at, capped, drawable, made, pixels, save};
 
 /// `kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation`.
@@ -142,6 +143,22 @@ pub fn cg_picture(picture: Id) -> Option<String> {
             &encode_png(bitmap.width, bitmap.height, &rgba, true)?,
         )
     })
+}
+
+/// A PNG of a CGImage's pixels in `area` (one part of a stretched layer's contents), made once.
+pub fn cg_cut_picture(picture: Id, area: [usize; 4]) -> Option<String> {
+    let bitmap = ready_pixels(picture)?;
+    made(
+        format!("cgimage {picture:x} {:p} {area:?}", Arc::as_ptr(&bitmap)),
+        || {
+            let part = cut(&bitmap, area)?;
+            let rgba = part.straight_rgba()?;
+            write_png_file(
+                &format!("CGImage {picture:#x}"),
+                &encode_png(part.width, part.height, &rgba, true)?,
+            )
+        },
+    )
 }
 
 /// Builds a `shapes::Outline` from point figures mapped through `map`.

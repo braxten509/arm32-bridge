@@ -5,15 +5,17 @@
 //! `preferredFrameSize`, filter/magnification properties, and `initWithLayer:`) without
 //! overriding any existing method implementation.
 //!
-//! Uses `super::{geometry, hierarchy, state}`, `core_data::{collections, string}`,
+//! Uses `super::{appearance, geometry, hierarchy, state}`, `graphics::drawing`, `core_data::{collections, string}`,
 //! `graphics::geometry`, `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: default constants, `register`, safe missing-method attachment helpers,
 //! and `CALayer` Objective-C handlers.
 
+use super::appearance::contents_gravity;
 use super::geometry as layer_geometry;
 use super::hierarchy;
 use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::Stretch;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -209,6 +211,15 @@ extern "C" fn layer_contents_center(this: Id, _: Sel) -> Rect {
 
 extern "C" fn layer_set_contents_center(this: Id, _: Sel, rect: Rect) {
     unit_rect_set(this, "contentsCenter", rect);
+}
+
+/// How the layer's `contentsCenter` cuts contents of `width` by `height` pixels; none when they stretch evenly.
+///
+/// Apple cuts only contents that fill the layer (`contentsGravity` "resize").
+pub fn contents_stretch(layer: Id, width: usize, height: usize) -> Option<Stretch> {
+    let center = unit_rect_get(layer, "contentsCenter");
+    Stretch::new(center, unit_rect_get(layer, "contentsRect"), width, height)
+        .filter(|_| contents_gravity(layer) == "resize")
 }
 
 extern "C" fn layer_contains_point(this: Id, _: Sel, point: Point) -> bool {

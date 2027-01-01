@@ -10,6 +10,7 @@
 use super::queue_records::{self, QOS_DEFAULT, QOS_UNSPECIFIED, QOS_USER_INTERACTIVE};
 use super::queues;
 use crate::apple::core_data::run_loop::is_main_thread;
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::symbols::Registry;
 use std::cell::{Cell, RefCell};
 
@@ -20,8 +21,10 @@ pub(super) struct Frame {
     pub barrier: bool,
 }
 
+/// The queues each thread is running work of, the innermost last.
+static FRAMES: Lasting<RefCell<Vec<Frame>>> = Lasting::new();
+
 thread_local! {
-    static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     /// The QoS class of the dispatch block running now, if it asked for one.
     static BLOCK_QOS: Cell<u32> = const { Cell::new(QOS_UNSPECIFIED) };
 }

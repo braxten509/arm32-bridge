@@ -431,6 +431,19 @@ fn print_look(look: &Look, print: &mut Print) -> Result<(), String> {
             print.word(1);
             print.bitmap(bitmap.as_ref());
         }
+        Own::Stretched(bitmap, parts) => {
+            print.word(3);
+            print.bitmap(Some(bitmap));
+            print.count(parts.len());
+            for (into, from) in parts {
+                for number in [into.origin.x, into.origin.y, into.size.width, into.size.height] {
+                    print.float(number);
+                }
+                for &pixels in from {
+                    print.count(pixels);
+                }
+            }
+        }
         Own::Itself { game: true } => return Err("a layer draws itself in game code".into()),
         Own::Itself { game: false } => print.word(2),
     }

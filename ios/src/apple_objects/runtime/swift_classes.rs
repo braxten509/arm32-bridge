@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::loading::{begins_with_swift_count, method_list, protocol_list, record_image_class, slide_ivars};
 use super::{cstr, lock, read, Class, ClassObject, ClassRec, Imp, Init, Runtime, Sel};
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::images;
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
@@ -95,10 +96,8 @@ pub fn realize_swift_class(class: Class, previously: Class) -> Class {
 /// Classes of loaded files that Swift still has to lay out, each with the function that does.
 static WAITING: Mutex<Option<HashMap<Class, usize>>> = Mutex::new(None);
 
-thread_local! {
-    /// Classes this thread is laying out now: Swift's function comes back here for them.
-    static BEING_SET_UP: RefCell<Vec<Class>> = const { RefCell::new(Vec::new()) };
-}
+/// Classes each thread is laying out now: Swift's function comes back here for them.
+static BEING_SET_UP: Lasting<RefCell<Vec<Class>>> = Lasting::new();
 
 fn waiting() -> MutexGuard<'static, Option<HashMap<Class, usize>>> {
     WAITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

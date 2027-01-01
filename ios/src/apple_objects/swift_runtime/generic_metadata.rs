@@ -10,7 +10,6 @@
 //! entry points, and private instantiation from descriptors and patterns.
 
 use std::sync::{Condvar, Mutex};
-use std::thread::ThreadId;
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -59,7 +58,7 @@ const COMPLETION_CONTEXT_WORDS: usize = 4;
 enum Entry {
     /// Allocated by `owner`, which is still filling it in.
     Building {
-        owner: ThreadId,
+        owner: libc::pthread_t,
         value: usize,
     },
     Ready(usize),
@@ -273,7 +272,8 @@ fn complete_metadata(completion: usize, metadata: usize, pattern: usize) {
 /// `build` calls `publish` as soon as the metadata exists, so that a type can refer to itself.
 /// Guest code runs with no lock held.
 fn build_once(key: Key, build: impl FnOnce(&dyn Fn(usize)) -> usize) -> usize {
-    let current = std::thread::current().id();
+    // Not `thread::current()`: a game may get here from a thread's end, where that stops the program.
+    let current = unsafe { libc::pthread_self() };
     let lock = || CACHE.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut entries = lock();
     loop {

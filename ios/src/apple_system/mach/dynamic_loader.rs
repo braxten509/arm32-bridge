@@ -20,6 +20,7 @@ use std::sync::Mutex;
 
 use crate::apple_objects::reflect::system_code_at;
 use crate::apple_objects::runtime::cstr;
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::images::{self, Dependency};
 use crate::loader::symbols::{leak_cstr, Registry};
 use crate::loader::{program_loader_image, system_symbols, thread_variables, Loaded, Opened};
@@ -57,10 +58,8 @@ enum Target {
 
 static SYSTEM_LIBRARIES: Mutex<Vec<&'static SystemLibrary>> = Mutex::new(Vec::new());
 
-thread_local! {
-    /// The error not yet asked for, and the text last handed out.
-    static ERROR: RefCell<(Option<CString>, CString)> = RefCell::new((None, CString::default()));
-}
+/// Each thread's error not yet asked for, and the text last handed out.
+static ERROR: Lasting<RefCell<(Option<CString>, CString)>> = Lasting::new();
 
 extern "C" {
     fn gamebridge_dlopen();

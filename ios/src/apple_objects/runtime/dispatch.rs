@@ -15,6 +15,7 @@ use std::sync::{Condvar, OnceLock};
 use super::super::forward;
 use super::diagnostics::{message_trace, missing_method, trace_message};
 use super::{lock, sel, swift_classes, Class, Id, Imp, Init, Sel};
+use crate::apple_system::threads::lasting::Lasting;
 
 const FOUND_CACHE_SIZE: usize = 64;
 const FOUND_CACHE_MASK: usize = FOUND_CACHE_SIZE - 1;
@@ -30,11 +31,11 @@ static INIT_DONE: Condvar = Condvar::new();
 /// a method found earlier the wrong one (an initialized class stays initialized).
 pub(super) static METHODS_CHANGED: AtomicU64 = AtomicU64::new(0);
 
-thread_local! {
-    /// Observed setters under way on this thread (innermost last): the
-    /// object, the key, and the setter's own code.
-    static KVO_SETTERS: RefCell<Vec<(Id, String, Imp)>> = const { RefCell::new(Vec::new()) };
+/// A thread's observed setters under way (innermost last): the object, the key,
+/// and the setter's own code.
+static KVO_SETTERS: Lasting<RefCell<Vec<(Id, String, Imp)>>> = Lasting::new();
 
+thread_local! {
     /// This thread's recent `imp_for` answers for initialized classes:
     /// (class, selector, code, METHODS_CHANGED when found).
     static FOUND: [Cell<(Class, Sel, Imp, u64)>; FOUND_CACHE_SIZE] =

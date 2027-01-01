@@ -25,6 +25,7 @@ use super::runtime::{self, lock, Class, Id, Imp, Runtime, Sel};
 use crate::apple::core_data::invocation;
 use crate::apple::shared::{counted, game_objects};
 use crate::apple_system::heap;
+use crate::apple_system::threads::lasting::Lasting;
 
 /// Setting that leaves every object of the game alive, to see whether ending them causes a fault.
 const KEEP_SETTING: &str = "IOS_KEEP_OBJECTS";
@@ -46,10 +47,8 @@ const INSTRUCTION_BYTES: usize = 4;
 static ENDED: AtomicUsize = AtomicUsize::new(0);
 static REMAINDERS: Mutex<Option<Remainders>> = Mutex::new(None);
 
-thread_local! {
-    /// Objects currently running `-dealloc` inside `end`, so `-[NSObject dealloc]` lets `end` finish them.
-    static ENDING_IN_HOOK: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
-}
+/// A thread's objects now running `-dealloc` inside `end`, so `-[NSObject dealloc]` lets `end` finish them.
+static ENDING_IN_HOOK: Lasting<RefCell<Vec<Id>>> = Lasting::new();
 
 /// Whether `object` is currently running `-dealloc` inside `end`.
 pub(crate) fn is_ending_in_hook(object: Id) -> bool {

@@ -12,6 +12,7 @@ mod atomics_and_jumps;
 mod attributes;
 mod call_stack;
 mod cancellation;
+pub mod lasting;
 pub mod lifecycle;
 mod locks;
 mod named_semaphores;
