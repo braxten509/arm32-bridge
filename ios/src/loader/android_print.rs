@@ -7,7 +7,7 @@
 
 use jni_sys::*;
 
-use super::android::{call_activity, current_java_environment};
+use super::android::{call_activity_on, current_java_activity};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::printing::{
@@ -74,12 +74,13 @@ const CLOSE: jint = 2;
 
 fn step(step: jint, number: u64, layout: u64, text: &str, value: jint) -> bool {
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return false;
         };
         let Ok(text) = std::ffi::CString::new(text) else {
             return false;
         };
+        let environment = java.environment;
         let functions = &**environment;
         let string = (functions.NewStringUTF.unwrap())(environment, text.as_ptr());
         let arguments = [
@@ -89,7 +90,7 @@ fn step(step: jint, number: u64, layout: u64, text: &str, value: jint) -> bool {
             jvalue { l: string },
             jvalue { i: value },
         ];
-        let is_called = call_activity(c"print", c"(IJJLjava/lang/String;I)V", &arguments);
+        let is_called = call_activity_on(&java, c"print", c"(IJJLjava/lang/String;I)V", &arguments);
         (functions.DeleteLocalRef.unwrap())(environment, string);
         is_called
     }

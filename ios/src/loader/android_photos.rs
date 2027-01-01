@@ -7,7 +7,7 @@
 
 use jni_sys::{jint, jlong, jobject, jstring, jvalue, JNIEnv};
 
-use super::android::{call_activity, current_java_environment, java_string};
+use super::android::{call_activity_on, current_java_activity, java_string};
 
 /// Opens the picker for pictures, videos or (with an empty `kinds`) both; `limit` 0 is no limit.
 /// False where there is no Android app to open one.
@@ -16,15 +16,17 @@ pub(crate) fn pick_media(token: u64, kinds: &str, limit: i32) -> bool {
         return false;
     };
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return false;
         };
+        let environment = java.environment;
         let functions = &**environment;
         let (Some(new_string), Some(delete)) = (functions.NewStringUTF, functions.DeleteLocalRef) else {
             return false;
         };
         let text = new_string(environment, kinds.as_ptr());
-        let opened = call_activity(
+        let opened = call_activity_on(
+            &java,
             c"pickMedia",
             c"(JLjava/lang/String;I)V",
             &[

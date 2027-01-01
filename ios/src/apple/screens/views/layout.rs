@@ -87,6 +87,32 @@ pub fn display_tree(view: Id) {
     }
 }
 
+/// Asks visible GL, Metal, and custom-draw views across all shown windows to redraw.
+///
+/// Used as the fallback when Android replaces the window surface and the last presented frame
+/// cannot be re-presented directly.
+pub fn request_redraw() {
+    fn mark(view: Id, depth: usize) {
+        if view == 0 || depth > MAX_LAYOUT_DEPTH || view_hidden(view, 0) {
+            return;
+        }
+        let layer = view_layer(view, 0);
+        let layer_draws = layer != 0
+            && (runtime::is_kind_of(layer, runtime::class_named("CAEAGLLayer"))
+                || runtime::is_kind_of(layer, runtime::class_named("CAMetalLayer")));
+        if layer_draws || has_screen_scale(view) {
+            runtime::send(view, "setNeedsDisplay", &[]);
+        }
+        for child in view_state(view).subviews.clone() {
+            mark(child, depth + 1);
+        }
+    }
+    for window in drawn_windows() {
+        mark(window, 0);
+    }
+    crate::apple::graphics::pictures::draw_soon();
+}
+
 /// Reports whether `view`'s class overrides `-drawRect:` (plain `UIView` draws nothing).
 pub fn draws_itself(view: Id) -> bool {
     runtime::imp_for(view, runtime::sel("drawRect:")).is_some_and(|imp| imp != view_draw_rect as usize)

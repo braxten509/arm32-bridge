@@ -8,7 +8,6 @@
 
 package dev.braxten.gamebridge
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -47,7 +46,7 @@ internal class IosLinks(
 ) : PhoneService {
     override val name = "links"
 
-    private val context = screen.activity
+    private val context get() = screen.activity
 
     /** The other iPhone games, read once asked. */
     private val others: List<IosAppFacts> by lazy {
@@ -99,14 +98,7 @@ internal class IosLinks(
 
     private fun start(intent: Intent?): Boolean {
         if (intent == null) return false
-        return try {
-            context.startActivity(intent)
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        }
+        return startIosActivity(context, intent)
     }
 
     private fun resolves(intent: Intent): Boolean =

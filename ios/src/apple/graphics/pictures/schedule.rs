@@ -14,7 +14,7 @@
 
 use crate::doors::graphics as doors;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,9 @@ pub(super) static LAST_CHANGE: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Tracks whether the list currently up on the phone is a live scene.
 pub(super) static LIVE_UP: Mutex<LiveUp> = Mutex::new(LiveUp { live: None, up: 0 });
+
+/// Identifier of the current Android `IosPicturesView`; acknowledgements from other views are ignored.
+static CURRENT_VIEW: AtomicU64 = AtomicU64::new(0);
 
 /// What was last sent with coming frames: each frame's time and lines.
 pub(super) struct Sent {
@@ -253,8 +256,47 @@ pub fn gl_committed(layer: Id) -> Option<bool> {
         .holds(layer, Instant::now())
 }
 
-/// The phone put list `number` up on its screen (any thread).
-pub fn phone_put_up(number: u64) {
+/// Records the initial Android `IosPicturesView` identifier before the game thread starts.
+pub fn set_initial_view(view_id: u64) {
+    CURRENT_VIEW.store(view_id, Ordering::Release);
+}
+
+/// Returns the identifier of the current Android `IosPicturesView`.
+pub(super) fn current_view() -> u64 {
+    CURRENT_VIEW.load(Ordering::Acquire)
+}
+
+/// Resets picture-list tracking as one unit of work on the game's thread for a newly built view.
+///
+/// Running the reset on the game's thread serializes it with `tick()`, and switching `CURRENT_VIEW`
+/// ensures every list and `phone_put_up` acknowledgement is tied to the view that received it.
+pub fn screen_replaced(view_id: u64) {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        if view_id <= CURRENT_VIEW.load(Ordering::Acquire) {
+            return;
+        }
+        CURRENT_VIEW.store(view_id, Ordering::Release);
+        super::tick::reset_for_new_screen();
+        *FRESH_SENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        {
+            let mut live = LIVE_UP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            live.live = None;
+            live.up = 0;
+        }
+        {
+            let mut gl = GL_COMMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            gl.waiting.clear();
+            gl.settling = None;
+        }
+        draw_soon();
+    })));
+}
+
+/// The phone put list `number` up on view `view_id` (any thread).
+pub fn phone_put_up(view_id: u64, number: u64) {
+    if view_id != CURRENT_VIEW.load(Ordering::Acquire) {
+        return;
+    }
     let fresh = FRESH_SENT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

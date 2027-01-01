@@ -23,6 +23,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[path = "video_playback.rs"]
 mod playback;
+#[path = "video_rebind.rs"]
+mod rebind;
 #[path = "video_speed.rs"]
 mod speed;
 #[path = "video_transitions.rs"]
@@ -33,6 +35,7 @@ pub(in crate::apple::media) use playback::audio_mix_set;
 use playback::{cancel_seek, item_current_time, item_error, item_status, player_current_time};
 pub(super) use playback::{item_time_at_host, schedule_displaced_movie_end, seconds_now, set_clock, set_status};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
+pub use rebind::{rebind_video_screen, set_video_screen, video_showing};
 use transitions::bump_playback_generation;
 pub(super) use transitions::{
     effective_end_seconds, end, finish_composition_playback, loop_end_seconds, playback_generation, reset_for_loop,
@@ -91,22 +94,12 @@ impl CmTime {
 }
 
 #[derive(Clone, Copy)]
-struct Showing {
-    token: u64,
-    player: Id,
-    item: Id,
-    playback_number: u64,
-    paused: bool,
-}
-
-/// Registers the phone app's video player callbacks once at startup.
-pub fn set_video_screen(screen: VideoScreen) {
-    let _ = VIDEO_SCREEN.set(screen);
-}
-
-/// Reports whether the phone's video player is currently showing a video under iOS views.
-pub fn video_showing() -> bool {
-    showing().is_some()
+pub(super) struct Showing {
+    pub(super) token: u64,
+    pub(super) player: Id,
+    pub(super) item: Id,
+    pub(super) playback_number: u64,
+    pub(super) paused: bool,
 }
 
 /// Handles a completion or failure callback from the phone app for the video with `token`.
@@ -116,6 +109,7 @@ pub fn video_ended(token: u64, failed: bool) {
         match *active {
             Some(current) if current.token == token => {
                 *active = None;
+                rebind::set_showing_path(None);
                 Some((current.player, current.item, current.playback_number))
             }
             _ => None,
@@ -323,6 +317,7 @@ pub(super) fn close_video_of(player: Id) {
     let closed = {
         let mut active = showing();
         if active.is_some_and(|current| current.player == player) {
+            rebind::set_showing_path(None);
             active.take()
         } else {
             None
@@ -389,6 +384,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
                 }
                 _ => {
                     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+                    rebind::set_showing_path(Some(path.to_string()));
                     (
                         token,
                         active.replace(Showing {
@@ -612,7 +608,7 @@ extern "C" fn player_set_muted(this: Id, _selector: Sel, muted: u8) {
 }
 
 /// Tells the phone how loud `player`'s video is, if it is the one on screen.
-fn send_volume(player: Id) {
+pub(super) fn send_volume(player: Id) {
     let muted = player_is_muted(player, 0);
     let volume = if muted { 0.0 } else { player_volume(player, 0) };
     super::audio_mix_player::set_volume_and_mute(player, player_volume(player, 0), muted);

@@ -131,6 +131,15 @@ pub fn controller_moved(device: i32, state: ControllerState) {
     }
 }
 
+/// Releases every held button, trigger, direction pad, and stick on all joined controllers.
+#[cfg(target_os = "android")]
+pub fn release_all() {
+    let devices: Vec<i32> = joined().iter().map(|entry| entry.device).collect();
+    for device in devices {
+        controller_moved(device, ControllerState::default());
+    }
+}
+
 /// Passes on every waiting state of `device`, only what changed in each.
 fn tell(device: i32) {
     let (controller, mut told, states) = {

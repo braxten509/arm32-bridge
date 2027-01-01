@@ -20,8 +20,10 @@ use ash::vk;
 use super::backend::{own_backend, MetalBackend, PresentRequest, TextureSpec};
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_context::EglContextGuard;
+use super::gles_present::ReplayAttempt;
 use super::gles_symbols::glDeleteTextures;
 use super::vulkan_backend::{complain, said, State, VulkanBackend};
+use crate::apple::graphics::eagl::ReplayOutcome;
 use crate::apple::graphics::opengl;
 use crate::apple::graphics::vulkan::recorder::{barrier, Trash};
 
@@ -125,6 +127,8 @@ pub(super) struct Shared {
     frames: Vec<Frame>,
     size: (u32, u32),
     next: usize,
+    /// Texture handle of the most recently presented shared buffer.
+    latest_texture: Option<u64>,
     functions: Option<Functions>,
     /// Sharing was tried and did not work.
     broken: bool,
@@ -204,16 +208,38 @@ impl Shared {
             texture_handle: frame.texture,
             ..*request
         });
-        frame.fence = with_gles(|_| {
-            // SAFETY: the OpenGL ES context is current.
-            let fence = unsafe { (functions.fence)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
-            if fence == 0 {
-                // Without a fence only finishing tells that the buffer is free.
-                unsafe { opengl::glFinish() };
-            }
-            fence
-        })?;
+        let presented_texture = frame.texture;
+        frame.fence = place_fence(functions, 0)?;
+        self.latest_texture = Some(presented_texture);
         Ok(())
+    }
+
+    /// Reports whether `texture` is one of this ring's shared hardware-buffer textures.
+    pub(super) fn owns_texture(&self, texture: u64) -> bool {
+        self.frames.iter().any(|frame| frame.texture == texture)
+    }
+
+    /// Replays the newest shared hardware buffer under the presenter lock and refreshes its fence.
+    ///
+    /// Skips replay (returning `Failed` so the caller requests a redraw) if `texture` is no longer
+    /// the most recently presented buffer.
+    pub(super) fn replay_last_frame(&mut self, texture: u64, expected_generation: u64) -> ReplayOutcome {
+        if self.latest_texture != Some(texture) {
+            return ReplayOutcome::Failed;
+        }
+        let Some(functions) = self.functions else {
+            return ReplayOutcome::Failed;
+        };
+        let Some(frame) = self.frames.iter_mut().find(|frame| frame.texture == texture) else {
+            return ReplayOutcome::Failed;
+        };
+        let attempt = own_backend().replay_last_frame(expected_generation);
+        if matches!(attempt, ReplayAttempt::Drawn(_)) {
+            if let Ok(fence) = place_fence(functions, frame.fence) {
+                frame.fence = fence;
+            }
+        }
+        attempt.outcome()
     }
 
     /// A buffer OpenGL ES is done with, the longest unused first, a new one while there are fewer
@@ -237,12 +263,19 @@ impl Shared {
     }
 
     fn release(&mut self, backend: &VulkanBackend, functions: Functions) {
+        self.latest_texture = None;
         if self.frames.is_empty() {
             return;
         }
         backend.wait_until_done();
         for frame in self.frames.drain(..) {
             let gone = with_gles(|state| {
+                if state
+                    .last_presented
+                    .is_some_and(|request| request.texture_handle == frame.texture)
+                {
+                    state.last_presented = None;
+                }
                 state.textures.remove(&frame.texture);
                 // SAFETY: OpenGL ES deletes the texture only once it has drawn from it.
                 unsafe {
@@ -264,6 +297,24 @@ impl Shared {
             }
         }
     }
+}
+
+/// Places a fresh OpenGL ES fence (replacing `previous` if non-zero) so Vulkan waits until read completes.
+fn place_fence(functions: Functions, previous: usize) -> Result<usize, String> {
+    with_gles(|_| {
+        // SAFETY: the OpenGL ES context is current; `previous` was created on this context.
+        unsafe {
+            if previous != 0 {
+                (functions.delete_fence)(previous);
+            }
+            let fence = (functions.fence)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if fence == 0 {
+                // Without a fence only finishing tells that the buffer is free.
+                opengl::glFinish();
+            }
+            fence
+        }
+    })
 }
 
 /// Whether OpenGL ES is done reading the buffer, waiting up to `nanoseconds` for it.

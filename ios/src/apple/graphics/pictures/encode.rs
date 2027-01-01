@@ -28,8 +28,8 @@ static SEAM: Mutex<Option<(Id, f64)>> = Mutex::new(None);
 
 /// The phone app's side: draws the list it's given (see `encode`).
 pub struct PictureScreen {
-    /// Draws a list, given with its number.
-    pub show: fn(&str, u64),
+    /// Draws a list, given with its target view number and list number.
+    pub show: fn(&str, u64, u64),
     /// Whether the screen says when it put a list up (`phone_put_up`).
     pub says_when_up: bool,
 }
@@ -357,7 +357,7 @@ pub(super) fn with_present_clock(text: String) -> String {
     }
 }
 
-fn save_list(text: &str, _number: u64) {
+fn save_list(text: &str, _view_id: u64, _number: u64) {
     if let Ok(folder) = std::env::var("IOS_FRAMES_DIR") {
         save_list_in(&folder, text);
     }

@@ -123,6 +123,7 @@ use crate::apple::shared::{counted, properties, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
+pub(crate) use backend::replay_last_frame;
 pub(crate) use chip_pictures::{
     copy_as, copy_of, owns_window_frames, show_waiting_frames, shown_frame, ChipPicture, Manner, Targets,
 };

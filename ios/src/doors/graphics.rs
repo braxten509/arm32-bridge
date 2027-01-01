@@ -66,6 +66,8 @@ gamebridge_base::doors! {
     fn fingers_down() -> bool;
     /// Tells the pretend taps of a test run that the screen shows everything new.
     fn screen_settled();
+    /// Asks visible game and custom-draw views to redraw when a new surface has no saved frame to show.
+    fn request_redraw();
 
     /// Whether a view shows a film.
     fn shows_video(view: Id) -> bool;

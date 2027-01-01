@@ -49,7 +49,7 @@ internal class IosContacts(
     // Android's picker needs no permission: the player hands over what they pick.
     override val open = setOf("pick")
 
-    private val context = screen.activity
+    private val context get() = screen.appContext
     private var watching = false
 
     /** What is asked of the picker, by request. */

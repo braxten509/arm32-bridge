@@ -124,8 +124,9 @@ impl Es3Saved {
 /// Presents an OpenGL ES 3 renderbuffer to the window (or saves a PNG when headless).
 ///
 /// Straight frames blit directly to framebuffer 0; quarter-turned layers copy into a texture and
-/// draw a rotated quad unless transform feedback is active.
-pub(super) unsafe fn present_es3(egl: &Egl, state: &mut State, presented: PresentFrame<'_>) {
+/// draw a rotated quad unless transform feedback is active. Returns `true` when the frame was
+/// swapped (or deferred/saved), and `false` if `eglSwapBuffers` failed.
+pub(super) unsafe fn present_es3(egl: &Egl, state: &mut State, presented: PresentFrame<'_>) -> bool {
     let PresentFrame {
         frame,
         window,
@@ -155,6 +156,7 @@ pub(super) unsafe fn present_es3(egl: &Egl, state: &mut State, presented: Presen
             state.present_source = renderbuffer;
             state.present_storage = std::sync::Arc::downgrade(drawable);
         }
+        let mut shown = false;
         if window != 0 {
             let turned = match turn {
                 Some(rotation) if !transform_feedback_active() => Some(rotation),
@@ -204,12 +206,14 @@ pub(super) unsafe fn present_es3(egl: &Egl, state: &mut State, presented: Presen
                     opengl::glEnable(opengl::RASTERIZER_DISCARD);
                 }
             }
-            show_frame(egl, window, keep_window);
+            shown = show_frame(egl, window, keep_window);
         } else if !egl.has_window {
             save_frame_if_asked(frame, width, height, false, turn);
+            shown = true;
         }
         opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, read as u32);
         opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, draw as u32);
+        shown
     }
 }
 

@@ -49,6 +49,17 @@ pub fn set_keyboard_screen(show: fn(bool)) {
     let _ = HOST.set(show);
 }
 
+/// Re-requests the phone's software keyboard after the Android activity is rebuilt while typing.
+pub fn rebind_host() {
+    let should_show = {
+        let state = STATE.lock().unwrap();
+        state.shown && state.own.is_none()
+    };
+    if should_show {
+        request_host(true);
+    }
+}
+
 fn usual_height() -> f64 {
     let (wide, high, _) = screen_points();
     if wide < high {

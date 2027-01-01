@@ -92,7 +92,7 @@ pub use image_view::{
     image_view_animating_at, image_view_drawn, image_view_resolved_highlighted_image, image_view_resolved_image,
     image_view_shown,
 };
-pub use layout::{display_pass, layout_pass};
+pub use layout::{display_pass, layout_pass, request_redraw};
 pub use layout::{display_tree, draws_itself};
 pub(in crate::apple::screens) use layout::{layout_wanted, set_needs_layout};
 pub use modal_motion::modal_transition_running;

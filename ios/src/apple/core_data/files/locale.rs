@@ -7,7 +7,7 @@
 //! Main parts, in order: language/country/currency lookup tables and singleton storage, `register`,
 //! locale parsing and display-name helpers, and `NSLocale` Objective-C methods.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::{collections, language_data, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -90,6 +90,8 @@ pub(super) const DIRECTION_RIGHT_TO_LEFT: usize = 2;
 pub(super) const DIRECTION_TOP_TO_BOTTOM: usize = 3;
 
 static LOCALE: OnceLock<Id> = OnceLock::new();
+static PREFERENCES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static DEVICE_LOCALE_ID: Mutex<Option<String>> = Mutex::new(None);
 
 /// Registers the `NSLocale` class and its class and instance methods.
 pub(super) fn register() {
@@ -141,11 +143,15 @@ extern "C" fn locale_decode(this: Id, selector: Sel, coder: Id) -> Id {
     }
 }
 
-/// Returns the stored identifier of a locale, defaulting to `"en_US"`.
+/// Returns the stored identifier of a locale, defaulting to the device locale or `"en_US"`.
 fn identifier_of(locale: Id) -> String {
     match property_get(locale, "localeIdentifier") {
         Some(text) => string::get(text as Id),
-        None => "en_US".into(),
+        None => DEVICE_LOCALE_ID
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .unwrap_or_else(|| "en_US".into()),
     }
 }
 
@@ -163,27 +169,71 @@ extern "C" fn current_locale(_class: Class, _selector: Sel) -> Id {
     *LOCALE.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSLocale")))
 }
 
-/// The process-wide ordered language preferences, shared by locale and bundles.
-pub fn language_preferences() -> &'static [String] {
-    static PREFERENCES: OnceLock<Vec<String>> = OnceLock::new();
-    PREFERENCES.get_or_init(|| {
-        let mut found = Vec::new();
-        if let Ok(setting) = std::env::var("IOS_LANGUAGES") {
-            for language in setting
-                .split(',')
-                .map(str::trim)
-                .filter(|language| !language.is_empty())
-            {
-                if !found.iter().any(|prior: &String| prior.eq_ignore_ascii_case(language)) {
-                    found.push(language.to_string());
-                }
+fn env_languages() -> Vec<String> {
+    let mut found = Vec::new();
+    if let Ok(setting) = std::env::var("IOS_LANGUAGES") {
+        for language in setting
+            .split(',')
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+        {
+            if !found.iter().any(|prior: &String| prior.eq_ignore_ascii_case(language)) {
+                found.push(language.to_string());
             }
         }
-        if found.is_empty() {
-            found.push("en".into());
+    }
+    found
+}
+
+/// The process-wide ordered language preferences, shared by locale and bundles.
+pub fn language_preferences() -> Vec<String> {
+    let mut guard = PREFERENCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(list) = guard.as_ref() {
+        return list.clone();
+    }
+    let mut found = env_languages();
+    if found.is_empty() {
+        found.push("en".into());
+    }
+    *guard = Some(found.clone());
+    found
+}
+
+/// Updates the device's ordered language preferences and current locale identifier.
+///
+/// Returns whether either the language list or the locale identifier changed. Explicit
+/// `IOS_LANGUAGES` environment overrides remain in force for tests and desktop runs.
+pub fn set_device_languages(languages: &[String], locale_id: &str) -> bool {
+    let mut changed = false;
+    if env_languages().is_empty() {
+        let mut next = Vec::new();
+        for language in languages.iter().map(|tag| tag.trim()).filter(|tag| !tag.is_empty()) {
+            if !next.iter().any(|prior: &String| prior.eq_ignore_ascii_case(language)) {
+                next.push(language.to_string());
+            }
         }
-        found
-    })
+        if next.is_empty() {
+            next.push("en".into());
+        }
+        let mut guard = PREFERENCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.as_ref() != Some(&next) {
+            *guard = Some(next);
+            changed = true;
+        }
+    }
+    let canonical = if locale_id.trim().is_empty() {
+        None
+    } else {
+        Some(super::canonical_codes::canonical_locale(locale_id.trim()))
+    };
+    if let Some(canonical) = canonical {
+        let mut guard = DEVICE_LOCALE_ID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.as_deref() != Some(canonical.as_str()) {
+            *guard = Some(canonical);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Normalizes tags and legacy Apple localization names for comparisons.

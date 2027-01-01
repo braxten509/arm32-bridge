@@ -24,6 +24,7 @@ import android.view.View
 import android.view.ViewGroup
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -200,6 +201,12 @@ class IosPicturesView(
      * took ~30 ms one after another, holding the list and the ones behind it). */
     internal val decoders = Executors.newFixedThreadPool(3) { Thread(it, "ios-picture-decode") }
 
+    /** Unique identifier for this view instance so list acknowledgements stay tied to the view. */
+    val viewId: Long = nextViewId.incrementAndGet()
+
+    /** True once this view detached from its window so stale callbacks never acknowledge lists. */
+    private var detached = false
+
     /** The newest list's number, and the number of the list shown. */
     internal var newest = 0L
     internal var shown = 0L
@@ -221,9 +228,9 @@ class IosPicturesView(
     /** The layer of whole pixels the game's screen is drawn on (see onDraw). */
     internal val screen = RenderNode("iPhone screen")
 
-    /** Told (on the UI thread) the number of each list it puts up, or of one it can't read:
-     * the game shows a new OpenGL view's frames from then, under the list that put it up. */
-    var onUp: (Long) -> Unit = {}
+    /** Told (on the UI thread) this view's id and the number of each list it puts up, or of one it
+     * can't read: the game shows a new OpenGL view's frames from then, under the list that put it up. */
+    var onUp: (Long, Long) -> Unit = { _, _ -> }
 
     /** Writes live scene `scene`'s frame at `time` into the buffer (the game's nativeLiveFrame):
      * its length, -1 when it can't, -2 when the buffer is too small. */
@@ -277,7 +284,10 @@ class IosPicturesView(
         val scene = IosPictureList.liveScene(list)
         scenes.read(scene)
         // After the view left its window the decoder is shut down; lists still on their way are dropped.
-        if (decoder.isShutdown) return
+        if (detached || decoder.isShutdown) {
+            scenes.dropped(scene)
+            return
+        }
         val number = ++newest
         ids[number] = id
         val times = Times(sent, System.nanoTime())
@@ -390,10 +400,15 @@ class IosPicturesView(
         read: Read?,
         scene: Long?,
     ) {
+        if (detached) {
+            scenes.dropped(scene)
+            ids.remove(number)
+            return
+        }
         if (read == null) {
             scenes.dropped(scene)
             ids.remove(number)
-            onUp(id)
+            onUp(viewId, id)
             return
         }
         val missing = read.paths.filter { it !in bitmaps }
@@ -437,7 +452,7 @@ class IosPicturesView(
     ) {
         val list = read.list
         val id = ids.remove(number)
-        if (number <= shown) {
+        if (detached || number <= shown) {
             scenes.dropped(list.live)
             return
         }
@@ -578,8 +593,9 @@ class IosPicturesView(
             val number = drawing
             timing[number]?.drawn = System.nanoTime()
             viewTreeObserver.registerFrameCommitCallback {
+                if (detached) return@registerFrameCommitCallback
                 logTimes(number)
-                onUp(id)
+                onUp(viewId, id)
             }
         }
         if (frames.isEmpty() || screenWidth <= 0f || screenHeight <= 0f) return
@@ -714,6 +730,9 @@ class IosPicturesView(
     }
 
     override fun onDetachedFromWindow() {
+        detached = true
+        up = null
+        ids.clear()
         super.onDetachedFromWindow()
         // The decoding pool goes once the lists already given to the decoder are done with it.
         if (!decoder.isShutdown) decoder.execute { decoders.shutdown() }
@@ -726,5 +745,8 @@ class IosPicturesView(
     internal companion object {
         /** Pictures kept for later that no list uses now, at most. */
         const val KEPT_BYTES = 96L shl 20
+
+        /** Monotonic identifier assigned to each `IosPicturesView` instance in this process. */
+        private val nextViewId = AtomicLong(0)
     }
 }

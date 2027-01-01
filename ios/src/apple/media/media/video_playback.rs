@@ -387,16 +387,19 @@ pub(super) fn seek(item: Id, time: CmTime, completion: usize) {
 }
 
 pub fn video_seek_finished(token: u64, number: u64, finished: bool) {
-    let item = showing()
-        .filter(|current| current.token == token)
-        .map(|current| current.item)
-        .or_else(|| {
-            seeks()
-                .as_ref()
-                .and_then(|table| table.iter().find(|(_, seek)| seek.number == number).map(|(&id, _)| id))
+    let current = *showing();
+    if let Some(current) = current.filter(|current| current.token == token) {
+        finish(current.item, number, finished);
+    } else if !finished {
+        let item = seeks().as_ref().and_then(|table| {
+            table
+                .iter()
+                .find(|(_, seek)| seek.number == number)
+                .map(|(&item, _)| item)
         });
-    if let Some(item) = item {
-        finish(item, number, finished);
+        if let Some(item) = item {
+            finish(item, number, false);
+        }
     }
 }
 
@@ -666,4 +669,14 @@ pub(super) extern "C" fn item_current_time(this: Id, _selector: Sel) -> CmTime {
 
 pub(super) extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
     item_current_time(player_item(this, selector), selector)
+}
+
+/// Settles any pending seek for `item` once with `finished = false` (used on activity rebuild).
+pub(super) fn settle_pending_seek(item: Id) {
+    let pending = seeks()
+        .as_ref()
+        .and_then(|table| table.get(&item).map(|seek| seek.number));
+    if let Some(number) = pending {
+        finish(item, number, false);
+    }
 }

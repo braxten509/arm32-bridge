@@ -45,6 +45,7 @@ use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
 pub use bundle::{bundle_identifier, home, search_paths_for_directory};
+pub use bundle_languages::clear_strings_cache;
 pub use defaults::{global_setting, save_changed_defaults, save_changed_defaults_final};
 pub use key_value_store::save_changed_key_value_store;
 pub use notifications::{forget_notification_observer, has_observer, notification_registrations_naming, post};

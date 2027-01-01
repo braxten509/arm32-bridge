@@ -7,7 +7,7 @@
 
 use jni_sys::*;
 
-use super::android::{call_activity, current_java_environment};
+use super::android::{call_activity_on, current_java_activity};
 use super::java_text::java_units;
 use crate::apple::screens::web_pages::{self, PageScreen, Part};
 
@@ -33,15 +33,17 @@ unsafe fn java_text(environment: *mut JNIEnv, text: &str) -> jstring {
 
 fn ask(token: u64, command: &str, words: &[&str]) -> bool {
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return false;
         };
+        let environment = java.environment;
         let texts = [
             java_text(environment, command),
             java_text(environment, &words.join(BETWEEN)),
         ];
         let done = texts.iter().all(|text| !text.is_null())
-            && call_activity(
+            && call_activity_on(
+                &java,
                 c"webPage",
                 c"(JLjava/lang/String;Ljava/lang/String;)V",
                 &[

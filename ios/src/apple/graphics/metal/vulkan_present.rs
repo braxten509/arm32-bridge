@@ -15,6 +15,7 @@ use super::vulkan_backend::{complain, VulkanBackend};
 use super::vulkan_present_android::Shared;
 use super::vulkan_transfer::{self, Part, Rows};
 use super::{texture_spec_2d, MetalRegion};
+use crate::apple::graphics::eagl::ReplayOutcome;
 
 /// What presenting keeps from one frame to the next.
 #[derive(Default)]
@@ -31,6 +32,19 @@ pub(super) fn present(backend: &VulkanBackend, request: &PresentRequest) {
     }
     if let Err(message) = through_memory(backend, &mut presenter, request) {
         complain("a frame was not shown", &message);
+    }
+}
+
+/// Replays the last Vulkan-presented frame under `backend.presenter` so Vulkan cannot overwrite it.
+pub(super) fn replay_last_frame(backend: &VulkanBackend, expected_generation: u64) -> ReplayOutcome {
+    let mut presenter = backend.presenter.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(texture) = own_backend().last_presented_texture() else {
+        return ReplayOutcome::Failed;
+    };
+    if presenter.shared.owns_texture(texture) {
+        presenter.shared.replay_last_frame(texture, expected_generation)
+    } else {
+        own_backend().replay_last_frame(expected_generation).outcome()
     }
 }
 

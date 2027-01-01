@@ -57,7 +57,7 @@ internal class IosBluetooth(
             Manifest.permission.BLUETOOTH_ADVERTISE,
         )
 
-    private val context = screen.activity
+    private val context get() = screen.appContext
     private val handler = Handler(Looper.getMainLooper())
     private val devices = mutableMapOf<String, IosBluetoothDevice>()
     private var server: IosBluetoothServer? = null

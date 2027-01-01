@@ -433,6 +433,7 @@ fn set_current_record(context: Id, api: usize) {
 
 /// Destroys the EGL context and private pbuffer when the `EAGLContext`'s final reference drops.
 fn free_context(this: Id) {
+    super::present::forget_context(this);
     let members = lock_groups();
     let (context, pbuffer, share_with, group, drawables) = {
         let mut state = state_of(this).lock().unwrap();

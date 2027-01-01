@@ -85,7 +85,7 @@ internal class IosLocation(
     // "watch" looks for itself; the rest tells nothing of where the player is.
     override val open = setOf("watch", "heading", "geocode", "reverse", "on", "compass", "precise", "cancelonce")
 
-    private val context = screen.activity
+    private val context = screen.appContext
     private val places = context.getSystemService(LocationManager::class.java)
     private val sensors = context.getSystemService(SensorManager::class.java)
     private val executor = context.mainExecutor

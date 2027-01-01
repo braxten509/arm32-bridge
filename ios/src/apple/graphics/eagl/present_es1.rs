@@ -270,7 +270,9 @@ impl Es1Saved {
 }
 
 /// Presents an OpenGL ES 1 renderbuffer to the window (or saves a PNG when headless).
-pub(super) unsafe fn present_es1(egl: &Egl, state: &mut State, presented: PresentFrame<'_>) {
+///
+/// Returns `true` when the frame was swapped (or deferred/saved), and `false` if `eglSwapBuffers` failed.
+pub(super) unsafe fn present_es1(egl: &Egl, state: &mut State, presented: PresentFrame<'_>) -> bool {
     let PresentFrame {
         frame,
         window,
@@ -300,6 +302,7 @@ pub(super) unsafe fn present_es1(egl: &Egl, state: &mut State, presented: Presen
             state.present_source = renderbuffer;
             state.present_storage = std::sync::Arc::downgrade(drawable);
         }
+        let mut shown = false;
         if window != 0 {
             let features = *state.es1_features.get_or_insert_with(|| es1_features());
             let saved = Es1Saved::save(&features);
@@ -308,11 +311,13 @@ pub(super) unsafe fn present_es1(egl: &Egl, state: &mut State, presented: Presen
             eglQuerySurface(egl.display, window, EGL_HEIGHT, &mut window_height);
             draw_es1_frame(state, &features, (width, height), (window_width, window_height), turn);
             saved.restore(&features);
-            show_frame(egl, window, keep_window);
+            shown = show_frame(egl, window, keep_window);
         } else if !egl.has_window {
             save_frame_if_asked(frame, width, height, true, turn);
+            shown = true;
         }
         opengl::glBindFramebuffer(opengl::FRAMEBUFFER, framebuffer as u32);
+        shown
     }
 }
 

@@ -128,6 +128,7 @@ pub(super) fn stop_screen_if_active(player: Id, item: Id) -> bool {
     let closed = {
         let mut active = showing();
         if active.is_some_and(|current| current.player == player && current.item == item && !current.paused) {
+            super::rebind::set_showing_path(None);
             active.take()
         } else {
             None

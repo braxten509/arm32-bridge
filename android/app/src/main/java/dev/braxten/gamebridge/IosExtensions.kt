@@ -21,7 +21,7 @@ internal class IosExtensions(
 ) : PhoneService {
     override val name = "extensions"
 
-    private val context = screen.activity
+    private val context get() = screen.activity
     private val waits = Handler(Looper.getMainLooper())
 
     private fun offered(): List<IosExtensionFacts> =

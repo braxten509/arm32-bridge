@@ -41,11 +41,13 @@ pub use display::{
     attach_window, current_egl_context, eglBindAPI, eglChooseConfig, eglCreateContext, eglCreatePbufferSurface,
     eglCreateWindowSurface, eglDestroyContext, eglDestroySurface, eglGetCurrentContext, eglGetCurrentSurface,
     eglGetDisplay, eglGetError, eglGetPlatformDisplayEXT, eglInitialize, eglMakeCurrent, eglQueryString,
-    eglQuerySurface, eglSwapBuffers, eglSwapInterval, release_window, set_native_window,
+    eglQuerySurface, eglSwapBuffers, eglSwapInterval, release_window, set_native_window, window_resized,
 };
 pub(crate) use display::{shared_egl, SharedEgl};
 pub(crate) use drawables::{delete_renderbuffers, replace_storage};
-pub(crate) use present::{begin_metal_frame, finish_metal_frame};
+pub(crate) use present::{
+    begin_metal_frame, finish_metal_frame, matches_generation, record_metal_present, ReplayOutcome,
+};
 pub use present::{frames_shown, show_waiting_frame, shown_frame_layer};
 pub(crate) use window::{detach_window_for_metal, window_for_present};
 

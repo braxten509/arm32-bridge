@@ -17,25 +17,19 @@ import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
 
-/** The pickers of the game's screen; each has a request number of its own, so a late answer finds its asker. */
+/** The pickers of the game's screen; pending requests survive activity rebuilds in the companion table. */
 internal class IosPhotoPicker(
     private val activity: Activity,
     private val gameId: () -> String,
     private val answer: (Long, String) -> Unit,
 ) {
-    private val waiting = mutableMapOf<Int, Long>()
-    private var opened = 0
-
-    /** Where the camera app puts the photo of each open request: a new file, and the address it is lent by. */
-    private val photos = mutableMapOf<Int, Pair<File, Uri>>()
-
     fun open(
         token: Long,
         kinds: String,
         limit: Int,
     ) {
-        val request = FIRST_REQUEST + opened++ % MOST_REQUESTS
-        waiting.put(request, token)?.let { answer(it, "") }
+        val (request, evicted) = waiting.allocate(token)
+        evicted?.let { answer(it, "") }
         if (kinds.startsWith(CAMERA)) return take(request, token, isFront = kinds.endsWith(FRONT))
         if (kinds.startsWith(FILM)) return film(request, token, kinds, seconds = limit)
         val intent = Intent(MediaStore.ACTION_PICK_IMAGES)
@@ -43,7 +37,10 @@ internal class IosPhotoPicker(
         val most = MediaStore.getPickImagesMaxLimit()
         val wanted = if (limit <= 0) most else minOf(limit, most)
         if (wanted > 1) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, wanted)
-        activity.startActivityForResult(intent, request)
+        if (!startIosActivityForResult(activity, intent, request)) {
+            waiting.remove(request)
+            answer(token, "")
+        }
     }
 
     /** Opens the phone's camera app, whose photo goes to a file only it is lent. */
@@ -85,9 +82,20 @@ internal class IosPhotoPicker(
         // Asked for by most camera apps' own names; the player can always turn it round.
         if (isFront) intent.putExtra("android.intent.extras.CAMERA_FACING", 1)
         photos[request] = file to place
-        runCatching { activity.startActivityForResult(intent, request) }.onFailure {
+        if (!startIosActivityForResult(activity, intent, request)) {
             waiting.remove(request)
             taken(request, token, false)
+        }
+    }
+
+    /** Cancels all pending picker/camera requests when the game truly finishes. */
+    fun cancelAll() {
+        for ((request, token) in waiting.drainAll()) {
+            if (request in photos) {
+                taken(request, token, false)
+            } else {
+                answer(token, "")
+            }
         }
     }
 
@@ -110,7 +118,7 @@ internal class IosPhotoPicker(
         result: Int,
         data: Intent?,
     ): Boolean {
-        val token = waiting.remove(request) ?: return false
+        val token = waiting.take(request) ?: return false
         if (request in photos) {
             taken(request, token, result == Activity.RESULT_OK)
             return true
@@ -167,5 +175,9 @@ internal class IosPhotoPicker(
         const val FRONT = " front"
         const val SMALL = " small"
         const val LENT = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+
+        /** Pending requests and lent camera files shared across activity rebuilds in this process. */
+        val waiting = IphoneScreen.PendingRequests<Long>(FIRST_REQUEST, MOST_REQUESTS)
+        val photos = mutableMapOf<Int, Pair<File, Uri>>()
     }
 }

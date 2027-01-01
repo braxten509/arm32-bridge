@@ -37,10 +37,6 @@ private const val FAILED = 2
 internal class IosPrinting(
     private val activity: Activity,
 ) {
-    private var number = 0L
-    private var job: PrintJob? = null
-    private var pages: Pages? = null
-
     /** `text` and `value` are the job's name and whether it lies on its side, or its file and number of pages. */
     fun step(
         step: Int,
@@ -59,15 +55,15 @@ internal class IosPrinting(
         name: String,
         onItsSide: Boolean,
     ) {
-        this.number = number
+        activeNumber = number
         val portrait = PrintAttributes.MediaSize.UNKNOWN_PORTRAIT
         val side = if (onItsSide) PrintAttributes.MediaSize.UNKNOWN_LANDSCAPE else portrait
         val wishes = PrintAttributes.Builder().setMediaSize(side).build()
         val manager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
         val document = Pages(name)
-        pages = document
-        job = runCatching { manager?.print(name, document, wishes) }.getOrNull()
-        if (job == null) end(FAILED)
+        activePages = document
+        activeJob = runCatching { manager?.print(name, document, wishes) }.getOrNull()
+        if (activeJob == null) end(FAILED)
     }
 
     /** The pages the game laid out for a specific layout request. */
@@ -77,8 +73,8 @@ internal class IosPrinting(
         path: String,
         count: Int,
     ) {
-        val current = pages
-        if (number != this.number || current == null) {
+        val current = activePages
+        if (number != activeNumber || current == null) {
             if (path.isNotEmpty()) File(path).delete()
             return
         }
@@ -86,16 +82,16 @@ internal class IosPrinting(
     }
 
     private fun close(number: Long) {
-        if (number == this.number) job?.cancel()
+        if (number == activeNumber) activeJob?.cancel()
     }
 
     private fun end(how: Int) {
-        val ended = number
+        val ended = activeNumber
         if (ended == 0L) return
-        number = 0
-        job = null
-        pages?.forget()
-        pages = null
+        activeNumber = 0
+        activeJob = null
+        activePages?.forget()
+        activePages = null
         nativeEnded(ended, how)
     }
 
@@ -148,7 +144,7 @@ internal class IosPrinting(
             val edges = now.minMargins ?: PrintAttributes.Margins.NO_MARGINS
             val margins = intArrayOf(edges.leftMils, edges.topMils, edges.rightMils, edges.bottomMils)
             val mils = intArrayOf(size.widthMils, size.heightMils, *margins)
-            nativeLayOut(number, layoutId, FloatArray(mils.size) { mils[it] * POINTS_PER_MIL })
+            nativeLayOut(activeNumber, layoutId, FloatArray(mils.size) { mils[it] * POINTS_PER_MIL })
         }
 
         fun ready(
@@ -198,7 +194,7 @@ internal class IosPrinting(
         }
 
         override fun onFinish() {
-            val done = job
+            val done = activeJob
             end(
                 when {
                     done == null || done.isFailed -> FAILED
@@ -213,5 +209,12 @@ internal class IosPrinting(
             created.forEach { it.delete() }
             created.clear()
         }
+    }
+
+    private companion object {
+        /** Active print job state shared across activity rebuilds in the game process. */
+        var activeNumber = 0L
+        var activeJob: PrintJob? = null
+        var activePages: Pages? = null
     }
 }

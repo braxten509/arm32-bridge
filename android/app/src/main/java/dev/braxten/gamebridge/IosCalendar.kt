@@ -72,7 +72,7 @@ internal class IosCalendar(
     // Android's own screens need no permission.
     override val open = setOf("view", "edit")
 
-    private val context = screen.activity
+    private val context get() = screen.appContext
     private val resolver get() = context.contentResolver
     private var watching = false
 

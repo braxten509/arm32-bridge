@@ -9,12 +9,15 @@ package dev.braxten.gamebridge
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 
-/** An activity with the phone's services. */
+/** An activity with the phone's services, kept alive across activity rebuilds in the same process. */
 abstract class IosServicesActivity : Activity() {
     /** Notifications, links, sharing and the other services of the phone. */
-    private val phoneServices by lazy { IosPhoneServices(this) }
+    private val phoneServices: IosPhoneServices
+        get() = sharedServices ?: IosPhoneServices(this).also { sharedServices = it }
 
     /** Called by the game (any thread): something for one of the phone's services. */
     @Suppress("unused")
@@ -24,7 +27,16 @@ abstract class IosServicesActivity : Activity() {
         words: String,
         bytes: ByteArray?,
         request: Long,
-    ) = runOnUiThread { phoneServices.command(service, command, words, bytes, request) }
+    ) {
+        mainLooperHandler.post {
+            val services = sharedServices
+            if (services != null) {
+                services.command(service, command, words, bytes, request)
+            } else if (request != 0L) {
+                IosServiceNatives.news(service, request, "cancelled", "", null)
+            }
+        }
+    }
 
     /** Called by the game (any thread), which waits for the answer. */
     @Suppress("unused")
@@ -32,7 +44,7 @@ abstract class IosServicesActivity : Activity() {
         service: String,
         command: String,
         words: String,
-    ): String? = phoneServices.now(service, command, words)
+    ): String? = sharedServices?.now(service, command, words)
 
     /** Tells the game, just before it starts, which services there are. */
     internal fun startPhoneServices(
@@ -40,7 +52,16 @@ abstract class IosServicesActivity : Activity() {
         app: File,
         home: File,
         isResumed: Boolean,
-    ) = phoneServices.start(gameId, app, home, isResumed)
+    ) {
+        activeOwner = this
+        phoneServices.start(gameId, app, home, isResumed)
+    }
+
+    /** Reattaches running services to a rebuilt activity without losing pending requests. */
+    internal fun rebindPhoneServices(isResumed: Boolean) {
+        activeOwner = this
+        sharedServices?.rebind(this, isResumed)
+    }
 
     /** The screen was opened or brought to the front with this request. */
     internal fun tellPhoneServices(intent: Intent) = phoneServices.opened(intent)
@@ -50,7 +71,7 @@ abstract class IosServicesActivity : Activity() {
         result: Int,
         data: Intent?,
     ) {
-        if (!phoneServices.result(request, result, data)) super.onActivityResult(request, result, data)
+        if (sharedServices?.result(request, result, data) != true) super.onActivityResult(request, result, data)
     }
 
     override fun onRequestPermissionsResult(
@@ -58,23 +79,37 @@ abstract class IosServicesActivity : Activity() {
         permissions: Array<out String>,
         results: IntArray,
     ) {
-        if (!phoneServices.answered(request, permissions, results)) {
+        if (sharedServices?.answered(request, permissions, results) != true) {
             super.onRequestPermissionsResult(request, permissions, results)
         }
     }
 
     override fun onPause() {
         super.onPause()
-        phoneServices.pause()
+        if (activeOwner === this) sharedServices?.pause()
     }
 
     override fun onResume() {
         super.onResume()
-        phoneServices.resume()
+        if (activeOwner === this) sharedServices?.resume()
     }
 
     override fun onDestroy() {
-        phoneServices.close()
+        if (activeOwner === this) {
+            if (isFinishing) {
+                sharedServices?.close()
+                sharedServices = null
+            } else {
+                sharedServices?.detachForRebuild()
+            }
+            activeOwner = null
+        }
         super.onDestroy()
+    }
+
+    private companion object {
+        val mainLooperHandler = Handler(Looper.getMainLooper())
+        var sharedServices: IosPhoneServices? = null
+        var activeOwner: IosServicesActivity? = null
     }
 }

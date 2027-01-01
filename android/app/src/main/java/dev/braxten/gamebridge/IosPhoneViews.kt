@@ -107,6 +107,12 @@ internal class IosPhoneViews(
     companion object {
         /** Whether a path in the picture list is something Android draws itself. */
         fun draws(path: String) = path.startsWith(IosWebPages.PATH) || path.startsWith(IosCamera.PATH)
+
+        /** Last requested camera session, restored if the activity is rebuilt while streaming. */
+        private var savedCamera: List<String>? = null
+
+        /** Whether a camera permission request was still open across an activity rebuild. */
+        private var cameraPermissionPending = false
     }
 
     private var gameId = ""
@@ -122,6 +128,22 @@ internal class IosPhoneViews(
         this.gameId = gameId
         if (IosWebPages.available(context)) IosWebNatives.available()
         IosCameraNatives.available(IosCameraList.all(context), IosCameraList.allowed(context))
+    }
+
+    /** Restores per-game metadata and any active camera session after an activity rebuild. */
+    fun rebind(gameId: String) {
+        this.gameId = gameId
+        val active = savedCamera
+        if (active != null && !isClosed) {
+            ensureCamera().command("run", active)
+        }
+    }
+
+    private fun ensureCamera(): IosCamera {
+        val news =
+            IosCameraNatives.run { IosCameraNews(::answer, ::picture, ::photo, ::failed, ::away, ::exposure) }
+        return pictures.phoneCamera
+            ?: IosCamera(activity, pictures, news, isAway).also { pictures.phoneCamera = it }
     }
 
     fun webPage(
@@ -141,15 +163,24 @@ internal class IosPhoneViews(
         words: String,
     ) {
         if (isClosed) return
-        val news =
-            IosCameraNatives.run { IosCameraNews(::answer, ::picture, ::photo, ::failed, ::away, ::exposure) }
-        val camera =
-            pictures.phoneCamera ?: IosCamera(activity, pictures, news, isAway).also { pictures.phoneCamera = it }
-        camera.command(command, words.split(IosWebPages.BETWEEN))
+        val split = words.split(IosWebPages.BETWEEN)
+        when (command) {
+            "access" -> cameraPermissionPending = true
+            "run" -> savedCamera = split
+            "stop" -> if (savedCamera?.firstOrNull() == split.firstOrNull()) savedCamera = null
+        }
+        ensureCamera().command(command, split)
     }
 
-    /** Takes Android's answer to a question if it is about the camera. */
-    fun answered(request: Int) = pictures.phoneCamera?.answered(request) == true
+    /** Takes Android's answer to a question if this engine has a camera permission request pending. */
+    fun answered(request: Int): Boolean {
+        if (request != IosCamera.REQUEST || !cameraPermissionPending) return false
+        cameraPermissionPending = false
+        val camera = pictures.phoneCamera
+        if (camera != null) return camera.answered(request)
+        IosCameraNatives.answer(IosCameraList.allowed(activity))
+        return true
+    }
 
     fun leave() {
         isAway = true
@@ -163,8 +194,15 @@ internal class IosPhoneViews(
         pictures.phoneCamera?.comeBack()
     }
 
-    fun close() {
+    fun close(rebuilding: Boolean = false) {
         isClosed = true
+        if (!rebuilding) {
+            savedCamera = null
+            if (cameraPermissionPending) {
+                cameraPermissionPending = false
+                IosCameraNatives.answer(false)
+            }
+        }
         pages?.close()
         pictures.phoneCamera?.close()
     }

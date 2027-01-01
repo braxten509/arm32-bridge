@@ -57,11 +57,21 @@ pub(super) fn ordered(offered: &[String], wanted: &[String], development: &str) 
     choices
 }
 
+type StringsTables = HashMap<(String, String), Arc<HashMap<String, String>>>;
+static TABLES: OnceLock<Mutex<StringsTables>> = OnceLock::new();
+
+/// Clears cached `.strings` tables after the device language changes at runtime.
+pub fn clear_strings_cache() {
+    if let Some(tables) = TABLES.get() {
+        tables.lock().unwrap_or_else(|closed| closed.into_inner()).clear();
+    }
+}
+
 pub(super) fn bundle_order(bundle: Id, offered: &[String], requested: &str) -> Vec<String> {
     let info = info_for_bundle(bundle);
     let development = string::get(collections::dictionary_named(info, "CFBundleDevelopmentRegion"));
     if requested.is_empty() {
-        ordered(offered, language_preferences(), &development)
+        ordered(offered, &language_preferences(), &development)
     } else {
         ordered(offered, &[requested.to_string()], &development)
     }
@@ -125,8 +135,6 @@ pub(super) fn resource_places(bundle: Id, folder: &str, requested: &str) -> Vec<
 
 /// Reads each table once, filling missing keys from the same language fallback order.
 pub(super) fn strings_table(bundle: Id, table: &str) -> Arc<HashMap<String, String>> {
-    type Tables = HashMap<(String, String), Arc<HashMap<String, String>>>;
-    static TABLES: OnceLock<Mutex<Tables>> = OnceLock::new();
     let tables = TABLES.get_or_init(Default::default);
     let base = bundle_path_of(bundle);
     let wanted = (base.clone(), table.to_string());

@@ -25,8 +25,8 @@ use super::encode::{
 use super::live;
 use super::resolve::{compose_groups, resolve};
 use super::schedule::{
-    after_check, draw_soon, gap, gl_amounts, gl_layers, gl_shown, hold_list, list_until, live_up, sampling_now,
-    send_list, Sent, DRAW_SOON, FRESH_SENT, GL_COMMIT, LAST_CHANGE, LIVE_UP, SLEEP_UNTIL,
+    after_check, current_view, draw_soon, gap, gl_amounts, gl_layers, gl_shown, hold_list, list_until, live_up,
+    sampling_now, send_list, Sent, DRAW_SOON, FRESH_SENT, GL_COMMIT, LAST_CHANGE, LIVE_UP, SLEEP_UNTIL,
 };
 use super::transitions::{pick_transitions, screen_seen, LAST_SCREEN};
 use super::types::{phone_anim, with_sampling, Node, Picture, Sampling};
@@ -39,9 +39,24 @@ use crate::apple::core_data::run_loop;
 use crate::apple::graphics::{animation, drawing, eagl, layers, metal};
 use crate::apple_objects::runtime::Id;
 
+static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+static SENT: Mutex<Option<Sent>> = Mutex::new(None);
+static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// Forgets the last sent list on the game's thread so the next tick sends the full scene to the
+/// newly built screen view.
+pub(super) fn reset_for_new_screen() {
+    *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *SENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    LAST_KEY.with(|key| key.set(None));
+    SCREEN_REPLACED.with(|flag| flag.set(true));
+}
+
 thread_local! {
     /// Whether a tick is running on this thread (see `tick`).
     static TICKING: Cell<bool> = const { Cell::new(false) };
+    /// Set on the game's thread when Android replaced its `IosPicturesView` so the next tick resends everything.
+    static SCREEN_REPLACED: Cell<bool> = const { Cell::new(false) };
     /// Whether a layer in `LAST_SCREEN` had an animation when it was built
     /// (`coming_frames`), for `gap`. True until the first build (and on
     /// threads that list nothing): pace as before.
@@ -75,9 +90,12 @@ pub fn tick() {
     // outer tick holds the picture locks and is about to send its own list.
     let Some(_tick) = TickGuard::enter() else { return };
     let Some(screen) = screen() else { return };
-    static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    static SENT: Mutex<Option<Sent>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let replaced = SCREEN_REPLACED.with(|flag| flag.replace(false));
+    if replaced {
+        LAST_KEY.with(|key| key.set(None));
+        DRAW_SOON.store(true, Ordering::Relaxed);
+    }
     if GL_COMMIT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -112,7 +130,8 @@ pub fn tick() {
             animating_on_screen(&last.0, &animation::running_layers()),
         )
     });
-    let would_skip = !full_pictures() && tick_may_skip(commit_needed(), changing_now, animating, live_up().up());
+    let would_skip =
+        !replaced && !full_pictures() && tick_may_skip(commit_needed(), changing_now, animating, live_up().up());
     if !would_skip && !full_pictures() && verify_pictures() {
         log_not_skipped();
     }
@@ -192,6 +211,9 @@ pub fn tick() {
         // forgotten (a file that turns out unmakeable marks nothing), and it
         // comes at the screen's pace.
         LAST_KEY.with(|key| key.set(None));
+        if replaced {
+            SCREEN_REPLACED.with(|flag| flag.set(true));
+        }
         DRAW_SOON.store(true, Ordering::Relaxed);
         *LAST_CHANGE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
         drop(sent);
@@ -341,7 +363,7 @@ pub fn tick() {
         *LAST_CHANGE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
     }
     let (mut sent, mut gl_changed, mut nodes_gl) = (None, false, nodes_gl);
-    if changed && (last.is_some() || !pictures.is_empty()) {
+    if changed && (replaced || last.is_some() || !pictures.is_empty()) {
         // The first changes in full (where each picture goes), then only how
         // many, when that changes.
         static LOGGED: AtomicUsize = AtomicUsize::new(0);
@@ -356,7 +378,6 @@ pub fn tick() {
         } else if count_changed {
             crate::log!("pictures: {} shown", pictures.len());
         }
-        static NUMBER: AtomicU64 = AtomicU64::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
         if fresh && drawing::draw_log() {
             *FRESH_SENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
@@ -375,6 +396,7 @@ pub fn tick() {
             live::sent(scene, Some(number));
         }
         let layers = std::mem::take(&mut nodes_gl);
+        let view_id = current_view();
         gl_changed = send_list(
             &GL_COMMIT,
             &LIVE_UP,
@@ -383,7 +405,7 @@ pub fn tick() {
             live_scene.is_some(),
             screen.says_when_up,
             Instant::now(),
-            || (screen.show)(&text, number),
+            || (screen.show)(&text, view_id, number),
         );
         sent = Some(number);
     }

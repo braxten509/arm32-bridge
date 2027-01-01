@@ -15,11 +15,15 @@ pub mod android;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_camera;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_configuration;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_controllers;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_home;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android_http;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_java;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_microphone;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]

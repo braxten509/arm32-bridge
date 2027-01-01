@@ -13,19 +13,21 @@
 //! registration and `presentRenderbuffer:` handler, and private arbitration and gap-timing helpers.
 
 use super::capture::{layer_turn, turn_for_picture};
-use super::context::{current_context_id, make_hidden_current, state_of};
+use super::context::{current_context_id, make_hidden_current, state_of, this_thread};
 use super::display::{egl, eglGetCurrentSurface, eglGetError, eglMakeCurrent, eglSwapBuffers, Egl, Surface, EGL_DRAW};
+use super::drawables::Drawable;
 use super::present_es1::present_es1;
 use super::present_es3::present_es3;
-use super::window::{lock_window, window_for_present};
+use super::window::{lock_window, window_for_present, Window};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::frame_slots::{FrameSlots, FrameSources};
-use crate::apple::graphics::{frame_power, layers, opengl, pictures};
+use crate::apple::graphics::{frame_power, layers, metal, opengl, pictures};
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::{Id, Sel};
+use crate::doors::graphics as doors;
 use crate::loader::report;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Gaps longer than this between shown frames are logged as slow frames.
 const SLOW_FRAME_MS: f64 = 50.0;
@@ -41,6 +43,42 @@ static FRAMES: AtomicUsize = AtomicUsize::new(0);
 static SLOW_FRAMES: AtomicUsize = AtomicUsize::new(0);
 /// Timestamp of the last shown frame, cleared while the app is backgrounded.
 static LAST_FRAME_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Leaf lock holding the last presented frame record and its monotonic generation.
+///
+/// Only held for brief O(1) reads/writes (never across GL, EGL, Vulkan, or another lock).
+/// Published and re-checked under `WINDOW` so surface replacement and replay stay ordered
+/// with live presents.
+static LAST_PRESENTED: Mutex<PresentRecord> = Mutex::new(PresentRecord {
+    generation: 0,
+    last: None,
+});
+
+struct PresentRecord {
+    generation: u64,
+    last: Option<LastPresented>,
+}
+
+/// Outcome of attempting to replay the last presented frame onto a replacement or resized surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayOutcome {
+    /// A fresh frame was already presented after the surface changed; no replay or redraw needed.
+    AlreadyFresh,
+    /// The cached frame was redrawn and `eglSwapBuffers` succeeded.
+    Replayed,
+    /// Replay could not run or its swap failed; caller must request a view redraw instead.
+    Failed,
+}
+
+#[derive(Clone)]
+enum LastPresented {
+    Gl {
+        context: Id,
+        renderbuffer: u32,
+        drawable: Weak<Drawable>,
+        turn: Option<(f64, f64, f64, f64)>,
+    },
+    Metal,
+}
 
 /// Returns the view-backed `CAEAGLLayer` whose frame currently owns the window, if any.
 ///
@@ -102,6 +140,47 @@ pub(crate) fn begin_metal_frame(layer: Id) -> Option<usize> {
     Some(FRAMES.fetch_add(1, Ordering::Relaxed) + 1)
 }
 
+/// Publishes a completed Metal window present while the caller holds the `WINDOW` lock.
+pub(crate) fn record_metal_present(_window: &Window) {
+    let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    record.generation = record.generation.wrapping_add(1);
+    record.last = Some(LastPresented::Metal);
+}
+
+/// Returns the current present generation while the caller holds the `WINDOW` lock.
+pub(super) fn generation_under_window(_window: &Window) -> u64 {
+    LAST_PRESENTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .generation
+}
+
+/// Reports whether no newer frame has been presented since `expected`, checked under `WINDOW`.
+pub(crate) fn matches_generation(_window: &Window, expected: u64) -> bool {
+    LAST_PRESENTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .generation
+        == expected
+}
+
+fn record_gl_present(
+    _window: &Window,
+    context: Id,
+    renderbuffer: u32,
+    drawable: Weak<Drawable>,
+    turn: Option<(f64, f64, f64, f64)>,
+) {
+    let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    record.generation = record.generation.wrapping_add(1);
+    record.last = Some(LastPresented::Gl {
+        context,
+        renderbuffer,
+        drawable,
+        turn,
+    });
+}
+
 /// Records slow-frame timing, periodic logs, and `IOS_FRAME_LIMIT` after a Metal frame presents.
 pub(crate) fn finish_metal_frame(frame: usize, width: i32, height: i32) {
     let slow_frames = note_frame_gap(frame);
@@ -138,10 +217,170 @@ pub(super) fn clear_last_frame_time() {
     *LAST_FRAME_AT.lock().unwrap() = None;
 }
 
+/// Drops any cached last-frame reference to a destroyed `EAGLContext`.
+pub(super) fn forget_context(context: Id) {
+    let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if matches!(record.last.as_ref(), Some(LastPresented::Gl { context: saved, .. }) if *saved == context) {
+        record.last = None;
+    }
+}
+
+/// Posts a main-thread replay of the last presented GL or Metal frame onto a new or resized surface.
+///
+/// Skips when a fresh frame has already been presented by the time the run loop runs; falls back
+/// to asking views to redraw if no saved frame can be safely re-presented on this thread.
+pub(super) fn schedule_replay_last_frame(generation: u64) {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        replay_last_frame_if_stale(generation);
+    })));
+}
+
+fn replay_last_frame_if_stale(generation: u64) {
+    let last = {
+        let record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if record.generation != generation {
+            return;
+        }
+        record.last.clone()
+    };
+    let outcome = match last {
+        Some(LastPresented::Metal) => metal::replay_last_frame(generation),
+        Some(LastPresented::Gl {
+            context,
+            renderbuffer,
+            drawable,
+            turn,
+        }) => replay_gl_frame(generation, context, renderbuffer, drawable, turn),
+        None => ReplayOutcome::Failed,
+    };
+    if outcome == ReplayOutcome::Failed {
+        doors::request_redraw();
+    }
+}
+
+fn replay_gl_frame(
+    generation: u64,
+    context: Id,
+    renderbuffer: u32,
+    drawable: Weak<Drawable>,
+    turn: Option<(f64, f64, f64, f64)>,
+) -> ReplayOutcome {
+    let Some(drawable) = drawable.upgrade() else {
+        return ReplayOutcome::Failed;
+    };
+    let previous_context = current_context_id();
+    let egl = egl();
+    let Some(mut lease) = window_for_present() else {
+        return ReplayOutcome::Failed;
+    };
+    if !matches_generation(&lease, generation) {
+        return ReplayOutcome::AlreadyFresh;
+    }
+    let window = lease.surface;
+    if window == 0 {
+        return ReplayOutcome::Failed;
+    }
+    let was_current = previous_context == context;
+    let previous_had_window = previous_context != 0 && !was_current && lease.main_bound;
+    let me = this_thread();
+    let swapped = {
+        let mut state = state_of(context)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A context still owned by another thread cannot be safely read or copied here without
+        // per-frame fences/copies or racing with unlocked GL draws on that thread; fall back to
+        // `doors::request_redraw()` instead.
+        if state.egl == 0
+            || state.present_framebuffer == 0
+            || state.present_source != renderbuffer
+            || !std::ptr::eq(state.present_storage.as_ptr(), Arc::as_ptr(&drawable))
+            || !state
+                .drawables
+                .get(renderbuffer)
+                .is_some_and(|current| Arc::ptr_eq(&current, &drawable))
+            || (state.owner != 0 && state.owner != me)
+        {
+            return ReplayOutcome::Failed;
+        }
+        let (mut viewport, mut scissor) = ([0; 4], [0; 4]);
+        let saved_bounds = if was_current && unsafe { eglGetCurrentSurface(EGL_DRAW) } != window {
+            unsafe {
+                opengl::glGetIntegerv(opengl::VIEWPORT, viewport.as_mut_ptr());
+                opengl::glGetIntegerv(opengl::SCISSOR_BOX, scissor.as_mut_ptr());
+            }
+            true
+        } else {
+            false
+        };
+        if !was_current || saved_bounds {
+            if unsafe { eglMakeCurrent(egl.display, window, window, state.egl) } == 0 {
+                return ReplayOutcome::Failed;
+            }
+            if saved_bounds {
+                unsafe {
+                    opengl::glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                    opengl::glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+                }
+            }
+        }
+        let frame = FRAMES.load(Ordering::Relaxed);
+        let presented = PresentFrame {
+            frame,
+            window,
+            renderbuffer,
+            drawable: &drawable,
+            turn,
+            keep_window: false,
+        };
+        let swapped = if state.es1 {
+            unsafe { present_es1(egl, &mut state, presented) }
+        } else {
+            unsafe { present_es3(egl, &mut state, presented) }
+        };
+        if was_current {
+            let keep_main = !lease.shared && run_loop::is_main_thread();
+            if keep_main {
+                lease.main_bound = true;
+            } else if unsafe { make_hidden_current(egl, &mut state) } && run_loop::is_main_thread() {
+                lease.main_bound = false;
+            }
+        } else {
+            let _ = unsafe { eglMakeCurrent(egl.display, 0, 0, 0) };
+            lease.main_bound = false;
+        }
+        swapped
+    };
+    if previous_context != 0 && !was_current {
+        let mut previous = state_of(previous_context)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if previous.egl != 0 {
+            let rebound_window = previous_had_window
+                && !lease.shared
+                && unsafe { eglMakeCurrent(egl.display, window, window, previous.egl) } != 0;
+            if rebound_window {
+                lease.main_bound = true;
+            } else {
+                let _ = unsafe { make_hidden_current(egl, &mut previous) };
+                lease.main_bound = false;
+            }
+        }
+    }
+    if swapped {
+        ReplayOutcome::Replayed
+    } else {
+        ReplayOutcome::Failed
+    }
+}
+
 /// Swaps the drawn frame immediately, or defers it when two main-thread drawers share the window.
-pub(super) unsafe fn show_frame(egl: &Egl, window: Surface, keep_window: bool) {
+///
+/// Returns `false` when an immediate `eglSwapBuffers` fails.
+pub(super) unsafe fn show_frame(egl: &Egl, window: Surface, keep_window: bool) -> bool {
     if frame_wait(|slots| slots.after_draw(run_loop::media_time(), keep_window)) {
-        unsafe { eglSwapBuffers(egl.display, window) };
+        unsafe { eglSwapBuffers(egl.display, window) != 0 }
+    } else {
+        true
     }
 }
 
@@ -263,12 +502,15 @@ pub(super) extern "C" fn present(this: Id, _: Sel, target: opengl::Enum) -> bool
         turn,
         keep_window,
     };
-    if state.es1 {
-        unsafe { present_es1(egl, &mut state, presented) };
+    let shown = if state.es1 {
+        unsafe { present_es1(egl, &mut state, presented) }
     } else {
-        unsafe { present_es3(egl, &mut state, presented) };
-    }
+        unsafe { present_es3(egl, &mut state, presented) }
+    };
     if let Some(lease) = lease.as_mut() {
+        if shown {
+            record_gl_present(lease, this, renderbuffer, Arc::downgrade(&drawable), turn);
+        }
         if keep_window {
             lease.main_bound = true;
         } else if !unsafe { make_hidden_current(egl, &mut state) } {

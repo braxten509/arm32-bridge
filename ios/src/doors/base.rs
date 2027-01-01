@@ -58,7 +58,7 @@ crate::doors! {
     /// Tells the game that the phone's network changed.
     #[cfg(target_os = "android")]
     fn network_changed(path: crate::apple::services::connectivity::Path);
-    /// This thread's Java environment and the app's activity.
+    /// This thread's Java environment and a fresh local reference to the current activity (caller deletes it).
     #[cfg(target_os = "android")]
     fn current_java_environment() -> Option<(*mut jni_sys::JNIEnv, jni_sys::jobject)>;
 

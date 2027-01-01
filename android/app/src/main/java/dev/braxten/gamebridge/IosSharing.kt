@@ -19,6 +19,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Telephony
@@ -33,7 +35,8 @@ internal class IosSharing(
 ) : PhoneService {
     override val name = "share"
 
-    private val context = screen.activity
+    private val context get() = screen.appContext
+    private val main = Handler(Looper.getMainLooper())
 
     /** What each request that is out waits for. */
     private val waiting = mutableMapOf<Long, String>()
@@ -310,7 +313,7 @@ internal class IosSharing(
                 // Files can be large, so copying stays off the main thread.
                 thread(name = "ios-file-copy") {
                     val paths = uris.mapIndexedNotNull { place, uri -> copyIn(request, place, uri) }
-                    context.runOnUiThread {
+                    main.post {
                         answer(request, if (paths.isEmpty()) "closed" else "picked", paths)
                     }
                 }
@@ -324,7 +327,7 @@ internal class IosSharing(
                 } else {
                     thread(name = "ios-file-export") {
                         val written = write(files, place)
-                        context.runOnUiThread { answer(request, if (written) "done" else "failed") }
+                        main.post { answer(request, if (written) "done" else "failed") }
                     }
                 }
             }

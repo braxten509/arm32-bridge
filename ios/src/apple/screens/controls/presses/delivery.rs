@@ -177,9 +177,11 @@ fn responder_of_keys() -> Id {
     }
 }
 
-/// Cancels and releases every key still marked as held (for example on focus loss).
+/// Cancels and releases every key, modifier flag, and stylus squeeze still marked as held.
 #[cfg(target_os = "android")]
 pub fn cancel_all() {
+    objects::set_held_modifiers(0);
+    writing::cancel_stylus();
     let codes: Vec<u32> = {
         let held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         held.as_ref()

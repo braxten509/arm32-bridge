@@ -38,12 +38,21 @@ pub(crate) fn call_activity_with_secret_bytes(method_name: &CStr, request: &[u8]
     call_activity(method_name, request, true).map(SecretBytes::from_vector)
 }
 
+struct ActivityLocalRef(*mut JNIEnv, jobject);
+
+impl Drop for ActivityLocalRef {
+    fn drop(&mut self) {
+        unsafe { ((**self.0).DeleteLocalRef.unwrap())(self.0, self.1) };
+    }
+}
+
 fn call_activity(method_name: &CStr, request: &[u8], is_secret: bool) -> Result<Vec<u8>, JavaFailure> {
     if request.len() > jsize::MAX as usize {
         return Err(JavaFailure::TooLarge);
     }
     unsafe {
         let (environment, activity) = current_java_environment().ok_or(JavaFailure::Unavailable)?;
+        let _activity_ref = ActivityLocalRef(environment, activity);
         let functions = &**environment;
         let class = (functions.GetObjectClass.unwrap())(environment, activity);
         if clear_if_exception(environment) || class.is_null() {

@@ -118,8 +118,15 @@ pub fn attach_window(window: usize) {
         return;
     }
     present::clear_last_frame_time();
-    replace_window(surface);
+    let generation = replace_window(surface);
+    present::schedule_replay_last_frame(generation);
     crate::log!("graphics: window back");
+}
+
+/// Schedules a last-frame replay (or view redraw) after the host window surface changes size.
+pub fn window_resized() {
+    let generation = present::generation_under_window(&lock_window());
+    present::schedule_replay_last_frame(generation);
 }
 
 /// Records the Android `ANativeWindow` pointer handed over before the game starts.

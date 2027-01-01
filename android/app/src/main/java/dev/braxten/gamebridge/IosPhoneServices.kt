@@ -13,7 +13,7 @@
 package dev.braxten.gamebridge
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
@@ -72,7 +72,13 @@ internal interface PhoneService {
 
     fun resume() {}
 
-    /** The screen goes away. */
+    /** Detaches activity-bound UI before Android rebuilds the activity while the game keeps running. */
+    fun detachForRebuild() {}
+
+    /** Reattaches to the newly rebuilt activity (`screen.activity` is already updated). */
+    fun rebind() {}
+
+    /** The screen goes away for good. */
     fun stop() {}
 
     /** An activity started for `request` came back. */
@@ -88,20 +94,31 @@ internal interface PhoneService {
 
 /** What a service gets of the game's screen. */
 internal class PhoneScreen(
-    val activity: Activity,
+    activity: Activity,
     val gameId: String,
     val app: File,
     val home: File,
 ) {
+    /** Latest live activity hosting the game screen; updated when Android rebuilds the activity. */
+    @Volatile
+    var activity: Activity = activity
+        private set
+
+    /** Process-scoped application context safe to keep across activity rebuilds. */
+    val appContext: Context = activity.applicationContext
+
     /** What this game's player said about each service. */
-    val answers = IosGameAnswers(activity, gameId)
+    val answers = IosGameAnswers(appContext, gameId)
 
     /** The requests still owed an answer, by service. */
     private val owed = mutableSetOf<Pair<String, Long>>()
 
     /** Activities that are to come back, by the number Android was given. */
-    private val started = mutableMapOf<Int, Pair<String, Long>>()
-    private var startedCount = 0
+    private val started = IphoneScreen.PendingRequests<Pair<String, Long>>(FIRST_RESULT, MOST_CODES)
+
+    fun updateActivity(next: Activity) {
+        activity = next
+    }
 
     /** Tells the game news; with a `request`, only if it is still owed. */
     @Synchronized
@@ -135,7 +152,7 @@ internal class PhoneScreen(
     fun closeForResult(
         service: String,
         request: Long,
-    ) = started.entries.filter { it.value == service to request }.forEach { activity.finishActivity(it.key) }
+    ) = started.entries().filter { it.second == service to request }.forEach { activity.finishActivity(it.first) }
 
     /** Opens `intent` for an answer, which the service gets in `activityResult`; false when nothing can. */
     fun startForResult(
@@ -143,18 +160,10 @@ internal class PhoneScreen(
         request: Long,
         intent: Intent,
     ): Boolean {
-        val code = FIRST_RESULT + startedCount++ % MOST_CODES
-        started[code] = service to request
-        return try {
-            activity.startActivityForResult(intent, code)
-            true
-        } catch (_: ActivityNotFoundException) {
-            started.remove(code)
-            false
-        } catch (_: SecurityException) {
-            started.remove(code)
-            false
-        }
+        val (code, _) = started.allocate(service to request)
+        val ok = startIosActivityForResult(activity, intent, code)
+        if (!ok) started.remove(code)
+        return ok
     }
 
     /** The same for a question Android puts up by itself, as for deleting pictures. */
@@ -163,24 +172,19 @@ internal class PhoneScreen(
         request: Long,
         sender: IntentSender,
     ): Boolean {
-        val code = FIRST_RESULT + startedCount++ % MOST_CODES
-        started[code] = service to request
-        return try {
-            activity.startIntentSenderForResult(sender, code, null, 0, 0, 0)
-            true
-        } catch (_: IntentSender.SendIntentException) {
-            started.remove(code)
-            false
-        }
+        val (code, _) = started.allocate(service to request)
+        val ok = startIosIntentSenderForResult(activity, sender, code)
+        if (!ok) started.remove(code)
+        return ok
     }
 
-    fun whose(code: Int) = started.remove(code)
+    fun whose(code: Int) = started.take(code)
 
     /** Every request still owed is answered as cancelled. */
     @Synchronized
     fun cancelAll() {
         for ((service, request) in owed.toList()) news(service, request, "cancelled")
-        started.clear()
+        started.drainAll()
     }
 
     private companion object {
@@ -191,14 +195,13 @@ internal class PhoneScreen(
 
 /** The services of the game's screen. */
 internal class IosPhoneServices(
-    private val activity: Activity,
+    private var activity: Activity,
 ) {
     private var screen: PhoneScreen? = null
     private var services = emptyMap<String, PhoneService>()
 
     /** Permission questions Android has up, by the number it was given. */
-    private val questions = mutableMapOf<Int, Pair<PhoneService, Long>>()
-    private var asked = 0
+    private val questions = IphoneScreen.PendingRequests<Pair<PhoneService, Long>>(FIRST_QUESTION, MOST_QUESTIONS)
 
     /** Taps and links that came before the services were there, for them to hear once. */
     private val early = mutableListOf<Intent>()
@@ -337,8 +340,8 @@ internal class IosPhoneServices(
             screen.news(service.name, request, if (service.allowed(screen)) "allowed" else "never")
             return
         }
-        val code = FIRST_QUESTION + asked++ % MOST_QUESTIONS
-        questions[code] = service to request
+        val (code, evicted) = questions.allocate(service to request)
+        evicted?.let { (oldService, oldRequest) -> screen.news(oldService.name, oldRequest, "cancelled") }
         activity.requestPermissions(service.permissions.toTypedArray(), code)
     }
 
@@ -348,7 +351,7 @@ internal class IosPhoneServices(
         permissions: Array<out String>,
         results: IntArray,
     ): Boolean {
-        val (service, request) = questions.remove(code) ?: return false
+        val (service, request) = questions.take(code) ?: return false
         val screen = screen ?: return true
         val refusedForGood =
             permissions.indices.any {
@@ -395,12 +398,26 @@ internal class IosPhoneServices(
 
     fun resume() = services.values.forEach { it.resume() }
 
+    /** Detaches activity-bound dialogs and overlays without cancelling pending requests. */
+    fun detachForRebuild() = services.values.forEach { it.detachForRebuild() }
+
+    /** Reattaches all running services to a rebuilt activity instance. */
+    fun rebind(
+        next: Activity,
+        isResumed: Boolean,
+    ) {
+        activity = next
+        screen?.updateActivity(next)
+        services.values.forEach { it.rebind() }
+        if (isResumed) resume()
+    }
+
     fun close() {
         services.values.forEach { it.stop() }
         screen?.cancelAll()
         screen = null
         services = emptyMap()
-        questions.clear()
+        questions.drainAll()
         early.clear()
     }
 

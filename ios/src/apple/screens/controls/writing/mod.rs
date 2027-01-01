@@ -9,6 +9,8 @@ mod conversation;
 mod pencil;
 mod writing_tools;
 
+#[cfg(target_os = "android")]
+pub(super) use pencil::cancel_stylus;
 pub(super) use pencil::stylus_key;
 
 pub(super) fn register() {

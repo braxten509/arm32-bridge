@@ -63,7 +63,13 @@ pub fn set_device_settings(switches: u32) {
     if changed == 0 {
         return;
     }
+    let bold = switches & BOLD_TEXT != 0;
+    let high_contrast = switches & DARKER_COLORS != 0;
+    let traits_changed = changed & (BOLD_TEXT | DARKER_COLORS) != 0;
     run_loop::post(run_loop::Work::Native(Box::new(move || {
+        if traits_changed {
+            crate::apple::screens::traits::apply_accessibility_traits(bold, high_contrast);
+        }
         for (bit, name) in NOTICES {
             if changed & bit != 0 {
                 foundation::post(name, 0, 0);

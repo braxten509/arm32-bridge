@@ -141,7 +141,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="dev.braxten.gamebridge.ios"
             android:screenOrientation="unspecified"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale|assetsPaths"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <activity
             android:name=".IosGameActivity1"
@@ -150,7 +150,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="dev.braxten.gamebridge.ios1"
             android:screenOrientation="unspecified"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale|assetsPaths"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <activity
             android:name=".IosGameActivity2"
@@ -159,7 +159,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="dev.braxten.gamebridge.ios2"
             android:screenOrientation="unspecified"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale|assetsPaths"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <activity
             android:name=".IosGameActivity3"
@@ -168,7 +168,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="dev.braxten.gamebridge.ios3"
             android:screenOrientation="unspecified"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale|assetsPaths"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <!-- An app extension's screen (IosExtensionActivity.kt): for a result of the app sharing with it, or
              from a notification's "View". Not exported, like the game screens. -->
@@ -178,7 +178,7 @@
             android:process=":iosext"
             android:taskAffinity=""
             android:screenOrientation="unspecified"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale|assetsPaths"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <!-- iPhone games' widgets on the home screen (IosWidgets.kt). Only Android itself sends to them. -->
         <receiver

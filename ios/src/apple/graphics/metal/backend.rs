@@ -677,10 +677,24 @@ pub(super) fn backend() -> &'static dyn MetalBackend {
     }
 }
 
+static OWN_BACKEND: OnceLock<GlesBackend> = OnceLock::new();
+static CHOSEN_VULKAN: OnceLock<Option<VulkanBackend>> = OnceLock::new();
+
 /// The backend of the pictures and scenes this project draws with its own shaders: always OpenGL ES.
 pub(super) fn own_backend() -> &'static GlesBackend {
-    static BACKEND: OnceLock<GlesBackend> = OnceLock::new();
-    BACKEND.get_or_init(GlesBackend::new)
+    OWN_BACKEND.get_or_init(GlesBackend::new)
+}
+
+/// Re-presents the last presented Metal drawable onto a new or resized window, if available.
+pub(crate) fn replay_last_frame(expected_generation: u64) -> crate::apple::graphics::eagl::ReplayOutcome {
+    if let Some(vulkan) = CHOSEN_VULKAN.get().and_then(Option::as_ref) {
+        return super::vulkan_present::replay_last_frame(vulkan, expected_generation);
+    }
+    OWN_BACKEND
+        .get()
+        .map_or(crate::apple::graphics::eagl::ReplayOutcome::Failed, |gles| {
+            gles.replay_last_frame(expected_generation).outcome()
+        })
 }
 
 /// What the chip has, when the game's Metal runs over Vulkan.
@@ -690,6 +704,5 @@ pub(super) fn chip_features() -> Option<Features> {
 
 /// The Vulkan backend, when the game's Metal runs over it.
 pub(super) fn vulkan() -> Option<&'static VulkanBackend> {
-    static CHOSEN: OnceLock<Option<VulkanBackend>> = OnceLock::new();
-    CHOSEN.get_or_init(VulkanBackend::chosen).as_ref()
+    CHOSEN_VULKAN.get_or_init(VulkanBackend::chosen).as_ref()
 }
