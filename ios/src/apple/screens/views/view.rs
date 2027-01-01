@@ -107,16 +107,27 @@ pub(super) fn send_transform(view: Id, name: &str, transform: Transform) {
     }
 }
 
+/// Gives a view's layer its scale through `-setContentsScale:`, as UIKit does.
+///
+/// A layer class of the game's may override it, to pass the scale on to a layer inside it.
+pub(super) fn send_layer_scale(layer: Id, scale: f64) {
+    let selector = runtime::sel("setContentsScale:");
+    if let Some(implementation) = runtime::imp_for(layer, selector) {
+        let function: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
+        function(layer, selector, scale);
+    }
+}
+
 /// Makes the view's layer, with the screen's scale where Apple's views start with it.
 pub(super) fn make_layer_for(view: Id) {
     let class = lock().class_of(view);
     let layer_class = runtime::send(class, "layerClass", &[]);
     let layer = runtime::send(runtime::send(layer_class, "alloc", &[]), "init", &[]);
     property_set(layer, "delegate", view as u64);
-    if has_screen_scale(view) {
-        property_set(layer, "contentsScale", screen_points().2.to_bits());
-    }
     view_state_mut(view).layer = layer;
+    if has_screen_scale(view) {
+        send_layer_scale(layer, screen_points().2);
+    }
 }
 
 pub(super) extern "C" fn view_hidden(this: Id, _selector: Sel) -> bool {
@@ -289,7 +300,7 @@ pub fn content_scale(view: Id) -> f64 {
 
 extern "C" fn view_set_content_scale(this: Id, selector: Sel, value: f64) {
     let value = if value > 0.0 { value } else { 1.0 };
-    property_set(view_layer(this, selector), "contentsScale", value.to_bits());
+    send_layer_scale(view_layer(this, selector), value);
 }
 
 extern "C" fn layer_class(_class: Class, _selector: Sel) -> Class {

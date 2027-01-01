@@ -33,6 +33,9 @@ struct SamplerState {
     device: Id,
     handle: u64,
     label: String,
+    spec: SamplerSpec,
+    /// The same sampler with other LOD clamps, as `(min bits, max bits, handle)`.
+    clamped: Vec<(u32, u32, u64)>,
 }
 
 struct HeapState {
@@ -178,11 +181,16 @@ pub(super) fn make_sampler(device: Id, descriptor: Id) -> Id {
                 device,
                 handle,
                 label: String::new(),
+                spec,
+                clamped: Vec::new(),
             },
         );
     counted::track(object, |dead| {
         if let Some(state) = samplers().lock().unwrap().remove(&dead) {
             backend().destroy_sampler(state.handle);
+            for (_, _, handle) in state.clamped {
+                backend().destroy_sampler(handle);
+            }
         }
     });
     object
@@ -196,6 +204,31 @@ pub(super) fn sampler_handle(object: Id) -> u64 {
         .get(&object)
         .map(|state| state.handle)
         .unwrap_or(0)
+}
+
+/// The handle to bind when an encoder is given its own LOD clamps with a sampler, or `0`.
+///
+/// Those clamps take the place of the sampler's own, so another pair needs another backend sampler.
+pub(super) fn clamped_sampler_handle(object: Id, lowest: f32, highest: f32) -> u64 {
+    let mut table = samplers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(state) = table.get_mut(&object) else {
+        return 0;
+    };
+    let wanted = (lowest.to_bits(), highest.to_bits());
+    if wanted == (state.spec.lod_min_clamp.to_bits(), state.spec.lod_max_clamp.to_bits()) {
+        return state.handle;
+    }
+    if let Some(&(_, _, handle)) = state.clamped.iter().find(|&&(low, high, _)| (low, high) == wanted) {
+        return handle;
+    }
+    let spec = SamplerSpec {
+        lod_min_clamp: lowest,
+        lod_max_clamp: highest,
+        ..state.spec.clone()
+    };
+    let handle = backend().create_sampler(&spec);
+    state.clamped.push((wanted.0, wanted.1, handle));
+    handle
 }
 
 /// The sampler whose `gpuResourceID` is `name`, or 0.

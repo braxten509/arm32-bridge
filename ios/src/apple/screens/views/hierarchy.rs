@@ -18,6 +18,7 @@ use super::screen::{current_geometry, screen_points, Geometry};
 use super::state::{
     convert_rect, mark_display_pending, send_rect, view_frame, view_state, view_state_mut, view_state_raw, window_of,
 };
+use super::view::send_layer_scale;
 use super::window::{appeared, appearing, disappeared, disappearing, on_screen, take_out};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
@@ -26,7 +27,7 @@ use crate::apple::screens::controls;
 use crate::apple::screens::{gestures, touch, traits};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const MAX_HIERARCHY_DEPTH: usize = 256;
@@ -92,7 +93,7 @@ pub(super) fn register_methods(view_class: Class) {
 pub(super) fn tell_window_move(view: Id, window: Option<Id>) {
     let layer = view_state(view).layer;
     if window.is_some_and(|window| window != 0) && layer != 0 && has_screen_scale(view) {
-        property_set(layer, "contentsScale", screen_points().2.to_bits());
+        send_layer_scale(layer, screen_points().2);
     }
     match window {
         Some(window) => runtime::send(view, "willMoveToWindow:", &[window]),

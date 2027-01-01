@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::screen::screen_points;
 use super::updates;
-use super::view::{view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer};
+use super::view::{send_layer_scale, view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer};
 use super::window::drawn_windows;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{drawing, glkit};
@@ -276,11 +276,7 @@ fn draw_view(view: Id) {
     let picture = drawing::draw_picture(bounds.size, scale, bounds.origin, || {
         send_rect(view, updates::watched(view, "drawRect:", "_drawRectTracked:"), bounds)
     });
-    let set_scale = runtime::sel("setContentsScale:");
-    if let Some(implementation) = runtime::imp_for(layer, set_scale) {
-        let function: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
-        function(layer, set_scale, scale);
-    }
+    send_layer_scale(layer, scale);
     runtime::send(layer, "setContents:", &[picture]);
     counted::release(picture);
 }
