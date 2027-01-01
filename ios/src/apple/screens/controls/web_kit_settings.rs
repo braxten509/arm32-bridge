@@ -20,6 +20,7 @@ use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
@@ -89,9 +90,17 @@ fn register_configuration() {
             ("setSuppressesIncrementalRendering:", set_suppresses as usize),
             ("dataDetectorTypes", detector_types as usize),
             ("setDataDetectorTypes:", set_detector_types as usize),
-            ("_setAllowUniversalAccessFromFileURLs:", ignore_flag as usize),
+            ("_allowUniversalAccessFromFileURLs", universal_file_access as usize),
+            (
+                "_setAllowUniversalAccessFromFileURLs:",
+                set_universal_file_access as usize,
+            ),
             ("copyWithZone:", copy as usize),
         ],
+    );
+    stored_settings(
+        configuration,
+        &[("allowUniversalAccessFromFileURLs", Setting::Flag(false))],
     );
 }
 
@@ -112,10 +121,12 @@ fn register_preferences() {
             ("setTextInteractionEnabled:", set_text_interaction as usize),
             ("isElementFullscreenEnabled", element_fullscreen as usize),
             ("setElementFullscreenEnabled:", set_element_fullscreen as usize),
-            ("_setAllowFileAccessFromFileURLs:", ignore_flag as usize),
+            ("_allowFileAccessFromFileURLs", file_access_from_file as usize),
+            ("_setAllowFileAccessFromFileURLs:", set_file_access_from_file as usize),
             ("_setDeveloperExtrasEnabled:", ignore_flag as usize),
         ],
     );
+    stored_settings(preferences, &[("allowFileAccessFromFileURLs", Setting::Flag(false))]);
     define_class("WKProcessPool", "NSObject", OBJECT_INSTANCE_SIZE);
     let page = define_class("WKWebpagePreferences", "NSObject", OBJECT_INSTANCE_SIZE);
     methods(
@@ -203,6 +214,22 @@ define_property!(
 define_property!(content_mode, set_content_mode, "contentMode", isize, 0);
 define_property!(content_script, set_content_script, "contentScript", bool, true);
 
+extern "C" fn file_access_from_file(this: Id, _: Sel) -> bool {
+    property_get(this, "allowFileAccessFromFileURLs").unwrap_or(0) != 0
+}
+
+extern "C" fn set_file_access_from_file(this: Id, _: Sel, value: u8) {
+    property_set(this, "allowFileAccessFromFileURLs", u64::from(value != 0));
+}
+
+extern "C" fn universal_file_access(this: Id, _: Sel) -> bool {
+    property_get(this, "allowUniversalAccessFromFileURLs").unwrap_or(0) != 0
+}
+
+extern "C" fn set_universal_file_access(this: Id, _: Sel, value: u8) {
+    property_set(this, "allowUniversalAccessFromFileURLs", u64::from(value != 0));
+}
+
 extern "C" fn ignore_flag(_this: Id, _: Sel, _value: u8) {}
 
 /// A shallow copy: the objects it holds are shared, as WebKit's copy shares them.
@@ -234,6 +261,7 @@ extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
         "requiresUserActionForMediaPlayback",
         "limitsNavigationsToAppBoundDomains",
         "upgradeKnownHostsToHTTPS",
+        "allowUniversalAccessFromFileURLs",
     ] {
         if let Some(value) = property_get(this, key) {
             property_set(copy, key, value);

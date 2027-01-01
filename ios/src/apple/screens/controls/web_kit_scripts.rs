@@ -258,6 +258,21 @@ pub fn world_of_pages() -> Id {
     world(PAGE_WORLD, None)
 }
 
+/// Every content world to prepare alongside a view's handlers and scripts: `defaultClientWorld`
+/// plus any named `WKContentWorld` already created by the app.
+pub fn all_worlds() -> Vec<Id> {
+    let client = world(CLIENT_WORLD, None);
+    let page = world(PAGE_WORLD, None);
+    let mut found = vec![client];
+    let guard = WORLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for &known in guard.values() {
+        if known != page && !found.contains(&known) {
+            found.push(known);
+        }
+    }
+    found
+}
+
 /// Each world a view has handlers in, and their names there.
 pub fn handlers_of_view(view: Id) -> Vec<(Id, Vec<String>)> {
     let controller = controller_of(view);

@@ -10,7 +10,7 @@ use std::sync::mpsc::channel;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::{later, script_content, tell};
-use crate::apple::screens::web_pages::Answer;
+use crate::apple::screens::web_pages::{Answer, FrameMessage};
 use crate::apple::shared::properties::{property_set, property_set_object};
 use crate::apple::shared::{answer_blocks, counted};
 use crate::apple_objects::runtime::{self, Id};
@@ -146,9 +146,29 @@ pub(in crate::apple::services::web_kit) fn panel(view: Id, panel: Panel, json: S
 }
 
 pub(in crate::apple::services::web_kit) fn message(view: Id, world: Id, json: String, answer: Answer) {
-    let parts = texts(&json);
+    message_from_frame(
+        view,
+        FrameMessage {
+            world,
+            is_main_frame: true,
+            frame_key: "main".to_string(),
+            origin: String::new(),
+            url: String::new(),
+            json,
+        },
+        answer,
+    );
+}
+
+pub(in crate::apple::services::web_kit) fn message_from_frame(view: Id, info: FrameMessage, answer: Answer) {
+    let parts = texts(&info.json);
     let (Some(&name), Some(&body)) = (parts.first(), parts.get(1)) else {
         return drop(answer);
+    };
+    let world = if info.world == 0 {
+        script_content::world_of_pages()
+    } else {
+        info.world
     };
     let configuration = runtime::send(view, "configuration", &[]);
     let controller = runtime::send(configuration, "userContentController", &[]);
@@ -156,16 +176,33 @@ pub(in crate::apple::services::web_kit) fn message(view: Id, world: Id, json: St
     if handler == 0 {
         return drop(answer);
     }
+    // Use only browser-verified frame identity, origin, and URL reported by Android.
+    let frame_request = if !info.url.is_empty() {
+        let url = web_kit::url_of(&info.url);
+        if url != 0 {
+            runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[url])
+        } else {
+            loading::request_of(view)
+        }
+    } else if info.is_main_frame {
+        loading::request_of(view)
+    } else if !info.origin.is_empty() && info.origin != "null" {
+        let url = web_kit::url_of(&info.origin);
+        if url != 0 {
+            runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[url])
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let frame = values::frame_info(view, frame_request, info.is_main_frame, &info.frame_key, &info.origin);
     let message = web_kit::autoreleased("WKScriptMessage");
     property_set_object(message, "messageName", name);
     property_set_object(message, "messageBody", body);
     property_set(message, "messageWebView", view as u64);
     property_set_object(message, "messageWorld", world);
-    property_set_object(
-        message,
-        "messageFrame",
-        values::main_frame(view, loading::request_of(view)),
-    );
+    property_set_object(message, "messageFrame", frame);
     let with_reply = "userContentController:didReceiveScriptMessage:replyHandler:";
     if runtime::responds(handler, with_reply) {
         let block = answer_blocks::answer_block(Box::new(move |[reply, error, _]| {

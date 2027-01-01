@@ -35,8 +35,9 @@ static NEWS: News = News {
     progressed: |_, _| {},
     link,
     went,
-    message: |_, _, _, _| {},
+    message: |_, _, _| {},
     dialog,
+    permission: |_, _, _| {},
     window,
     closed: |_| {},
     ended,
@@ -87,6 +88,7 @@ pub(super) fn show(view: Id, request: Id, given: Given, change: Change) -> bool 
         &[],
     );
     let cookies = collections::array_items(runtime::send(storage, "cookies", &[]));
+    let media_needs_tap = get_flag(view, "mediaPlaybackRequiresUserAction", true);
     let page = web_pages::Load {
         address: address_of(request),
         given,
@@ -94,15 +96,20 @@ pub(super) fn show(view: Id, request: Id, given: Given, change: Change) -> bool 
             clear: runtime::send(view, "isOpaque", &[]) & 0xFF == 0,
             scripts: true,
             inline_media: get_flag(view, "allowsInlineMediaPlayback", false),
-            media_needs_tap: get_flag(view, "mediaPlaybackRequiresUserAction", true),
+            media_needs_tap_mask: if media_needs_tap { 3 } else { 0 },
             zooms: get_flag(view, "scalesPageToFit", false),
-            private: false,
+            profile: String::new(),
+            cookie_storage: storage,
             schemes: Vec::new(),
             browser_name: super::browser_names::name_of(view),
+            allow_file_access_from_file_urls: true,
+            allow_universal_access_from_file_urls: true,
         },
         scripts: Vec::new(),
         handlers: Vec::new(),
-        cookies: web_pages::lines_for(&cookies, false),
+        extra_worlds: Vec::new(),
+        cookies: web_pages::lines_for(&cookies, "", false),
+        file_access_root: None,
     };
     let shown = web_pages::load(view, &NEWS, page);
     if shown {
@@ -178,7 +185,7 @@ fn request_for(address: &str) -> Id {
     }
 }
 
-fn link(view: Id, link: &Link) {
+fn link(view: Id, link: Link) {
     let request = request_for(&link.address);
     if request == 0 {
         return;
@@ -187,8 +194,10 @@ fn link(view: Id, link: &Link) {
     if link.main_frame {
         web_loading::load(view, request, None, kind, Change::New);
     } else {
-        // A frame going to an address of the game's own: many games only want to hear of it.
-        web_loading::asks_to_go_on(view, request, kind);
+        let allowed = web_loading::asks_to_go_on(view, request, kind);
+        if let Some(answer) = link.answer {
+            answer.give(if allowed { "1" } else { "0" }.to_string());
+        }
     }
 }
 
@@ -242,7 +251,7 @@ fn cookies_came(_view: Id, address: &str, lines: &[&str]) {
         "sharedHTTPCookieStorage",
         &[],
     );
-    for cookie in web_pages::cookies_from(address, lines) {
+    for cookie in web_pages::cookies_from("", address, lines) {
         runtime::send(storage, "setCookie:", &[cookie]);
     }
 }

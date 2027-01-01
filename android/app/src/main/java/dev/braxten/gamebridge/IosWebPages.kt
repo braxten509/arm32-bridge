@@ -1,11 +1,15 @@
 // The web pages an iPhone game shows: Android's own web viewer behind each WKWebView and UIWebView.
-// Used by IosGameActivity.kt (the game's commands, keyboard and leaving) and IosPictureDrawing.kt (it draws a page
-// at its place among the game's pictures). Uses IosWebPage.kt for one page.
-// Main parts: IosWebNews (what the game hears), command, drawing, the keyboard, leaving and coming back.
+// Used by IosGameActivity.kt (the game's commands, keyboard, results and leaving) and IosPictureDrawing.kt
+// (it draws a page at its place among the game's pictures). Uses IosWebPage.kt for one page.
+// Main parts: IosWebNews, command and profile cleanup, drawing, permissions/dialogs/files, and leaving/coming back.
 
 package dev.braxten.gamebridge
 
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Matrix
@@ -13,17 +17,41 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** What the game is told of page `token`, and asked for each thing the page wants to load. */
+/** What the game is told of page `token`, and asked for each request, stream chunk, body, or credential hint. */
 internal class IosWebNews(
     val tell: (token: Long, kind: String, words: String) -> Unit,
-    /** Null lets Android load it, an empty answer refuses it (ios/src/loader/android_web.rs). */
+    /** Null lets Android load it; otherwise a tagged packet (ios/src/loader/android_web.rs). */
     val request: (token: Long, address: String, method: String, isPage: Boolean, headers: String) -> ByteArray?,
+    val requestRead: (streamId: Long, buffer: ByteArray, offset: Int, length: Int) -> Int,
+    val requestClose: (streamId: Long) -> Unit,
+    val stageBody: (
+        token: Long,
+        bodyId: Long,
+        documentId: Long,
+        origin: String,
+        method: String,
+        address: String,
+        contentType: String,
+        bytes: ByteArray,
+    ) -> Boolean,
+    val refuseBody: (token: Long, bodyId: Long) -> Unit,
+    val dropBody: (token: Long, bodyId: Long) -> Unit,
+    val clearDocumentBodies: (token: Long, documentId: Long) -> Unit,
+    val recordCredentials: (
+        token: Long,
+        documentId: Long,
+        origin: String,
+        method: String,
+        address: String,
+        mode: String,
+    ) -> Unit,
 )
 
 /**
@@ -34,7 +62,7 @@ internal class IosWebNews(
  * views a finger is on. Everything here runs on the screen's own thread.
  */
 internal class IosWebPages(
-    private val context: Context,
+    private val activity: Activity,
     private val parent: ViewGroup,
     private val screen: ViewGroup,
     gameId: String,
@@ -46,19 +74,44 @@ internal class IosWebPages(
         /** Stands between the words of a command (android_web.rs). */
         const val BETWEEN = '\u001f'
 
+        /** Prefix for temporary profiles created by `WKWebsiteDataStore.nonPersistentDataStore`. */
+        const val EPHEMERAL_PREFIX = "ephemeral-"
+
         fun available(context: Context) =
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_WEBVIEW) &&
                 WebView.getCurrentWebViewPackage() != null
 
         /** Nothing answers here. */
         private const val NOWHERE = "127.0.0.1:9"
+        private const val PROFILE_PREFERENCES = "gamebridge_web_profiles"
+        private const val DEFERRED_DELETE_KEY = "deferred_deletes"
+        private const val FIRST_FILE_REQUEST = 0x5200
+        private const val FIRST_PERMISSION_REQUEST = 0x5300
+        private const val MOST_REQUESTS = 0x100
         private var isNamed = false
+        private var cleanedProfiles = false
+        private val loadedProfiles = HashSet<String>()
     }
 
     private val pages = HashMap<Long, IosWebPage>()
-    private val density = context.resources.displayMetrics.density
+    private val density = activity.resources.displayMetrics.density
     private val corner = FloatArray(4)
     private val onScreen = Matrix()
+    private val profileStorePrefs = activity.getSharedPreferences(PROFILE_PREFERENCES, Context.MODE_PRIVATE)
+
+    /** Profiles already loaded in this process whose cookies/storage should be wiped once their views close. */
+    private val pendingProfileClears = HashSet<String>()
+
+    /** Active media-capture confirmation dialogs dismissed on teardown. */
+    private val openMediaDialogs = ArrayList<Pair<AlertDialog, () -> Unit>>()
+
+    /** Open file-chooser requests awaiting `onActivityResult`. */
+    private val fileChoosers = HashMap<Int, (Int, Intent?) -> Unit>()
+    private var fileChooserCount = 0
+
+    /** Open media-capture permission requests awaiting `onRequestPermissionsResult`. */
+    private val permissionAsks = HashMap<Int, () -> Unit>()
+    private var permissionAskCount = 0
 
     /** Where the phone's keyboard begins, in the screen's pixels from the top. */
     private var keyboardTop = Int.MAX_VALUE
@@ -67,8 +120,44 @@ internal class IosWebPages(
 
     init {
         // Each game keeps its cookies and pages to itself; once, before the first viewer in this process.
-        if (!isNamed) WebView.setDataDirectorySuffix(gameId.filter { it.isLetterOrDigit() || it == '.' || it == '-' })
-        isNamed = true
+        if (!isNamed) {
+            WebView.setDataDirectorySuffix(gameId.filter { it.isLetterOrDigit() || it == '.' || it == '-' })
+            isNamed = true
+        }
+        // Delete leftover ephemeral and previously deferred profiles BEFORE any profile is loaded.
+        if (!cleanedProfiles && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            cleanedProfiles = true
+            cleanUnloadedProfilesAtStartup()
+        }
+    }
+
+    private fun cleanUnloadedProfilesAtStartup() {
+        val deferred = readDeferredDeletes()
+        runCatching {
+            val store = ProfileStore.getInstance()
+            val names = store.allProfileNames.toSet()
+            val remaining = HashSet(deferred)
+            for (name in names) {
+                if (name.startsWith(EPHEMERAL_PREFIX) || name in deferred) {
+                    val deleted = runCatching { store.deleteProfile(name) }.getOrDefault(false)
+                    if (deleted) remaining.remove(name)
+                }
+            }
+            remaining.retainAll(store.allProfileNames.toSet())
+            writeDeferredDeletes(remaining)
+        }
+    }
+
+    private fun readDeferredDeletes(): MutableSet<String> =
+        HashSet(profileStorePrefs.getStringSet(DEFERRED_DELETE_KEY, emptySet()).orEmpty())
+
+    private fun writeDeferredDeletes(names: Set<String>) {
+        profileStorePrefs.edit().putStringSet(DEFERRED_DELETE_KEY, HashSet(names)).apply()
+    }
+
+    /** Records that `profileName` has been loaded into Chromium in this process. */
+    fun markProfileLoaded(profileName: String) {
+        if (profileName.isNotEmpty()) loadedProfiles.add(profileName)
     }
 
     /** Whether a page has the phone's keys. */
@@ -79,13 +168,88 @@ internal class IosWebPages(
         name: String,
         words: List<String>,
     ) {
+        if (name == "deleteProfile") {
+            val profileName = words.firstOrNull().orEmpty()
+            val callbackId = words.getOrNull(1).orEmpty()
+            deleteProfile(profileName, callbackId)
+            return
+        }
         if (name == "close") {
             pages.remove(token)?.let(::remove)
             return
         }
-        if (name == "open") cutOff(words[6] != "1")
+        if (name == "open") cutOff(words.getOrNull(6) != "1")
         val page = pages[token] ?: if (name == "open") open(token, words) ?: return else return
         page.command(name, words)
+    }
+
+    /**
+     * Deletes an unloaded profile directly without calling `getProfile` (which would load it).
+     *
+     * Profiles already loaded in this process cannot be deleted by Chromium until restart, so they are
+     * cleared when unused, queued for next-launch deletion, and reported accurately as deferred.
+     */
+    private fun deleteProfile(
+        profileName: String,
+        callbackId: String,
+    ) {
+        fun report(
+            succeeded: Boolean,
+            reason: String,
+        ) {
+            if (callbackId.isNotEmpty() && callbackId != "0") {
+                val ok = if (succeeded) "1" else "0"
+                news.tell(0L, "profileDeleted", "$callbackId$BETWEEN$ok$BETWEEN$reason")
+            }
+        }
+        if (profileName.isEmpty() || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            report(true, "")
+            return
+        }
+        val inUse = pages.values.any { it.profileName == profileName }
+        if (inUse || profileName in loadedProfiles) {
+            val deferred = readDeferredDeletes()
+            deferred.add(profileName)
+            writeDeferredDeletes(deferred)
+            if (inUse) {
+                pendingProfileClears.add(profileName)
+            } else {
+                clearLoadedProfileData(profileName)
+            }
+            report(false, "Profile is loaded in this process and scheduled for deletion on next launch.")
+            return
+        }
+        val outcome =
+            runCatching {
+                val store = ProfileStore.getInstance()
+                if (profileName !in store.allProfileNames) {
+                    true
+                } else {
+                    store.deleteProfile(profileName)
+                }
+            }.getOrDefault(false)
+        val deferred = readDeferredDeletes()
+        if (outcome) {
+            deferred.remove(profileName)
+            writeDeferredDeletes(deferred)
+            report(true, "")
+        } else {
+            deferred.add(profileName)
+            writeDeferredDeletes(deferred)
+            report(false, "Profile could not be deleted now and was scheduled for next launch.")
+        }
+    }
+
+    /** Clears cookies and storage of an already-loaded profile once its last view closes. */
+    private fun clearLoadedProfileData(profileName: String) {
+        pendingProfileClears.remove(profileName)
+        if (profileName !in loadedProfiles) return
+        runCatching {
+            ProfileStore.getInstance().getProfile(profileName)?.let { profile ->
+                profile.cookieManager.removeAllCookies(null)
+                profile.webStorage.deleteAllData()
+            }
+        }
     }
 
     /**
@@ -114,7 +278,7 @@ internal class IosWebPages(
         words: List<String>,
     ): IosWebPage? {
         val page =
-            runCatching { IosWebPage(context, token, news, screen, words, density) { ended(it) } }
+            runCatching { IosWebPage(activity, token, news, screen, words, density, this) { ended(it) } }
                 .onFailure { android.util.Log.w("GameBridge", "no web viewer: $it") }
                 .getOrNull()
         if (page == null) {
@@ -128,8 +292,14 @@ internal class IosWebPages(
     }
 
     private fun remove(page: IosWebPage) {
+        val profile = page.profileName
         parent.removeView(page.viewer)
         page.close()
+        if (profile.isNotEmpty() && profile in pendingProfileClears &&
+            pages.values.none { it.profileName == profile }
+        ) {
+            clearLoadedProfileData(profile)
+        }
     }
 
     /** Android ended a page's process; its viewer can't be used again. */
@@ -140,7 +310,112 @@ internal class IosWebPages(
     }
 
     /** The screen that shows the pages goes; the game hears so as if Android had ended them. */
-    fun close() = pages.values.toList().forEach(::ended)
+    fun close() {
+        openMediaDialogs.toList().forEach { (dialog, deny) ->
+            runCatching { dialog.dismiss() }
+            deny()
+        }
+        openMediaDialogs.clear()
+        fileChoosers.values.toList().forEach { it(Activity.RESULT_CANCELED, null) }
+        fileChoosers.clear()
+        permissionAsks.clear()
+        pages.values.toList().forEach(::ended)
+    }
+
+    // ----- Permissions, media confirmation dialog, and file chooser -----
+
+    fun hasPermissions(permissions: List<String>): Boolean =
+        permissions.all { activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    fun requestPermissions(
+        permissions: List<String>,
+        done: () -> Unit,
+    ) {
+        val missing = permissions.filter { activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            done()
+            return
+        }
+        val code = FIRST_PERMISSION_REQUEST + permissionAskCount++ % MOST_REQUESTS
+        permissionAsks.put(code, done)?.invoke()
+        activity.requestPermissions(missing.toTypedArray(), code)
+    }
+
+    fun answered(request: Int): Boolean {
+        val done = permissionAsks.remove(request) ?: return false
+        done()
+        return true
+    }
+
+    /** Shows one plain WebKit-style Allow / Don't Allow prompt for `WKPermissionDecisionPrompt`. */
+    fun askMediaPermission(
+        siteLabel: String,
+        captureType: Int,
+        done: (Boolean) -> Unit,
+    ) {
+        val resourceText =
+            when (captureType) {
+                0 -> "the camera"
+                1 -> "the microphone"
+                else -> "the camera and microphone"
+            }
+        var settled = false
+        val settle = { allowed: Boolean ->
+            if (!settled) {
+                settled = true
+                done(allowed)
+            }
+        }
+        var entry: Pair<AlertDialog, () -> Unit>? = null
+        val dialog =
+            AlertDialog
+                .Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("Allow $siteLabel to use $resourceText?")
+                .setPositiveButton("Allow") { _, _ ->
+                    entry?.let(openMediaDialogs::remove)
+                    settle(true)
+                }.setNegativeButton("Don't Allow") { _, _ ->
+                    entry?.let(openMediaDialogs::remove)
+                    settle(false)
+                }.setOnCancelListener {
+                    entry?.let(openMediaDialogs::remove)
+                    settle(false)
+                }.create()
+        entry = dialog to { settle(false) }
+        openMediaDialogs.add(entry)
+        runCatching { dialog.show() }.onFailure {
+            openMediaDialogs.remove(entry)
+            settle(false)
+        }
+    }
+
+    fun openFileChooser(
+        intent: Intent,
+        done: (Int, Intent?) -> Unit,
+    ): Boolean {
+        val code = FIRST_FILE_REQUEST + fileChooserCount++ % MOST_REQUESTS
+        fileChoosers.put(code, done)?.invoke(Activity.RESULT_CANCELED, null)
+        return try {
+            activity.startActivityForResult(intent, code)
+            true
+        } catch (_: ActivityNotFoundException) {
+            fileChoosers.remove(code)
+            false
+        } catch (_: SecurityException) {
+            fileChoosers.remove(code)
+            false
+        }
+    }
+
+    fun activityResult(
+        request: Int,
+        result: Int,
+        data: Intent?,
+    ): Boolean {
+        val done = fileChoosers.remove(request) ?: return false
+        done(result, data)
+        return true
+    }
 
     // ----- Drawing -----
 
@@ -172,7 +447,7 @@ internal class IosWebPages(
         page.tellPlace()
     }
 
-    /** Lays the viewer out where it is drawn, for the menus and marks Android puts beside its text. */
+    /** Lays the viewer out where it is drawn, for menus, safe-area insets and marks beside text. */
     private fun place(
         page: IosWebPage,
         width: Int,
@@ -200,6 +475,7 @@ internal class IosWebPages(
                 View.MeasureSpec.makeMeasureSpec(shown, View.MeasureSpec.EXACTLY),
             )
             viewer.layout(left, top, left + width, top + shown)
+            viewer.requestApplyInsets()
             parent.invalidate()
         }
     }
@@ -226,11 +502,17 @@ internal class IosWebPages(
 
     fun leave() {
         away = true
-        pages.values.forEach { it.viewer.onPause() }
+        pages.values.forEach {
+            it.onAppPause()
+            it.viewer.onPause()
+        }
     }
 
     fun comeBack() {
         away = false
-        pages.values.forEach { it.viewer.onResume() }
+        pages.values.forEach {
+            it.viewer.onResume()
+            it.onAppResume()
+        }
     }
 }

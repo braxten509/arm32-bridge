@@ -13,7 +13,7 @@
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
 
-use super::conversation::{converse, converse_asking, follow, Jar};
+use super::conversation::{converse, converse_asking, converse_with_credentials, follow, CredentialsMode, Jar};
 use super::session_transfer::Failure;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
@@ -211,6 +211,30 @@ pub(super) fn execute_http_asking(
 pub(crate) fn fetch_request_object(request_object: Id) -> Option<(Id, Response)> {
     let (url_object, request) = extract_ns_url_request(request_object)?;
     let response = execute_http(&request)?;
+    Some((url_object, response))
+}
+
+/// Fetches an `NSURLRequest` using a specific `NSHTTPCookieStorage` and fetch credentials policy
+/// carried through every redirect (used by `WKWebView` so private stores stay isolated).
+pub(crate) fn fetch_request_with_cookies(
+    request_object: Id,
+    storage: Id,
+    credentials: CredentialsMode,
+    page_origin: Option<&str>,
+) -> Option<(Id, Response)> {
+    let (url_object, request) = extract_ns_url_request(request_object)?;
+    let response = match global_mode() {
+        OfflineMode::Off => None,
+        OfflineMode::Offline => answer_global(&request),
+        OfflineMode::Record | OfflineMode::Online => {
+            let jar = Jar::for_storage(storage);
+            let live = converse_with_credentials(&request, jar, credentials, page_origin, perform_live).ok()?;
+            if storage == 0 || credentials != CredentialsMode::Omit {
+                let _ = record_global_exchange(&request, &live);
+            }
+            Some(live)
+        }
+    }?;
     Some((url_object, response))
 }
 

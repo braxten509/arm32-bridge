@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::super::{address_of, content_rules, cookies, scheme_tasks, text, url_of, Kept};
 use super::{
     ask_action, fail, kind_of_name, respond, Answer, Load, Source, BLOCKED, URL_NOT_CONNECTED, URL_NOT_FOUND,
-    URL_UNSUPPORTED,
+    URL_NO_PERMISSIONS, URL_UNSUPPORTED,
 };
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::{later, tell};
@@ -75,12 +75,25 @@ pub(super) fn obtain(mut load: Load) {
                 "http" | "https" => fetch_from_server(load),
                 "file" => {
                     let path = string::get(runtime::send(url, "path", &[]));
-                    match web_pages::file_bytes(url) {
+                    let access_root = load.file_access_root.as_deref();
+                    match web_pages::file_bytes_within(url, access_root) {
                         Some(bytes) => {
                             let response = plain_response(url, kind_of_name(&path), bytes.len());
                             respond(load, Answer { response, bytes });
                         }
-                        None => fail(load, "NSURLErrorDomain", URL_NOT_FOUND, "The file doesn’t exist."),
+                        None => {
+                            let outside_scope = std::path::Path::new(&path).exists()
+                                && !web_pages::path_is_allowed_within(&path, access_root);
+                            let (code, message) = if outside_scope {
+                                (
+                                    URL_NO_PERMISSIONS,
+                                    "The file couldn’t be opened because you don’t have permission to view it.",
+                                )
+                            } else {
+                                (URL_NOT_FOUND, "The file doesn’t exist.")
+                            };
+                            fail(load, "NSURLErrorDomain", code, message);
+                        }
                     }
                 }
                 "data" => match crate::apple::media::web::fetch_url_bytes(&address) {
@@ -115,11 +128,14 @@ pub(super) fn obtain(mut load: Load) {
 /// Asks the server on another thread; a redirection is put to the delegate like WebKit does.
 fn fetch_from_server(load: Load) {
     let request = cookies::prepared_request(load.view, load.request);
-    let kept = Kept::new(&[request]);
+    let configuration = runtime::send(load.view, "configuration", &[]);
+    let store = runtime::send(configuration, "websiteDataStore", &[]);
+    let cookie_storage = crate::apple::screens::controls::script_content::cookie_storage_of_store(store);
+    let kept = Kept::new(&[request, cookie_storage]);
     let proxy = super::super::proxies::for_view(load.view);
     let load = Arc::new(std::sync::Mutex::new(Some(load)));
     done_blocks::run(0, move || {
-        let answer = super::super::proxies::fetch(kept.0[0], proxy);
+        let answer = super::super::proxies::fetch(kept.0[0], proxy, kept.0[1]);
         later(move || {
             let _kept = kept;
             let Some(load) = load.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() else {

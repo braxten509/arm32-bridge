@@ -122,6 +122,9 @@ open class IosGameActivity :
 
     /** How the screen was asked to face when the game started. */
     private var launchOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var lastSurfaceWidth = 0
+    private var lastSurfaceHeight = 0
+    private var lastSurfaceOrientation = 0
 
     /** Asked just before a program is loaded; a game was asked about on its way here (OpenIphoneGame.kt). */
     protected open fun mayRun(app: File): Boolean = true
@@ -249,6 +252,7 @@ open class IosGameActivity :
         result: Int,
         data: android.content.Intent?,
     ) {
+        if (started && phoneViews?.activityResult(request, result, data) == true) return
         if (!started || !photos.chosen(request, result, data)) super.onActivityResult(request, result, data)
     }
 
@@ -392,6 +396,13 @@ open class IosGameActivity :
             } else {
                 nativeResize(width, height)
             }
+            val orientation = iosDisplayOrientation(this, width, height)
+            if (width != lastSurfaceWidth || height != lastSurfaceHeight || orientation != lastSurfaceOrientation) {
+                lastSurfaceWidth = width
+                lastSurfaceHeight = height
+                lastSurfaceOrientation = orientation
+                nativeDisplayTurned(width, height, orientation)
+            }
             syncSensors()
             return
         }
@@ -465,6 +476,9 @@ open class IosGameActivity :
         }
         startedApp = app
         pendingSurface = null
+        lastSurfaceWidth = width
+        lastSurfaceHeight = height
+        lastSurfaceOrientation = iosDisplayOrientation(this, width, height)
         nameCard(File(app), name)
         network = gameNetwork.also { it.start() }
         if (visibleScreen !== this) nativeLifecycle(false, false)
@@ -912,6 +926,12 @@ open class IosGameActivity :
     private external fun nativeResize(
         width: Int,
         height: Int,
+    )
+
+    private external fun nativeDisplayTurned(
+        width: Int,
+        height: Int,
+        orientation: Int,
     )
 
     private external fun nativePause()

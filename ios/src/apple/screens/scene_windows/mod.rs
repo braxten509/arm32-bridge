@@ -13,6 +13,7 @@ mod turning;
 
 pub(super) use geometry::face_an_allowed_way;
 pub use geometry::set_turn_screen;
+pub use turning::screen_resized;
 
 pub(super) fn register() {
     geometry::register();

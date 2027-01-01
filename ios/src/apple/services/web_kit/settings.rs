@@ -65,8 +65,6 @@ const CLASSES: &[Described] = &[
             ("findInteraction", Nothing),
             ("setCameraCaptureState:completionHandler:", Tell(1, &[])),
             ("setMicrophoneCaptureState:completionHandler:", Tell(1, &[])),
-            ("pauseAllMediaPlaybackWithCompletionHandler:", Tell(0, &[])),
-            ("closeAllMediaPresentationsWithCompletionHandler:", Tell(0, &[])),
         ],
         ..BARE
     },
@@ -74,6 +72,7 @@ const CLASSES: &[Described] = &[
 
 pub(super) fn register() {
     extend(CLASSES);
+    super::pages::register_media();
     methods(
         runtime::class_named("WKWebView"),
         &[

@@ -11,12 +11,15 @@ mod records;
 
 use super::helpers::{call_block_later, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, foundation, string};
+use crate::apple::screens::web_pages;
 use crate::apple::services::extras;
 use crate::apple::shared::asking::ask;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// The website data types; each constant's value is its own name.
@@ -93,7 +96,62 @@ extern "C" fn default_data_store(_: Class, _: Sel) -> Id {
 }
 
 extern "C" fn temporary_store(_: Class, _: Sel) -> Id {
-    runtime::send(new_of("WKWebsiteDataStore"), "autorelease", &[])
+    static NEXT_EPHEMERAL: AtomicU64 = AtomicU64::new(1);
+    let store = new_of("WKWebsiteDataStore");
+    let number = NEXT_EPHEMERAL.fetch_add(1, Ordering::Relaxed);
+    let profile = format!("ephemeral-{}-{number}", std::process::id());
+    property_set_new(store, "storeProfile", string::make(&profile));
+    counted::track(store, end_temporary_store);
+    counted::autorelease(store)
+}
+
+fn end_temporary_store(store: Id) {
+    let profile = text_of(get_id(store, "storeProfile"));
+    if !profile.is_empty() {
+        web_pages::delete_profile(&profile);
+    }
+    let storage = get_id(store, "isolatedCookieStorage");
+    if storage != 0 {
+        crate::apple::media::web::forget_cookie_storage(storage);
+    }
+    runtime::object_finished(store);
+}
+
+/// The isolated `NSHTTPCookieStorage` belonging to `store`, creating it lazily.
+///
+/// Keeps `nonPersistentDataStore` and named identifier stores strictly separate from the
+/// process-wide `NSHTTPCookieStorage.sharedHTTPCookieStorage`.
+pub fn cookie_storage_of_store(store: Id) -> Id {
+    if store == 0 {
+        return 0;
+    }
+    let existing = get_id(store, "isolatedCookieStorage");
+    if existing != 0 {
+        return existing;
+    }
+    let made = new_of("NSHTTPCookieStorage");
+    property_set_new(store, "isolatedCookieStorage", made);
+    made
+}
+
+/// The Android WebView profile name for `store`: `""` for default, `"id-<uuid>"` for named
+/// persistent stores, and `"ephemeral-<pid>-<n>"` for each non-persistent store.
+pub fn profile_of_store(store: Id) -> String {
+    if store == 0 {
+        return String::new();
+    }
+    let stored = text_of(get_id(store, "storeProfile"));
+    if !stored.is_empty() {
+        return stored;
+    }
+    let identifier = get_id(store, "storeIdentifier");
+    if identifier != 0 {
+        let uuid = text_of(runtime::send(identifier, "UUIDString", &[])).to_ascii_lowercase();
+        if !uuid.is_empty() {
+            return format!("id-{uuid}");
+        }
+    }
+    String::new()
 }
 
 extern "C" fn all_types(_: Class, _: Sel) -> Id {

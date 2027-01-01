@@ -21,7 +21,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
 use super::loading::page_address;
-use super::{pages, Kept};
+use super::{pages, values, Kept};
 pub(super) use engine::Outcome;
 use engine::{Engine, Page};
 
@@ -141,10 +141,10 @@ fn engine_of(session: &Session, world: Id) -> Arc<Engine> {
     engines.entry(world).or_insert_with(|| Arc::new(Engine::new())).clone()
 }
 
-/// Runs `script` in `world` on the session's queue, then `done` with the outcome on the main thread.
-fn run(view: Id, world: Id, script: String, done: impl FnOnce(Outcome) + Send + 'static) {
+/// Runs `script` in `world` and `frame_key`, then `done` with the outcome on the main thread.
+fn run_in_frame(view: Id, world: Id, frame_key: String, script: String, done: impl FnOnce(Outcome) + Send + 'static) {
     if web_pages::is_open(view) {
-        return pages::run(view, world, script, done);
+        return pages::run(view, world, frame_key, script, done);
     }
     let session = session_of(view);
     let page = page_of(view, world);
@@ -159,6 +159,10 @@ fn run(view: Id, world: Id, script: String, done: impl FnOnce(Outcome) + Send + 
             done(outcome);
         });
     });
+}
+
+fn run(view: Id, world: Id, script: String, done: impl FnOnce(Outcome) + Send + 'static) {
+    run_in_frame(view, world, "main".to_string(), script, done);
 }
 
 /// The scripts of a page that was just shown: the app's own at the start, the page's, then the end ones.
@@ -295,27 +299,33 @@ pub(super) fn json_of(value: Id) -> String {
 }
 
 extern "C" fn evaluate(this: Id, _: Sel, script: Id, handler: usize) {
-    evaluate_world(this, script, script_content::world_of_pages(), handler);
+    evaluate_world(this, script, 0, script_content::world_of_pages(), handler);
 }
 
-extern "C" fn evaluate_in_world(this: Id, _: Sel, script: Id, _frame: Id, world: Id, handler: usize) {
-    evaluate_world(this, script, world, handler);
+extern "C" fn evaluate_in_world(this: Id, _: Sel, script: Id, frame: Id, world: Id, handler: usize) {
+    let world = if world == 0 {
+        script_content::world_of_pages()
+    } else {
+        world
+    };
+    evaluate_world(this, script, frame, world, handler);
 }
 
-fn evaluate_world(view: Id, script: Id, world: Id, handler: usize) {
+fn evaluate_world(view: Id, script: Id, frame: Id, world: Id, handler: usize) {
     let block = handler_copy(handler);
     if !scripts_allowed(view) {
         let error = super::error(super::ERROR_DOMAIN, 1, "JavaScript is turned off for this web view");
         super::answer_later(block, [0, error, 0], &[error]);
         return release_copy(block);
     }
-    run(view, world, string::get(script), move |outcome| {
+    let frame_key = values::frame_key_of(frame);
+    run_in_frame(view, world, frame_key, string::get(script), move |outcome| {
         answer(block, outcome);
         release_copy(block);
     });
 }
 
-extern "C" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, _frame: Id, world: Id, handler: usize) {
+extern "C" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, frame: Id, world: Id, handler: usize) {
     let mut names = Vec::new();
     let mut values = Vec::new();
     if arguments != 0 {
@@ -336,7 +346,8 @@ extern "C" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, _frame: Id, 
     };
     let (names, body, values) = (names.join(","), string::get(body), values.join(","));
     if web_pages::is_open(this) {
-        return pages::call(this, world, &names, &body, &values, done);
+        let frame_key = values::frame_key_of(frame);
+        return pages::call(this, world, frame_key, &names, &body, &values, done);
     }
     let script = format!("__await((async function({names}){{\n{body}\n}}).apply(null, [{values}]));");
     run(this, world, script, done);

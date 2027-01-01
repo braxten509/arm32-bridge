@@ -108,6 +108,47 @@ fn scene_delegate_hears(scene: Id, previous_geometry: Id, from: isize) {
 
 /// Makes the interface face `way`, telling everything that iOS tells on a turn.
 pub(super) fn turn(scene: Id, way: isize) {
+    turn_inner(scene, way, true);
+}
+
+/// Applies a physical phone rotation reported by Android (`nativeDisplayTurned`) if allowed.
+///
+/// Honors the real display `orientation` (1..=4) when allowed; never disturbs games locked to one
+/// orientation when neither the allowed side nor shape changed.
+pub fn screen_resized(width: i32, height: i32, orientation: isize) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let current_way = current();
+    let allowed_mask = allowed();
+    let now_landscape = width > height;
+    let orientation_fits_shape = (1..=4).contains(&orientation) && (now_landscape == matches!(orientation, 3 | 4));
+    let target = if orientation_fits_shape && (allowed_mask & (1 << orientation) != 0) {
+        orientation
+    } else {
+        let (current_width, current_height, _) = screen_points();
+        let was_landscape = current_width > current_height;
+        if now_landscape == was_landscape {
+            return;
+        }
+        let candidates = if now_landscape { [3isize, 4] } else { [1isize, 2] };
+        match candidates
+            .into_iter()
+            .find(|&candidate| allowed_mask & (1 << candidate) != 0)
+        {
+            Some(found) => found,
+            None => return,
+        }
+    };
+    if target == current_way {
+        return;
+    }
+    let app = application();
+    let scene = runtime::send(runtime::send(app, "connectedScenes", &[]), "anyObject", &[]);
+    turn_inner(scene, target, false);
+}
+
+fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
     let from = current();
     if way == from {
         return;
@@ -141,12 +182,24 @@ pub(super) fn turn(scene: Id, way: isize) {
             send_size(controller, size, coordinator);
         }
     }
-    let previous = runtime::send(scene, "effectiveGeometry", &[]);
-    runtime::send(previous, "retain", &[]);
-    geometry::changing(scene, || {
+    let previous = if scene != 0 {
+        let value = runtime::send(scene, "effectiveGeometry", &[]);
+        runtime::send(value, "retain", &[]);
+        value
+    } else {
+        0
+    };
+    let apply = || {
         turn_interface(way);
-        geometry::tell_screen(way as i32);
-    });
+        if tell_platform {
+            geometry::tell_screen(way as i32);
+        }
+    };
+    if scene != 0 {
+        geometry::changing(scene, apply);
+    } else {
+        apply();
+    }
     for &window in &full {
         let whole = Rect::new(0.0, 0.0, size.width, size.height);
         send_rect(window, "setFrame:", whole);
@@ -155,8 +208,10 @@ pub(super) fn turn(scene: Id, way: isize) {
         }
     }
     run_alongside(coordinator);
-    scene_delegate_hears(scene, previous, from);
-    runtime::send(previous, "release", &[]);
+    if scene != 0 {
+        scene_delegate_hears(scene, previous, from);
+        runtime::send(previous, "release", &[]);
+    }
     foundation::post(
         "UIApplicationDidChangeStatusBarOrientationNotification",
         application(),

@@ -4,12 +4,14 @@
 
 package dev.braxten.gamebridge
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.Surface
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.CaptioningManager
@@ -82,3 +84,17 @@ internal fun iosOrientationFor(
         0 -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
         else -> launchOrientation
     }
+
+/** Maps Android's current display rotation and surface shape to iOS `UIInterfaceOrientation` (1..4). */
+internal fun iosDisplayOrientation(
+    activity: Activity,
+    width: Int,
+    height: Int,
+): Int {
+    val rotation = activity.display?.rotation ?: Surface.ROTATION_0
+    return if (width > height) {
+        if (rotation == Surface.ROTATION_270 || rotation == Surface.ROTATION_180) 4 else 3
+    } else {
+        if (rotation == Surface.ROTATION_180 || rotation == Surface.ROTATION_270) 2 else 1
+    }
+}
