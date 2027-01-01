@@ -7,16 +7,20 @@
 //! Main parts, in order: constants, `register`, the manifest, the one scene and its session,
 //! launch and state changes, and the Objective-C methods.
 //!
-//! There is always one scene. An app without a scene manifest in `Info.plist` starts the classic
-//! way and its windows belong to that scene by themselves. An app with one is given the scene, its
-//! scene delegate and storyboard window after `didFinishLaunching`, and hears its scene delegate
-//! instead of the app delegate when it goes to the background or comes back.
+//! There is always one scene. An app starts with scenes when `Info.plist` has a scene manifest, or,
+//! without one, when its app delegate chooses scene configurations and names a scene delegate class
+//! (on iOS 13 and later).
+//!
+//! Such an app is given the scene, its scene delegate and storyboard window after
+//! `didFinishLaunching`, and hears its scene delegate instead of the app delegate when it goes to
+//! the background or comes back. Other apps start the classic way and their windows belong to that
+//! scene by themselves.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::window::{key_window, windows};
 use crate::apple::core_data::plist::Value;
-use crate::apple::core_data::system_version::{app_info, sdk_of_app};
+use crate::apple::core_data::system_version::{app_info, parsed_version, sdk_of_app};
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::storyboard::window_for;
@@ -38,6 +42,8 @@ const USER_ACTIVITIES: &str = "connectionUserActivities";
 const SOURCE_APPLICATION: &str = "connectionSourceApplication";
 /// From this SDK on Apple stops an app that has no scenes.
 const FIRST_SDK_WITH_SCENES_ONLY: u32 = 27;
+/// The first iOS that has scenes.
+const FIRST_IOS_WITH_SCENES: isize = 13;
 /// Constants whose values are their own names.
 const NAMED_CONSTANTS: [&str; 9] = [
     "UIWindowSceneSessionRoleApplication",
@@ -254,12 +260,20 @@ fn make_scene(class: Class) -> Id {
 
 // ----- Launch and state changes -----
 
-/// Whether the app starts with scenes: `Info.plist` has a scene manifest, and the manifest or
-/// the app delegate can name the scene delegate. Other apps start the classic way.
-pub fn uses_scenes(app_delegate: Id) -> bool {
+/// Whether `Info.plist`'s scene manifest makes the app start with scenes: the manifest or the app
+/// delegate can name the scene delegate. Such an app's main storyboard is not loaded.
+pub fn manifest_uses_scenes(app_delegate: Id) -> bool {
     manifest().is_some()
         && (manifest_text("UISceneDelegateClassName").is_some()
             || runtime::responds(app_delegate, CONFIGURATION_METHOD))
+}
+
+/// Whether an app without a manifest may start with scenes: it is told iOS 13 or later and its app
+/// delegate chooses scene configurations.
+fn delegate_asks_for_scenes(app_delegate: Id) -> bool {
+    manifest().is_none()
+        && parsed_version().0 >= FIRST_IOS_WITH_SCENES
+        && runtime::responds(app_delegate, CONFIGURATION_METHOD)
 }
 
 /// The configuration the app delegate chooses, else the manifest's.
@@ -278,18 +292,38 @@ fn launch_configuration(app: Id, app_delegate: Id, options: Id) -> Id {
     }
 }
 
-/// Connects a scene-based app's scene after `didFinishLaunching`, giving `false` for other apps.
+/// What a starting app's scene is connected with.
+pub struct LaunchScene {
+    configuration: Id,
+    options: Id,
+    delegate_class: Class,
+}
+
+/// The scene of an app without a manifest whose app delegate names its delegate class, else None.
 ///
-/// `opened` is what the app was started with: its URL contexts, user activities and sending app, each 0 when none.
-pub fn connect_launch_scene(app: Id, app_delegate: Id, opened: [Id; 3]) -> bool {
-    if !uses_scenes(app_delegate) {
-        if sdk_of_app().is_some_and(|sdk| sdk >= FIRST_SDK_WITH_SCENES_ONLY) {
-            crate::log!(
-                "no scenes, though built for iOS 27 or later: Apple would stop this app; it starts the classic way"
-            );
-        }
-        return false;
+/// The app delegate is asked at most once. `opened` is what the app was started with: its URL
+/// contexts, user activities and sending app, each 0 when none.
+pub fn scene_asked_by_delegate(app: Id, app_delegate: Id, opened: [Id; 3]) -> Option<LaunchScene> {
+    if !delegate_asks_for_scenes(app_delegate) {
+        return None;
     }
+    scene_to_connect(app, app_delegate, opened)
+}
+
+/// The scene of an app with a scene manifest, else None; `opened` as for `scene_asked_by_delegate`.
+pub fn scene_of_manifest(app: Id, app_delegate: Id, opened: [Id; 3]) -> Option<LaunchScene> {
+    if manifest_uses_scenes(app_delegate) {
+        return scene_to_connect(app, app_delegate, opened);
+    }
+    if !delegate_asks_for_scenes(app_delegate) && sdk_of_app().is_some_and(|sdk| sdk >= FIRST_SDK_WITH_SCENES_ONLY) {
+        crate::log!(
+            "no scenes, though built for iOS 27 or later: Apple would stop this app; it starts the classic way"
+        );
+    }
+    None
+}
+
+fn scene_to_connect(app: Id, app_delegate: Id, opened: [Id; 3]) -> Option<LaunchScene> {
     let options = made(runtime::class_named("UISceneConnectionOptions"));
     for (key, value) in [URL_CONTEXTS, USER_ACTIVITIES, SOURCE_APPLICATION]
         .into_iter()
@@ -300,16 +334,34 @@ pub fn connect_launch_scene(app: Id, app_delegate: Id, opened: [Id; 3]) -> bool 
         }
     }
     let configuration = launch_configuration(app, app_delegate, options);
-    let named = |property: &'static str, key: &str| match property_get(configuration, property) {
+    let delegate_class = named_class(configuration, "delegateClass", "UISceneDelegateClassName");
+    if delegate_class == 0 {
+        crate::log!("no usable scene delegate class in the scene configuration: starting the classic way");
+        return None;
+    }
+    Some(LaunchScene {
+        configuration,
+        options,
+        delegate_class,
+    })
+}
+
+/// The class the configuration holds under `property`, else the one the manifest names under `key`.
+fn named_class(configuration: Id, property: &'static str, key: &str) -> Class {
+    match property_get(configuration, property) {
         Some(class) if class != 0 => class as Class,
         _ => manifest_text(key).map_or(0, |name| class_of_name(&name)),
-    };
-    let delegate_class = named("delegateClass", "UISceneDelegateClassName");
-    if delegate_class == 0 {
-        crate::log!("scene manifest without a usable scene delegate class: starting the classic way");
-        return false;
     }
-    let scene_class = match named("sceneClass", "UISceneClassName") {
+}
+
+/// Connects a scene-based app's scene after `didFinishLaunching`.
+pub fn connect_launch_scene(launch: LaunchScene) {
+    let LaunchScene {
+        configuration,
+        options,
+        delegate_class,
+    } = launch;
+    let scene_class = match named_class(configuration, "sceneClass", "UISceneClassName") {
         0 => runtime::class_named("UIWindowScene"),
         class => class,
     };
@@ -332,7 +384,6 @@ pub fn connect_launch_scene(app: Id, app_delegate: Id, opened: [Id; 3]) -> bool 
     }
     tell_delegate("sceneWillEnterForeground:");
     foundation::post("UISceneWillEnterForegroundNotification", scene, 0);
-    true
 }
 
 /// The window and first screen of the scene's storyboard, or 0 when it names none.

@@ -17,7 +17,7 @@ use super::backend::{BoundBuffer, ComputeAction, RecordedCommand};
 use super::buffers::buffer_info;
 use super::commands::{append_recorded_command, hold_resource};
 use super::pipelines::compute_pipeline_handle;
-use super::samplers_sync::sampler_handle;
+use super::samplers_sync::{clamped_sampler_handle, sampler_handle};
 use super::textures::texture_info;
 use super::{argument_encoders, define_metal_class, draws_from_buffers, stage_input, MetalRange, MetalSize};
 use crate::apple::core_data::string;
@@ -71,6 +71,10 @@ pub(super) fn register() {
             ("setTextures:withRange:", compute_set_textures_range as usize),
             ("setSamplerState:atIndex:", compute_set_sampler as usize),
             ("setSamplerStates:withRange:", compute_set_samplers_range as usize),
+            (
+                "setSamplerState:lodMinClamp:lodMaxClamp:atIndex:",
+                compute_set_sampler_lod as usize,
+            ),
             (
                 "setThreadgroupMemoryLength:atIndex:",
                 compute_set_shared_memory as usize,
@@ -285,13 +289,18 @@ extern "C" fn compute_set_textures_range(this: Id, _: Sel, textures_pointer: *co
 }
 
 extern "C" fn compute_set_sampler(this: Id, _: Sel, sampler: Id, index: usize) {
+    bind_sampler(this, sampler, sampler_handle(sampler), index);
+}
+
+extern "C" fn compute_set_sampler_lod(this: Id, _: Sel, sampler: Id, lowest: f32, highest: f32, index: usize) {
+    bind_sampler(this, sampler, clamped_sampler_handle(sampler, lowest, highest), index);
+}
+
+fn bind_sampler(this: Id, sampler: Id, handle: u64, index: usize) {
     hold(this, sampler);
     if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
         if !state.ended {
-            state.actions.push(ComputeAction::SetSampler {
-                index,
-                handle: sampler_handle(sampler),
-            });
+            state.actions.push(ComputeAction::SetSampler { index, handle });
         }
     }
 }

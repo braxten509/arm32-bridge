@@ -122,9 +122,11 @@ fn keeps_old_looks(info: Option<&plist::Value>) -> bool {
 /// Returns the iOS version reported to the app based on its build SDK.
 ///
 /// Apps built with the iOS 6 SDK or older get `"6.1"` so they follow their iOS 6 code paths;
-/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later. An app that
-/// starts with scenes gets at least iOS 13, which brought them: on an older one it would start itself
-/// from its app delegate too, and so twice.
+/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later.
+///
+/// An app with a scene manifest gets at least iOS 13, which brought scenes: on an older one it
+/// would start itself from its app delegate too, and so twice. (One without a manifest starts with
+/// scenes only if this answer is already 13 or later; see `crate::apple::screens::views::scenes`.)
 pub fn system_version_for(info: Option<&plist::Value>) -> String {
     let sdk = plist_text(info, "DTSDKName")
         .and_then(sdk_major)

@@ -12,7 +12,7 @@
 use super::backend::{BoundBuffer, RenderAction};
 use super::buffers::buffer_info;
 use super::render_encoder::{hold, note_sync_buffer, push_action};
-use super::samplers_sync::sampler_handle;
+use super::samplers_sync::{clamped_sampler_handle, sampler_handle};
 use super::textures::texture_info;
 use super::MetalRange;
 use crate::apple::shared::object::methods;
@@ -169,8 +169,10 @@ extern "C" fn encoder_set_vertex_samplers_range(this: Id, _: Sel, samplers_point
     }
 }
 
-extern "C" fn encoder_set_vertex_sampler_lod(this: Id, _: Sel, sampler: Id, _: f32, _: f32, index: usize) {
-    encoder_set_vertex_sampler(this, 0, sampler, index);
+extern "C" fn encoder_set_vertex_sampler_lod(this: Id, _: Sel, sampler: Id, lowest: f32, highest: f32, index: usize) {
+    hold(this, sampler);
+    let handle = clamped_sampler_handle(sampler, lowest, highest);
+    push_action(this, RenderAction::SetVertexSampler { index, handle });
 }
 
 extern "C" fn encoder_set_fragment_buffer(this: Id, _: Sel, buffer_object: Id, offset: usize, index: usize) {
@@ -261,8 +263,10 @@ extern "C" fn encoder_set_fragment_samplers_range(this: Id, _: Sel, samplers_poi
     }
 }
 
-extern "C" fn encoder_set_fragment_sampler_lod(this: Id, _: Sel, sampler: Id, _: f32, _: f32, index: usize) {
-    encoder_set_fragment_sampler(this, 0, sampler, index);
+extern "C" fn encoder_set_fragment_sampler_lod(this: Id, _: Sel, sampler: Id, lowest: f32, highest: f32, index: usize) {
+    hold(this, sampler);
+    let handle = clamped_sampler_handle(sampler, lowest, highest);
+    push_action(this, RenderAction::SetFragmentSampler { index, handle });
 }
 
 fn copy_inline_bytes(bytes: *const u8, length: usize) -> Vec<u8> {

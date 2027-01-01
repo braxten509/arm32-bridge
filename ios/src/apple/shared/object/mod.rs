@@ -1,4 +1,4 @@
-//! Root Objective-C classes (`NSObject` and `NSProxy`), class helpers, and exception builders.
+//! Root Objective-C classes (`NSObject`, `NSProxy` and `Object`), class helpers, and exception builders.
 //!
 //! Used by `crate::apple::register` at startup and by every Apple framework module to define classes,
 //! attach instance/class methods, observe key paths (KVO), and access keys/ivars (KVC). Uses
@@ -6,7 +6,7 @@
 //!
 //! Submodules own Key-Value Observing (`observing`), Key-Value Coding (`coding`), and method type
 //! encodings plus direct instance-variable access (`fields`), and the questions objects answer about
-//! their kind (`kind_questions`), re-exported here so callers use one shared `object` path.
+//! their kind (`kind_questions`) and the old `Object` root class (`old_root`), re-exported here so callers use one shared `object` path.
 //!
 //! Main parts, in order: submodules and public re-exports, imports and constants, public class and
 //! exception entry points, shared submodule helpers, and private `NSObject`/`NSProxy` methods.
@@ -15,6 +15,7 @@ mod coding;
 pub mod fields;
 mod kind_questions;
 pub mod observing;
+mod old_root;
 
 #[cfg(feature = "own_tests")]
 mod object_tests;
@@ -28,6 +29,7 @@ pub use observing::{
     changing, did_change, is_observed_setter, kvo_active, kvo_forget_object, kvo_notify, kvo_object_gone,
     kvo_observes_key, kvo_registrations_naming, observed_setter_key, tells_itself, will_change, SETTERS_ADDED,
 };
+pub use old_root::define_old_root;
 
 use crate::apple_objects::reflect::get_method_implementation;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};

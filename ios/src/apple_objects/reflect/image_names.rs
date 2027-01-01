@@ -183,7 +183,7 @@ fn image_name(class: Class) -> usize {
 
 /// Where an iPhone keeps the class of this name.
 pub(super) fn library_of(class_name: &str) -> String {
-    if class_name == "NSObject" || class_name == "Protocol" {
+    if matches!(class_name, "NSObject" | "Object" | "Protocol") {
         return RUNTIME_LIBRARY.into();
     }
     if class_name == "ASIdentifierManager" {

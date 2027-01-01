@@ -54,6 +54,8 @@ pub(super) fn register() {
             ("setLoadAction:", prop_set_load_action as usize),
             ("storeAction", prop_store_action as usize),
             ("setStoreAction:", prop_set_store_action as usize),
+            ("storeActionOptions", prop_store_action_options as usize),
+            ("setStoreActionOptions:", prop_set_store_action_options as usize),
         ],
     );
 
@@ -333,6 +335,13 @@ define_usize_property!(
     prop_set_store_action,
     "storeAction",
     STORE_ACTION_DONT_CARE
+);
+// Kept for the game to read: the one option is about sample positions, which our passes do not place.
+define_usize_property!(
+    prop_store_action_options,
+    prop_set_store_action_options,
+    "storeActionOptions",
+    0
 );
 /// Depth and stencil start out cleared unless the game says otherwise.
 extern "C" fn prop_cleared_load_action(this: Id, _: Sel) -> usize {

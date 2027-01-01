@@ -458,8 +458,8 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     // Apple's launch order: the main storyboard (window, root view
     // controller) first, then willFinish..., didFinish..., and the window
     // is shown after them unless the app showed one.
-    // A scene-based app gets its window with its scene, after didFinish....
-    let storyboard_window = if views::uses_scenes(delegate_object) {
+    // An app with a scene manifest gets its window with its scene, after didFinish....
+    let storyboard_window = if views::manifest_uses_scenes(delegate_object) {
         0
     } else {
         storyboard::load_main_interface(delegate_object)
@@ -592,13 +592,24 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
         report::reached_did_finish(true, &place);
         runtime::send(delegate_object, "applicationDidFinishLaunching:", &[app]);
     }
-    storyboard::show_main_window(delegate_object, storyboard_window);
-    foundation::post("UIApplicationDidFinishLaunchingNotification", app, 0);
     let opened = arrival.as_ref().map_or([0; 3], links::scene_options);
-    let scene_based = views::connect_launch_scene(app, delegate_object, opened);
-    if !scene_based && storyboard_window == 0 && views::uses_scenes(delegate_object) {
-        // The scene delegate class could not be found after all: the classic window instead.
-        storyboard::show_main_window(delegate_object, storyboard::load_main_interface(delegate_object));
+    // Without a manifest the delegate is asked before the classic window shows: a scene app has none.
+    let mut scene = views::scene_asked_by_delegate(app, delegate_object, opened);
+    if scene.is_none() {
+        storyboard::show_main_window(delegate_object, storyboard_window);
+    }
+    foundation::post("UIApplicationDidFinishLaunchingNotification", app, 0);
+    if scene.is_none() {
+        scene = views::scene_of_manifest(app, delegate_object, opened);
+    }
+    let scene_based = scene.is_some();
+    match scene {
+        Some(scene) => views::connect_launch_scene(scene),
+        // The manifest's scene delegate class could not be found after all: the classic window instead.
+        None if storyboard_window == 0 && views::manifest_uses_scenes(delegate_object) => {
+            storyboard::show_main_window(delegate_object, storyboard::load_main_interface(delegate_object));
+        }
+        None => {}
     }
     counted::release(options);
     // A scene heard of the link as it connected; an app without one hears it now, unless it said no.
