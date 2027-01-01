@@ -79,6 +79,32 @@ pub(crate) fn restore_thread_ctype(before: Option<usize>) {
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("setlocale", ios_setlocale as usize);
+    registry.function("catopen", catalog_open as usize);
+    registry.function("catgets", catalog_message as usize);
+    registry.function("catclose", catalog_close as usize);
+}
+
+/// POSIX `catopen`: no external message catalogs are installed, matching Apple's `ENOENT`.
+extern "C" fn catalog_open(_name: *const libc::c_char, _flags: i32) -> isize {
+    set_errno(libc::ENOENT);
+    -1
+}
+
+/// POSIX `catgets`: returns the caller's fallback message and sets `EBADF` for an invalid handle.
+extern "C" fn catalog_message(
+    _catalog: isize,
+    _set_number: i32,
+    _message_number: i32,
+    fallback: *const libc::c_char,
+) -> *const libc::c_char {
+    set_errno(libc::EBADF);
+    fallback
+}
+
+/// POSIX `catclose`: reports `EBADF` because no catalog descriptor is open.
+extern "C" fn catalog_close(_catalog: isize) -> i32 {
+    set_errno(libc::EBADF);
+    -1
 }
 
 /// setlocale with Apple's category numbers. Only LC_CTYPE changes anything

@@ -89,7 +89,7 @@ pub use ports::CFPortContext;
 pub use read_streams::{CFStreamClientContext, CFStreamError};
 pub(super) use run_loop_control::{has_sources, has_sources_or_timers_in};
 pub use run_loop_observers::CFRunLoopObserverContext;
-pub(super) use run_loop_observers::{tell_observers, Activity};
+pub(super) use run_loop_observers::{tell_before_waiting, tell_observers, Activity};
 pub use run_loop_sources::{CFRunLoopSourceContext, CFRunLoopTimerContext};
 pub use sets::is_raw_set;
 pub use sockets::{CFSocketContext, CFSocketSignature};

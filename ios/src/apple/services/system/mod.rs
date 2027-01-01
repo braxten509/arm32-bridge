@@ -21,7 +21,8 @@ pub mod unarchiver;
 mod archive_tests;
 
 pub use secure_archives::register_careful_classes;
-use std::sync::{Mutex, MutexGuard};
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -59,7 +60,13 @@ pub fn register() {
             ("classForKeyedArchiver", class_for_keyed_archiver as usize),
         ],
     );
-    class_methods(object, &[("version", class_version as usize)]);
+    class_methods(
+        object,
+        &[
+            ("version", class_version as usize),
+            ("setVersion:", class_set_version as usize),
+        ],
+    );
 
     time_zone::register();
 }
@@ -107,7 +114,25 @@ extern "C" fn class_for_keyed_archiver(this: Id, _: Sel) -> Class {
     runtime::send(this, "classForCoder", &[])
 }
 
-/// `+[NSObject version]`: returns 0 unless overridden by a subclass.
-extern "C" fn class_version(_class: Class, _: Sel) -> isize {
-    0
+fn class_versions() -> &'static Mutex<HashMap<Class, isize>> {
+    static VERSIONS: OnceLock<Mutex<HashMap<Class, isize>>> = OnceLock::new();
+    VERSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `+[NSObject version]`: returns the class's version (0 by default).
+extern "C" fn class_version(class: Class, _: Sel) -> isize {
+    class_versions()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&class)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// `+[NSObject setVersion:]`: records the class's archive version number.
+extern "C" fn class_set_version(class: Class, _: Sel, version: isize) {
+    class_versions()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(class, version);
 }

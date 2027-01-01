@@ -46,6 +46,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("SecTrustGetTypeID", sec_trust_get_type_id as usize);
     registry.function("SecTrustGetCertificateCount", sec_trust_cert_count as usize);
     registry.function("SecTrustGetCertificateAtIndex", sec_trust_cert_at as usize);
+    registry.function(
+        "SecTrustCopyCertificateChain",
+        sec_trust_copy_certificate_chain as usize,
+    );
     registry.function("SecTrustCopyKey", sec_trust_copy_public_key as usize);
     registry.function("SecTrustCopyResult", sec_trust_copy_result as usize);
     registry.function("SecTrustGetTrustResult", sec_trust_get_trust_result as usize);
@@ -140,6 +144,28 @@ extern "C" fn sec_trust_cert_at(trust: Id, index: isize) -> Id {
         .filter(|evaluation| !evaluation.evaluated_chain.is_empty())
         .map_or(&state.certificates, |evaluation| &evaluation.evaluated_chain);
     list.get(index as usize).copied().unwrap_or(0)
+}
+
+/// Returns a retained array of the evaluated certificate chain (or input certificates before evaluation).
+extern "C" fn sec_trust_copy_certificate_chain(trust: Id) -> Id {
+    let Some(lock) = trust_of(trust) else {
+        return 0;
+    };
+    let retained: Vec<Id> = {
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let list = state
+            .evaluation
+            .as_ref()
+            .filter(|evaluation| !evaluation.evaluated_chain.is_empty())
+            .map_or(&state.certificates, |evaluation| &evaluation.evaluated_chain);
+        list.iter().map(|&cert| counted::retain(cert)).collect()
+    };
+    if retained.is_empty() {
+        return 0;
+    }
+    let array = collections::array_from(&retained);
+    release_all(retained);
+    array
 }
 
 extern "C" fn sec_trust_copy_result(trust: Id) -> Id {

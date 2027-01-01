@@ -9,6 +9,7 @@
 use super::attributes::{hash_create, hash_search};
 use super::locale::{ios_setlocale, with_guest_ctype, APPLE_LC_ALL, APPLE_LC_CTYPE};
 use super::vsnprintf_chk;
+use super::xattr_flags::{encode_name_with_flags, parse_flags, should_preserve};
 use std::ffi::CStr;
 
 #[own_test]
@@ -78,4 +79,16 @@ fn setlocale_uses_apple_categories() {
     assert_eq!(name(ios_setlocale(APPLE_LC_ALL, c"C".as_ptr())), "C");
     assert_eq!(host_ctype(), "C");
     assert_eq!(multibyte(), -1, "the game's characters stayed UTF-8 after C");
+}
+
+#[own_test]
+fn xattr_flag_names_and_intents_round_trip() {
+    let encoded = encode_name_with_flags(b"user.example", 0x0001 | 0x0008);
+    assert_eq!(encoded, b"user.example#PS");
+    let flags = parse_flags(&encoded);
+    assert_eq!(flags, 0x0001 | 0x0008);
+    assert!(should_preserve(1, flags)); // copy
+    assert!(!should_preserve(3, flags)); // share drops NO_EXPORT
+    assert!(should_preserve(4, flags)); // sync keeps SYNCABLE
+    assert!(!should_preserve(1, parse_flags(b"user.example#N")));
 }

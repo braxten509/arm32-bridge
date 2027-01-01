@@ -97,7 +97,7 @@ extern "C" fn start_altitude_updates(_this: Id, _: Sel, queue: Id, handler: usiz
     let copied_handler = block_copy(handler as *mut BlockHeader) as usize;
     let mut block = QueuedErrorBlock {
         header: BlockHeader {
-            isa: 0,
+            isa: crate::apple_system::mach::stack_block_class(),
             flags: BLOCK_HAS_COPY_DISPOSE,
             reserved: 0,
             invoke: run_queued_error as usize,

@@ -111,6 +111,10 @@ pub fn register(registry: &mut Registry) {
         ("AVLinearPCMIsBigEndianKey", "AVLinearPCMIsBigEndianKey"),
         ("AVLinearPCMIsFloatKey", "AVLinearPCMIsFloatKey"),
         ("AVLinearPCMIsNonInterleaved", "AVLinearPCMIsNonInterleaved"),
+        (
+            "AVAssetExportSessionResumptionFailureReasonUnsupportedForPresetOnPlatform",
+            "AVAssetExportSessionResumptionFailureReasonUnsupportedForPresetOnPlatform",
+        ),
     ] {
         registry.data(name, leak(string::make(value)));
     }

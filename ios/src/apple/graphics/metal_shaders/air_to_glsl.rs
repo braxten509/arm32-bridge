@@ -104,7 +104,7 @@ pub(crate) fn translate_air_entry(
         shared_buffers: emitter
             .buffers
             .iter()
-            .filter(|buffer| buffer.shared)
+            .filter(|buffer| buffer.shared && buffer.fixed_bytes.is_none())
             .map(|buffer| buffer.metal_index)
             .collect(),
         outputs_depth,
@@ -260,6 +260,7 @@ fn bind_arguments(
             ParameterSemantic::Buffer {
                 metal_index,
                 name,
+                buffer_size,
                 arg_size,
                 arg_alignment,
                 writable,
@@ -269,17 +270,28 @@ fn bind_arguments(
                     module.type_at(type_index),
                     AirType::Pointer { address_space, .. } if *address_space == THREADGROUP_ADDRESS_SPACE
                 );
+                let fixed_bytes = shared.then_some(*buffer_size).flatten().map(u64::from);
                 // Two arguments at one index see the same memory, so they share its block.
                 let known = emitter
                     .buffers
                     .iter()
                     .position(|buffer| buffer.metal_index == *metal_index && buffer.shared == shared);
-                let buffer = known.unwrap_or_else(|| {
-                    emitter
-                        .buffers
-                        .push(new_buffer(stage, *metal_index, shared, layout.clone()));
-                    emitter.buffers.len() - 1
-                });
+                let buffer = match known {
+                    Some(index) => {
+                        let entry = &mut emitter.buffers[index];
+                        entry.fixed_bytes = match (entry.fixed_bytes, fixed_bytes) {
+                            (Some(previous), Some(next)) => Some(previous.max(next)),
+                            _ => None,
+                        };
+                        index
+                    }
+                    None => {
+                        let mut entry = new_buffer(stage, *metal_index, shared, layout.clone());
+                        entry.fixed_bytes = fixed_bytes;
+                        emitter.buffers.push(entry);
+                        emitter.buffers.len() - 1
+                    }
+                };
                 let pointee = match module.type_at(type_index) {
                     AirType::Pointer { pointee, .. } => *pointee,
                     _ => return Err("buffer argument is not a pointer".to_string()),
@@ -355,6 +367,7 @@ pub(crate) fn new_buffer(stage: ShaderStage, metal_index: u32, shared: bool, lay
         used_bytes: 0,
         indexed_at_run_time: false,
         shared,
+        fixed_bytes: None,
         layout,
     }
 }
@@ -410,7 +423,15 @@ fn declare_buffers(
     let mut output = String::new();
     for buffer in buffers.iter().filter(|buffer| buffer.shared) {
         let (name, index) = (&buffer.words.name, buffer.metal_index);
-        let _ = writeln!(output, "shared uint {name}[{SHARED_WORDS}{index}];");
+        match buffer.fixed_bytes {
+            Some(bytes) => {
+                let words = bytes.div_ceil(4).max(1);
+                let _ = writeln!(output, "shared uint {name}[{words}];");
+            }
+            None => {
+                let _ = writeln!(output, "shared uint {name}[{SHARED_WORDS}{index}];");
+            }
+        }
     }
     let given = buffers.iter().filter(|buffer| !buffer.shared);
     for (position, buffer) in given.enumerate() {

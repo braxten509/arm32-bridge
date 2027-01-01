@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-use super::run_loop_observers::{note_added, while_valid};
+use super::run_loop_observers::while_valid_add;
 use super::run_loop_sources::{any_live_source, cf_run_loop_add_source, cf_run_loop_remove_source};
 use crate::apple::core_data::run_loop::timer_bridge;
 use crate::apple::core_data::{collections, run_loop, string};
@@ -155,13 +155,15 @@ pub(super) extern "C" fn cf_run_loop_add_observer(run_loop_id: Id, observer: Id,
         return;
     }
     let key = mode_key(mode);
-    while_valid(observer, || {
+    while_valid_add(observer, || {
         let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let list = table.entry(run_loop_id).or_default().observers.entry(key).or_default();
         if !list.contains(&observer) {
             list.push(observer);
             counted::retain(observer);
-            note_added();
+            true
+        } else {
+            false
         }
     });
 }

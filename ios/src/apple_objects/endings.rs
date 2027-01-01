@@ -13,6 +13,7 @@
 //! Main parts, in order: `install`, the ending of one object, remainders and their reuse, and the
 //! answer to messages sent to them.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -44,6 +45,16 @@ const INSTRUCTION_BYTES: usize = 4;
 /// The class of remainders; 0 while no object is ever ended.
 static ENDED: AtomicUsize = AtomicUsize::new(0);
 static REMAINDERS: Mutex<Option<Remainders>> = Mutex::new(None);
+
+thread_local! {
+    /// Objects currently running `-dealloc` inside `end`, so `-[NSObject dealloc]` lets `end` finish them.
+    static ENDING_IN_HOOK: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether `object` is currently running `-dealloc` inside `end`.
+pub(crate) fn is_ending_in_hook(object: Id) -> bool {
+    ENDING_IN_HOOK.with(|stack| stack.borrow().contains(&object))
+}
 
 /// What is left of ended objects.
 #[derive(Default)]
@@ -79,14 +90,22 @@ fn end(object: Id) {
     let class = lock().class_of(object);
     let selector = runtime::sel("dealloc");
     if let Some(implementation) = runtime::imp_for(object, selector) {
+        ENDING_IN_HOOK.with(|stack| stack.borrow_mut().push(object));
         let dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
         dealloc(object, selector);
+        ENDING_IN_HOOK.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if let Some(position) = stack.iter().rposition(|&entry| entry == object) {
+                stack.remove(position);
+            }
+        });
     }
     // The game may have freed it by hand in there (object_dispose).
     if game_objects::game_count(object).is_none() {
         return;
     }
     instances::destruct_instance(object);
+    counted::wait_for_weak_loads(object);
     // One kept again while it was ending may still be known to whoever kept it.
     let reusable = !game_objects::is_named(object) && game_objects::game_count(object) == Some(0);
     leave_remainder(object, class, reusable);
@@ -122,6 +141,8 @@ fn leave_remainder(object: Id, class: Class, reusable: bool) {
             free.push(oldest);
         }
     }
+    // Remainders already ran `destruct_instance` + `wait_for_weak_loads` in `end()` before their
+    // `isa` became `ENDED`, and `store_weak` refuses remainders, so no new weak pin can exist.
     for block in free {
         game_objects::end_object(block);
         heap::free(block as *mut libc::c_void);

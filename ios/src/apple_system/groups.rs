@@ -7,13 +7,16 @@
 //! Main parts, in order: block flag constants, `Group` state types, `dispatch_group_*`
 //! entry points, `GroupBlock` wrapper for `dispatch_group_async`, tests, and `register`.
 
-use super::mach::{self, BlockHeader};
+use super::mach::{self, BlockHeader, ObjectKind};
 use crate::apple::shared::counted;
+use crate::apple_objects::runtime;
 use crate::loader::symbols::{leak, Registry};
 use std::sync::{Condvar, Mutex};
 
 const BLOCK_NEEDS_FREE: i32 = 1 << 24;
 const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+/// Byte offset of the boxed `Group` pointer inside an `OS_dispatch_group` instance.
+const GROUP_OFFSET: usize = 8;
 
 struct Group {
     state: Mutex<GroupState>,
@@ -30,16 +33,34 @@ struct GroupState {
     notify: Vec<(usize, usize)>,
 }
 
-fn group(group: usize) -> &'static Group {
-    unsafe { &*(group as *const Group) }
+fn group(handle: usize) -> &'static Group {
+    unsafe { &*(*((handle + GROUP_OFFSET) as *const *const Group)) }
 }
 
-/// Groups are never freed (releasing one does nothing).
+fn clean_up_group(object: usize) {
+    let pointer = unsafe {
+        let slot = (object + GROUP_OFFSET) as *mut *mut Group;
+        std::mem::replace(&mut *slot, std::ptr::null_mut())
+    };
+    if !pointer.is_null() {
+        drop(unsafe { Box::from_raw(pointer) });
+    }
+}
+
+/// Creates a new `OS_dispatch_group` Objective-C object backed by a heap `Group`.
 pub(crate) extern "C" fn dispatch_group_create() -> usize {
-    Box::leak(Box::new(Group {
+    let state = Box::into_raw(Box::new(Group {
         state: Mutex::new(GroupState::default()),
         empty: Condvar::new(),
-    })) as *const Group as usize
+    }));
+    let class = mach::object_classes::class_of_kind(ObjectKind::Group);
+    if class == 0 {
+        return leak([0usize, state as usize]);
+    }
+    let object = runtime::alloc_instance(class);
+    unsafe { *((object + GROUP_OFFSET) as *mut *mut Group) = state };
+    counted::track(object, clean_up_group);
+    object
 }
 
 extern "C" fn dispatch_group_enter(handle: usize) {
@@ -126,17 +147,35 @@ struct GroupBlock {
 
 extern "C" fn run_group_block(block: usize) {
     let block = block as *mut GroupBlock;
-    let (work, group) = unsafe { (std::mem::replace(&mut (*block).work, 0), (*block).group) };
+    let (work, group) = unsafe {
+        (
+            std::mem::replace(&mut (*block).work, 0),
+            std::mem::replace(&mut (*block).group, 0),
+        )
+    };
     unsafe { mach::call_block(work) };
     mach::block_release(work as *mut BlockHeader);
-    dispatch_group_leave(group);
+    if group != 0 {
+        dispatch_group_leave(group);
+        counted::release(group);
+    }
 }
 
 extern "C" fn copy_group_block(_destination: usize, _source: usize) {}
 
-/// Its last release: the work, if it never ran, goes too.
+/// Its last release: the work and group reference, if it never ran, go too.
 extern "C" fn dispose_group_block(block: usize) {
-    mach::block_release(unsafe { (*(block as *const GroupBlock)).work } as *mut BlockHeader);
+    let block = block as *mut GroupBlock;
+    let (work, group) = unsafe {
+        (
+            std::mem::replace(&mut (*block).work, 0),
+            std::mem::replace(&mut (*block).group, 0),
+        )
+    };
+    mach::block_release(work as *mut BlockHeader);
+    if group != 0 {
+        counted::release(group);
+    }
 }
 
 pub(crate) extern "C" fn dispatch_group_async(handle: usize, queue: usize, block: usize) {
@@ -150,6 +189,7 @@ pub(crate) extern "C" fn dispatch_group_async(handle: usize, queue: usize, block
         ])
     }) as *const [usize; 4];
     let isa = mach::MALLOC_BLOCK_CLASS.load(std::sync::atomic::Ordering::Relaxed);
+    counted::retain(handle);
     dispatch_group_enter(handle);
     let runner = GroupBlock {
         header: BlockHeader {

@@ -122,21 +122,38 @@ pub fn load_images(files: &[&Loaded]) -> Result<(), String> {
                 std::ptr::write_unaligned(cell as *mut usize, selector);
             }
         }
-        // Protocols: the first one of a name is the one every file uses.
+        // Protocols: set `isa` to the Objective-C `Protocol` class and unify duplicates by name.
+        let protocol_class = runtime.by_name.get("Protocol").copied().unwrap_or(0);
         for cell in section_words(file, DATA_SEGMENTS, "__objc_protolist") {
             unsafe {
                 let protocol = read::<usize>(cell);
+                if protocol == 0 {
+                    continue;
+                }
+                if protocol_class != 0 && read::<usize>(protocol) == 0 {
+                    std::ptr::write_unaligned(protocol as *mut usize, protocol_class);
+                }
                 let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
                 runtime.protocols.entry(name).or_insert(protocol);
             }
         }
-        if file.number != 0 {
-            for cell in section_words(file, DATA_SEGMENTS, "__objc_protorefs") {
-                unsafe {
-                    let name = cstr(read::<usize>(read::<usize>(cell) + PROTOCOL_NAME_OFFSET));
-                    if let Some(&protocol) = runtime.protocols.get(&name) {
-                        std::ptr::write_unaligned(cell as *mut usize, protocol);
+        for cell in section_words(file, DATA_SEGMENTS, "__objc_protorefs") {
+            unsafe {
+                let protocol = read::<usize>(cell);
+                if protocol == 0 {
+                    continue;
+                }
+                let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
+                if let Some(&canonical) = runtime.protocols.get(&name) {
+                    if protocol_class != 0 && read::<usize>(canonical) == 0 {
+                        std::ptr::write_unaligned(canonical as *mut usize, protocol_class);
                     }
+                    std::ptr::write_unaligned(cell as *mut usize, canonical);
+                } else {
+                    if protocol_class != 0 && read::<usize>(protocol) == 0 {
+                        std::ptr::write_unaligned(protocol as *mut usize, protocol_class);
+                    }
+                    runtime.protocols.insert(name, protocol);
                 }
             }
         }
@@ -239,10 +256,30 @@ pub fn protocol_or_apples(name: &str) -> usize {
     }
 }
 
+/// Cached address of the Objective-C `Protocol` class so `register_protocol` avoids map lookups.
+static PROTOCOL_CLASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn cached_protocol_class(runtime: &Runtime) -> Class {
+    let cached = PROTOCOL_CLASS.load(std::sync::atomic::Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let found = runtime.by_name.get("Protocol").copied().unwrap_or(0);
+    if found != 0 {
+        PROTOCOL_CLASS.store(found, std::sync::atomic::Ordering::Relaxed);
+    }
+    found
+}
+
 /// Makes `protocol` (a protocol_t) known by its name, unless one of that
 /// name is known already; the one kept.
 pub fn register_protocol(name: &str, protocol: usize) -> usize {
-    *lock().protocols.entry(name.to_string()).or_insert(protocol)
+    let mut state = lock();
+    let protocol_class = cached_protocol_class(&state);
+    if protocol != 0 && protocol_class != 0 && unsafe { read::<usize>(protocol) } == 0 {
+        unsafe { std::ptr::write_unaligned(protocol as *mut usize, protocol_class) };
+    }
+    *state.protocols.entry(name.to_string()).or_insert(protocol)
 }
 
 /// Adds protocols to the ones `class` adopts (a protocol already there is not repeated).

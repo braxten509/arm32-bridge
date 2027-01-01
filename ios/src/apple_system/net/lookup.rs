@@ -528,7 +528,7 @@ fn parse_service_port(service: *const libc::c_char) -> u16 {
 
 /// A `struct hostent` (the same layout on both) for one name and address, kept per thread.
 /// `family` is Apple's number.
-fn host_entry(hostname: &str, family: i32, address: &[u8]) -> usize {
+pub(super) fn host_entry(hostname: &str, family: i32, address: &[u8]) -> usize {
     #[repr(C)]
     struct HostEntry {
         name: *mut libc::c_char,

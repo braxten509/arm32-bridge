@@ -38,6 +38,7 @@ pub(crate) enum MslAttribute {
     Straight,
     Attribute(u32),
     Buffer(u32),
+    Threadgroup(u32),
     Texture(u32),
     Sampler(u32),
     Color(u32),

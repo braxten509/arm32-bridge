@@ -34,6 +34,7 @@
 - UID @@: AVAudioSessionPortDescription
 - UIDelegate @@: WKWebView
 - UIEdgeInsetsValue {UIEdgeInsets=dddd}@: NSValue
+- edgeInsetsValue {UIEdgeInsets=dddd}@: NSValue
 - UIOffsetValue {UIOffset=dd}@: NSValue
 + URLAssetWithURL:options: @@:@@ AVURLAsset
 + URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error: @@:@Q@^B^@ NSURL
@@ -51,9 +52,13 @@
 - UUIDString @@: NSUUID
 - _fastCStringContents: *@:B NSString
 - _indexOfRangeContainingIndex: Q@:Q NSIndexSet
++ _isDeallocating B@: NSObject
+- _isDeallocating B@: NSObject NSProxy
 - _setAllowFileAccessFromFileURLs: v@:B WKPreferences
 - _setAllowUniversalAccessFromFileURLs: v@:B WKWebViewConfiguration
 - _setDeveloperExtrasEnabled: v@:B WKPreferences
++ _tryRetain B@: NSObject
+- _tryRetain B@: NSObject NSProxy
 - absoluteDate @@: EKAlarm
 + absoluteURLWithDataRepresentation:relativeToURL: @@:@@ NSURL
 - acceleration {?=ddd}@: CMAccelerometerData
@@ -64,6 +69,7 @@
 - acceptInputForMode:beforeDate: v@:@@ NSRunLoop
 - acceptableTypeIdentifiers @@: UIPasteConfiguration
 - accessGranted B@: ACAccountType
++ accessInstanceVariablesDirectly B@: NSObject
 - accessLog @@: MPMoviePlayerController
 - accessibilityContainer @@: UIAccessibilityElement
 - accessibilityContainerType q@: NSObject
@@ -184,6 +190,8 @@
 - allCredentials @@: NSURLCredentialStorage
 + allExportPresets @@: AVAssetExportSession
 - allTouches @@: UIEvent
++ alloc @@: NSObject NSProxy
++ allocWithZone: @@:^{_NSZone=} NSObject NSProxy
 - allocatedSize Q@: MTLBuffer MTLHeap MTLTensor MTLTexture
 - allowEvaluation v@: NSPredicate NSSortDescriptor
 - allowHapticsAndSystemSoundsDuringRecording B@: AVAudioSession
@@ -226,6 +234,8 @@
 - allowsSimultaneousDropSessions B@: UIDropInteraction
 - allowsSimultaneousRecognitionDuringLift B@: UIDragInteraction
 - allowsVOIP B@: CTCarrier
++ allowsWeakReference B@: NSObject
+- allowsWeakReference B@: NSObject NSProxy
 - alphaState i@: GLKTextureInfo
 - alternateIconName @@: UIApplication
 - alternativeStrings @@: NSTextCheckingResult
@@ -336,6 +346,7 @@
 + authorizationStatusForEntityType: q@:q CNContactStore
 + authorizationStatusForMediaType: q@:@ AVCaptureDevice
 - authorizationStatusForType: q@:@ HKHealthStore
+- autoContentAccessingProxy @@: NSObject
 - automaticTarget B@: SCNCameraController
 - automaticTerminationSupportEnabled B@: NSProcessInfo
 - automaticallyAdjustsScrollIndicatorInsets B@: UIScrollView
@@ -343,6 +354,7 @@
 - automaticallyAdjustsShadowProjection B@: SCNLight
 - automaticallyAdjustsZRange B@: SCNCamera
 - automaticallyMergesChangesFromParent B@: NSManagedObjectContext
++ automaticallyNotifiesObserversForKey: B@:@ NSObject
 - automaticallyShowsCancelButton B@: UISearchController
 - automaticallyShowsScopeBar B@: UISearchController
 - automaticallyUpdateForSelection B@: UIButtonConfiguration
@@ -350,6 +362,8 @@
 - automaticallyUpdatesConfiguration B@: UIButton
 - automaticallyUpdatesContentConfiguration B@: UITableViewCell
 - autoplayLooped B@: SKAudioNode
++ autorelease @@: NSObject
+- autorelease @@: NSObject NSProxy
 - autoresizingMask Q@: UIView
 + autoupdatingCurrentCalendar @@: NSCalendar
 + autoupdatingCurrentLocale @@: NSLocale
@@ -454,6 +468,7 @@
 - boneWeights @@: SCNSkinner
 - bones @@: SCNSkinner
 - bookmarkCommand @@: MPRemoteCommandCenter
+- borderColor Q@: MTLSamplerDescriptor
 - borderColor ^{CGColor=}@: CALayer
 + borderedButtonConfiguration @@: UIButtonConfiguration
 + borderedProminentButtonConfiguration @@: UIButtonConfiguration
@@ -618,6 +633,10 @@
 - childViewControllerForStatusBarStyle @@: UIViewController
 - chooseBestHostingPlayerWithCompletionHandler: v@:@? GKMatch
 + class #@: NSObject NSProxy
+- class #@: NSObject NSProxy
+- classForArchiver #@: NSObject
+- classForCoder #@: NSObject
+- classForKeyedArchiver #@: NSObject
 - clearCaches v@: CIContext
 - clearCoat @@: SCNMaterial
 - clearCoatNormal @@: SCNMaterial
@@ -789,11 +808,14 @@
 - coordinateSpace @@: UIScreen UIWindowScene
 - coordinateWritingItemAtURL:options:error:byAccessor: v@:@Q^@@? NSFileCoordinator
 - coordinateWritingItemAtURL:options:writingItemAtURL:options:error:byAccessor: v@:@Q@Q^@@? NSFileCoordinator
++ copy @@: NSObject
+- copy @@: NSObject
 - copyCGImageAtTime:actualTime:error: ^{CGImage=}@:{?=qiIq}^{?=qiIq}^@ AVAssetImageGenerator
 - copyItemAtPath:toPath:error: B@:@@^@ NSFileManager
 - copyItemAtURL:toURL:error: B@:@@^@ NSFileManager
 - copyNextSampleBuffer ^{opaqueCMSampleBuffer=}@: AVAssetReaderOutput
 - copyPixelBufferForItemTime:itemTimeForDisplay: ^{__CVBuffer=}@:{?=qiIq}^{?=qiIq} AVPlayerItemVideoOutput
++ copyWithZone: @@:^{_NSZone=} NSObject
 - coreSpotlightDisplayNameExpression @@: NSEntityDescription
 - cornerSegmentCount q@: SCNPlane
 - cornerStyle q@: UIButtonConfiguration
@@ -890,6 +912,10 @@
 - dateByAddingTimeInterval: @@:d NSDate
 - dateTemplate @@: NSDateIntervalFormatter
 - dateTimeStyle q@: NSRelativeDateTimeFormatter
++ dealloc v@: NSObject
+- dealloc v@: NSObject NSProxy
++ debugDescription @@: NSObject
+- debugDescription @@: NSObject NSProxy
 - debugOptions Q@: SCNView
 + decameters @@: NSUnitLength
 - decelerationDistance d@: SCNAccelerationConstraint
@@ -940,6 +966,7 @@
 + defaultCriticalSound @@: UNNotificationSound
 + defaultFormat @@: UIGraphicsRendererFormat
 + defaultParagraphStyle @@: NSParagraphStyle
+- defaultRasterSampleCount Q@: MTLRenderPassDescriptor
 + defaultRingtoneSound @@: UNNotificationSound
 + defaultSearchableIndex @@: CSSearchableIndex
 + defaultSession @@: WCSession
@@ -976,6 +1003,8 @@
 - dequeueReusableCellWithReuseIdentifier:forIndexPath: @@:@@ UICollectionView
 - dequeueReusableSupplementaryViewOfKind:withReuseIdentifier:forIndexPath: @@:@@@ UICollectionView
 - derivationExpression @@: NSDerivedAttributeDescription
++ description @@: NSObject NSProxy
+- description @@: NSObject NSProxy
 - descriptionWithLocale:indent: @@:@Q NSArray NSDictionary
 + descriptorForAllComparatorKeys @@: CNContact
 + descriptorForRequiredKeysForStyle: @@:q CNContactFormatter
@@ -998,6 +1027,7 @@
 - didAnimateFirstHalfOfRotationToInterfaceOrientation: v@:q UIViewController
 - didApplyConstraints v@: SKScene
 - didChange:valuesAtIndexes:forKey: v@:Q@@ NSObject
+- didChangeValueForKey: v@:@ NSObject
 - didChangeValueForKey:withSetMutation:usingObjects: v@:@Q@ NSObject
 - didEnterWithPreviousState: v@:@ GKState
 - didEvaluateActions v@: SKScene
@@ -1071,6 +1101,8 @@
 - distinguishedNames @@: NSURLProtectionSpace
 - documentPickerMode Q@: UIDocumentPickerViewController
 - documentText @@: UILexiconEntry
++ doesNotRecognizeSelector: v@:: NSObject
+- doesNotRecognizeSelector: v@:: NSObject NSProxy
 - domainIdentifier @@: CSSearchableItem
 - domainLookupEndDate @@: NSURLSessionTaskTransactionMetrics
 - domainLookupStartDate @@: NSURLSessionTaskTransactionMetrics
@@ -1283,7 +1315,8 @@
 - filteredLanguagesPredicate @@: UIFontPickerViewControllerConfiguration
 - filteredTraits I@: UIFontPickerViewControllerConfiguration
 - finalResult @@: NSAsynchronousFetchResult
-- finalize v@: NSProxy
++ finalize v@: NSObject
+- finalize v@: NSObject NSProxy
 + findMatchForRequest:withCompletionHandler: v@:@@? GKTurnBasedMatch
 - findMatchForRequest:withCompletionHandler: v@:@@? GKMatchmaker
 - findPlayersForHostedMatchRequest:withCompletionHandler: v@:@@? GKMatchmaker
@@ -1333,8 +1366,12 @@
 - foregroundColor ^{CGColor=}@: CATextLayer
 - formatWidth Q@: NSNumberFormatter
 - formattingContext q@: NSDateComponentsFormatter NSDateFormatter NSNumberFormatter NSRelativeDateTimeFormatter
++ forwardInvocation: v@:@ NSObject
+- forwardInvocation: v@:@ NSObject NSProxy
 - forwardItem @@: WKBackForwardList
 - forwardList @@: WKBackForwardList
++ forwardingTargetForSelector: @@:: NSObject
+- forwardingTargetForSelector: @@:: NSObject
 - frameForAlignmentRect: {CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}} UIView
 - frameInScreenCoordinates {CGRect={CGPoint=dd}{CGSize=dd}}@: GKAccessPoint
 - frameInfo @@: WKScriptMessage
@@ -1435,6 +1472,8 @@
 - hasRotationRate B@: GCMotion
 - hasUncommittedUpdates B@: UICollectionView UITableView
 - hasVideo B@: CXCallUpdate
++ hash Q@: NSObject
+- hash Q@: NSObject NSProxy
 + hashTableWithWeakObjects @@: NSHashTable
 - havingPredicate @@: NSFetchRequest
 - headerReferenceSize {CGSize=dd}@: UICollectionViewFlowLayout
@@ -1592,6 +1631,8 @@
 - influenceFactor d@: SCNConstraint
 - infoDictionary @@: NSBundle
 + inheritedAnimationDuration d@: UIView
++ init @@: NSObject
+- init @@: NSObject
 - initAbsoluteURLWithDataRepresentation:relativeToURL: @@:@@ NSURL
 - initByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error: @@:@Q@^B^@ NSURL
 - initCircularRegionWithCenter:radius:identifier: @@:{CLLocationCoordinate2D=dd}d@ CLRegion
@@ -1835,6 +1876,7 @@
 - inputMode q@: SCNParticlePropertyController
 - inputNumberOfChannels q@: AVAudioSession
 - inputOrigin @@: SCNParticlePropertyController
+- inputPrimitiveTopology Q@: MTLRenderPipelineDescriptor
 - inputProperty @@: SCNParticlePropertyController
 - inputScale d@: SCNParticlePropertyController
 - inputViewController @@: UIResponder
@@ -1855,7 +1897,9 @@
 - installTapOnBus:bufferSize:format:block: v@:QI@@? AVAudioNode
 - instanceColor ^{CGColor=}@: CAReplicatorLayer
 + instanceMethodForSelector: ^?@:: NSObject
++ instanceMethodSignatureForSelector: @@:: NSObject
 - instanceTransform {CATransform3D=dddddddddddddddd}@: CAReplicatorLayer
++ instancesRespondToSelector: B@:: NSObject NSProxy
 - instantiateWithOwner:options: @@:@@ UINib
 - instructions @@: AVVideoComposition
 - int16ChannelData ^^s@: AVAudioPCMBuffer
@@ -1930,6 +1974,8 @@
 - isDraggable B@: MKAnnotationView
 - isEnabledForSegmentAtIndex: B@:Q UISegmentedControl
 - isEntireLengthAvailableOnDemand B@: AVAssetResourceLoadingContentInformationRequest
++ isEqual: B@:@ NSObject
+- isEqual: B@:@ NSObject NSProxy
 - isEqualToArray: B@:@ NSArray
 - isEqualToAttributedString: B@:@ NSAttributedString
 - isEqualToData: B@:@ NSData
@@ -1970,6 +2016,8 @@
 - isInterruptible B@: UIViewPropertyAnimator
 - isJitteringEnabled B@: SCNView
 - isKeyAvailable: B@:@ CNContact
++ isKindOfClass: B@:# NSObject
+- isKindOfClass: B@:# NSObject
 - isLightEstimationEnabled B@: ARConfiguration
 - isLightingEnabled B@: SCNParticleSystem
 - isLivePhotoCaptureEnabled B@: AVCapturePhotoOutput
@@ -1978,6 +2026,8 @@
 - isLowPowerModeEnabled B@: NSProcessInfo
 - isMacCatalystApp B@: NSProcessInfo
 - isManualHitTestingEnabled B@: UIViewPropertyAnimator
++ isMemberOfClass: B@:# NSObject
+- isMemberOfClass: B@:# NSObject
 - isMenuVisible B@: UIMenuController
 - isMicrophoneEnabled B@: RPScreenRecorder
 - isMicrophoneMuted B@: GKVoiceChatService
@@ -2026,6 +2076,8 @@
 - isPreviewing B@: AVCaptureVideoPreviewLayer
 + isPrintingAvailable B@: UIPrintInteractionController
 - isProtectedDataAvailable B@: UIApplication
++ isProxy B@: NSObject
+- isProxy B@: NSObject NSProxy
 - isProxyConnection B@: NSURLSessionTaskTransactionMetrics
 + isRangingAvailable B@: CLLocationManager
 - isReachable B@: WCSession
@@ -2044,6 +2096,7 @@
 - isStatusBarHidden B@: UIApplication UIStatusBarManager
 + isStepCountingAvailable B@: CMPedometer CMStepCounter
 - isStoredInExternalRecord B@: NSPropertyDescription
++ isSubclassOfClass: B@:# NSObject NSProxy
 - isSubsetOfHashTable: B@:@ NSHashTable
 + isSupported B@: ARConfiguration WCSession
 - isSymbolAnimationEnabled B@: UIControl
@@ -2082,6 +2135,7 @@
 - keyCommands @@: UIResponder
 - keyIdentifier @@: SKPaymentDiscount
 - keyPathsAndRelativeValuesForViewerOffset: @@:{UIOffset=dd} UIInterpolatingMotionEffect UIMotionEffect UIMotionEffectGroup
++ keyPathsForValuesAffectingValueForKey: @@:@ NSObject
 - keyboardDismissMode q@: UIScrollView
 - keyboardInput @@: GCKeyboard
 - keysToFetch @@: CNContactFetchRequest
@@ -2107,6 +2161,7 @@
 + labelColor @@: UIColor
 + labeledValueWithLabel:value: @@:@@ CNLabeledValue
 - language @@: AVSpeechSynthesisVoice
+- languageVersion Q@: MTLCompileOptions
 - largeContentImage @@: UIView
 - largeContentTitle @@: UIView
 - largeTitleTextAttributes @@: UINavigationBarAppearance
@@ -2144,6 +2199,7 @@
 - levelsOfDetail Q@: CATiledLayer
 - levelsOfDetailBias Q@: CATiledLayer
 - levelsOfUndo Q@: NSUndoManager
+- libraryType Q@: MTLCompileOptions
 + lightGrayColor @@: UIColor
 - lightModelTwoSided C@: GLKBaseEffect
 + lightTextColor @@: UIColor
@@ -2253,6 +2309,7 @@
 - locationServicesEnabled B@: CLLocationManager
 - lockScreenSetting q@: UNNotificationSettings
 - locksAmbientWithDiffuse B@: SCNMaterial
+- lodAverage B@: MTLSamplerDescriptor
 - longLongForKey: q@:@ NSUbiquitousKeyValueStore
 - longLongValue q@: NSNumber NSString
 - longValue q@: NSNumber
@@ -2298,8 +2355,12 @@
 - maxNumberOfRecipients Q@: GKMatchRequest
 + maxPlayersAllowedForMatchOfType: Q@:Q GKMatchRequest
 - maxRange Q@: GKLeaderboard
+- maxTessellationFactor Q@: MTLRenderPipelineDescriptor
+- maxTotalThreadsPerThreadgroup Q@: MTLComputePipelineDescriptor
 - maxTotalThreadsPerThreadgroup Q@: MTLComputePipelineState
+- maxVertexAmplificationCount Q@: MTLRenderPipelineDescriptor
 - maxVertexBufferBindCount Q@: MTLIndirectCommandBufferDescriptor
+- maxVertexCallStackDepth Q@: MTLRenderPipelineDescriptor
 - maximumAngularLimit d@: SCNPhysicsSliderJoint
 - maximumAngularLimit1 d@: SCNPhysicsConeTwistJoint
 - maximumAngularLimit2 d@: SCNPhysicsConeTwistJoint
@@ -2365,8 +2426,11 @@
 + meters @@: NSUnitLength
 + metersPerSecond @@: NSUnitSpeed
 + metersPerSecondSquared @@: NSUnitAcceleration
++ methodForSelector: ^?@:: NSObject
 - methodForSelector: ^?@:: NSObject
 - methodReturnType *@: NSMethodSignature
++ methodSignatureForSelector: @@:: NSObject
+- methodSignatureForSelector: @@:: NSObject NSProxy
 + metricCups @@: NSUnitVolume
 + metricTons @@: NSUnitMass
 + metricsForTextStyle: @@:@ UIFontMetrics
@@ -2455,7 +2519,11 @@
 - multipleSelectionBackgroundView @@: UITableViewCell
 - multisampleColorAttachmentTextureUsage Q@: MTKView
 - musicSequence ^{OpaqueMusicSequence=}@: AVAudioEngine
+- mutability Q@: MTLPipelineBufferDescriptor
 - mutableAudioBufferList ^{AudioBufferList=I[1{AudioBuffer=II^v}]}@: AVAudioBuffer
++ mutableCopy @@: NSObject
+- mutableCopy @@: NSObject
++ mutableCopyWithZone: @@:^{_NSZone=} NSObject
 - mutableObjects B@: CNContactFetchRequest
 - mutableTrackCompatibleWithTrack: @@:@ AVMutableComposition
 - myPeerID @@: MCNearbyServiceAdvertiser MCNearbyServiceBrowser MCSession
@@ -2479,6 +2547,7 @@
 - negotiatedTLSCipherSuite @@: NSURLSessionTaskTransactionMetrics
 - negotiatedTLSProtocolVersion @@: NSURLSessionTaskTransactionMetrics
 - networkServiceType Q@: NSURLRequest NSURLSessionConfiguration
++ new @@: NSObject
 - newPersonViewDelegate @@: ABNewPersonViewController
 - newTextureWithCGImage:options:completionHandler: v@:^{CGImage=}@@? MTKTextureLoader
 - newTextureWithCGImage:options:error: @@:^{CGImage=}@^@ MTKTextureLoader
@@ -2675,7 +2744,10 @@
 - performDefaultHandlingForAuthenticationChallenge: v@:@ NSURLConnection
 - performQuery:inZoneWithID:completionHandler: v@:@@@? CKDatabase
 - performRequests v@: ASAuthorizationController
+- performSelector: @@:: NSObject NSProxy
 - performSelector:target:argument:order:modes: v@::@@Q@ NSRunLoop
+- performSelector:withObject: @@::@ NSObject NSProxy
+- performSelector:withObject:withObject: @@::@@ NSObject NSProxy
 + performSystemAnimation:onViews:options:animations:completion: v@:Q@Q@?@? UIView
 + performWithoutAnimation: v@:@? UIView
 - performsActionsWhilePresentingModally B@: UIViewController
@@ -2839,6 +2911,7 @@
 - presentationTransitionWillBegin v@: UIPresentationController
 - presentedViewController @@: UIPresentationController UIViewController
 - presentsWithGesture B@: UISplitViewController
+- preserveInvariance B@: MTLCompileOptions
 - preservesSuperviewLayoutMargins B@: UIView
 - preservesValueInHistoryOnDeletion B@: NSAttributeDescription
 - presetName @@: AVAssetExportSession
@@ -2972,6 +3045,8 @@
 - relatedUniqueIdentifier @@: CSSearchableItemAttributeSet
 - relationshipKeyPathsForPrefetching @@: NSFetchRequest
 - relativeOffset d@: EKAlarm
++ release Vv@: NSObject
+- release Vv@: NSObject NSProxy
 - reload @@: WKWebView
 - reload v@: UIWebView
 - reloadFromOrigin @@: WKWebView
@@ -3057,7 +3132,9 @@
 - replaceOccurrencesOfString:withString:options:range: Q@:@@Q{_NSRange=QQ} NSMutableString
 - replacePersistentStoreAtURL:destinationOptions:withPersistentStoreFromURL:sourceOptions:storeType:error: B@:@@@@@^@ NSPersistentStoreCoordinator
 - replacePointerAtIndex:withPointer: v@:Q^v NSPointerArray
+- replacementObjectForArchiver: @@:@ NSObject
 - replacementObjectForCoder: @@:@ NSObject
+- replacementObjectForKeyedArchiver: @@:@ NSObject
 - replacementString @@: NSTextCheckingResult
 - replicatesOrientation B@: SCNReplicatorConstraint
 - replicatesPosition B@: SCNReplicatorConstraint
@@ -3129,14 +3206,18 @@
 - resizableImageWithCapInsets:resizingMode: @@:{UIEdgeInsets=dddd}q UIImage
 - resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets: @@:{CGRect={CGPoint=dd}{CGSize=dd}}B{UIEdgeInsets=dddd} UIView
 - resizingMode q@: UIImage
++ resolveClassMethod: B@:: NSObject NSProxy
 - resolveConflictingSavedGames:withData:completionHandler: v@:@@@? GKLocalPlayer
 - resolveConflicts:error: B@:@^@ NSMergePolicy
 - resolveConstraintConflicts:error: B@:@^@ NSMergePolicy
++ resolveInstanceMethod: B@:: NSObject NSProxy
 - resolveOptimisticLockingVersionConflicts:error: B@:@^@ NSMergePolicy
 - resourceFetchType q@: NSURLSessionTaskTransactionMetrics
 - resourcePath @@: NSBundle
 - resourceURL @@: NSBundle
 - resourceValuesForKeys:error: @@:@^@ NSURL
++ respondsToSelector: B@:: NSObject NSProxy
+- respondsToSelector: B@:: NSObject
 - restorationClass #@: UIViewController
 - restorationIdentifier @@: UIView UIViewController
 - restoreUserActivityState: v@:@ UIResponder
@@ -3145,6 +3226,12 @@
 - resultTypes Q@: MKLocalSearchRequest
 - results @@: NSMetadataQuery
 - resumeDownloads: v@:@ SKPaymentQueue
++ retain @@: NSObject
+- retain @@: NSObject NSProxy
++ retainCount Q@: NSObject
+- retainCount Q@: NSObject NSProxy
++ retainWeakReference B@: NSObject
+- retainWeakReference B@: NSObject NSProxy
 - retainsRegisteredObjects B@: NSManagedObjectContext
 - retrieveConnectedPeripheralsWithServices: @@:@ CBCentralManager
 - retrievePeripheralsWithIdentifiers: @@:@ CBCentralManager
@@ -3322,6 +3409,7 @@
 - selectionFollowsFocus B@: UICollectionView UITableView
 - selectionIndicatorTintColor @@: UITabBarAppearance
 - selectionLimit q@: PHPickerConfiguration
++ self @@: NSObject
 - self @@: NSObject NSProxy SKTileSet
 - selfSizingInvalidation q@: UICollectionView UITableView
 - semanticContentAttribute q@: UIView
@@ -4533,6 +4621,7 @@
 - setVelocity: v@:{CGVector=dd} SKPhysicsBody
 - setVelocity: v@:{SCNVector3=fff} SCNPhysicsBody
 - setVelocityFactor: v@:{SCNVector3=fff} SCNPhysicsBody
++ setVersion: v@:q NSObject
 - setVersion: v@:q PHImageRequestOptions PHVideoRequestOptions
 - setVersionHashModifier: v@:@ NSEntityDescription NSPropertyDescription
 - setVersionIdentifiers: v@:@ NSManagedObjectModel
@@ -4664,6 +4753,7 @@
 + siriAuthorizationStatus q@: INPreferences
 + siriLanguageCode @@: INPreferences
 - size Q@: MTLHeap MTLIndirectCommandBuffer
+- size Q@: MTLHeapDescriptor MTLHeap
 - sizeRestrictions @@: UIWindowScene
 - sizeWithFont: {CGSize=dd}@:@ NSString
 - sizeWithFont:constrainedToSize: {CGSize=dd}@:@{CGSize=dd} NSString
@@ -4838,6 +4928,8 @@
 - subtitleTextAttributesTransformer @?@: UIButtonConfiguration
 - suggestedInvocationPhrase @@: INIntent
 - suggestedName @@: NSItemProvider
++ superclass #@: NSObject NSProxy
+- superclass #@: NSObject NSProxy
 - superentity @@: NSEntityDescription
 - supplementaryViewForElementKind:atIndexPath: @@:@@ UICollectionView
 - supportedFileTypes @@: AVAssetExportSession
@@ -5169,6 +5261,7 @@
 + valueWithCMTimeMapping: @@:{?={?={?=qiIq}{?=qiIq}}{?={?=qiIq}{?=qiIq}}} NSValue
 + valueWithCMTimeRange: @@:{?={?=qiIq}{?=qiIq}} NSValue
 + valueWithDirectionalEdgeInsets: @@:{NSDirectionalEdgeInsets=dddd} NSValue
++ valueWithEdgeInsets: @@:{UIEdgeInsets=dddd} NSValue
 + valueWithJSValueRef:inContext: @@:^{OpaqueJSValue=}@ JSValue
 + valueWithMKCoordinate: @@:{CLLocationCoordinate2D=dd} NSValue
 + valueWithMKCoordinateSpan: @@:{?=dd} NSValue
@@ -5183,6 +5276,7 @@
 - velocity {CGVector=dd}@: SKPhysicsBody
 - velocity {SCNVector3=fff}@: SCNPhysicsBody
 - velocityFactor {SCNVector3=fff}@: SCNPhysicsBody
++ version q@: NSObject
 - version Q@: AVAudioUnit NSHTTPCookie
 - version q@: PHImageRequestOptions PHVideoRequestOptions
 - versionHash @@: NSEntityDescription NSPropertyDescription
@@ -5307,21 +5401,7 @@
 - zeroPadsFractionDigits B@: NSByteCountFormatter
 + zettabits @@: NSUnitInformationStorage
 + zettabytes @@: NSUnitInformationStorage
++ zone ^{_NSZone=}@: NSObject
+- zone ^{_NSZone=}@: NSObject NSProxy
 - zoneID @@: CKRecordID CKRecordZone
 - zoneName @@: CKRecordZoneID
-- borderColor Q@: MTLSamplerDescriptor
-- compareFunction Q@: MTLSamplerDescriptor
-- defaultRasterSampleCount Q@: MTLRenderPassDescriptor
-- inputPrimitiveTopology Q@: MTLRenderPipelineDescriptor
-- languageVersion Q@: MTLCompileOptions
-- libraryType Q@: MTLCompileOptions
-- lodAverage B@: MTLSamplerDescriptor
-- magFilter Q@: MTLSamplerDescriptor
-- maxTessellationFactor Q@: MTLRenderPipelineDescriptor
-- maxTotalThreadsPerThreadgroup Q@: MTLComputePipelineDescriptor
-- maxVertexAmplificationCount Q@: MTLRenderPipelineDescriptor
-- maxVertexCallStackDepth Q@: MTLRenderPipelineDescriptor
-- minFilter Q@: MTLSamplerDescriptor
-- mutability Q@: MTLPipelineBufferDescriptor
-- preserveInvariance B@: MTLCompileOptions
-- size Q@: MTLHeapDescriptor MTLHeap

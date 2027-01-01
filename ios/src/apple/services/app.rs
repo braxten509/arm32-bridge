@@ -236,18 +236,29 @@ pub fn register(registry: &mut Registry) {
     let stack = define_class("__NSStackBlock__", "NSBlock", 8);
     let malloc = define_class("__NSMallocBlock__", "NSBlock", 8);
     let global = define_class("__NSGlobalBlock__", "NSBlock", 8);
+    let auto = define_class("__NSAutoBlock__", "NSBlock", 8);
+    let finalizing = define_class("__NSFinalizingBlock__", "NSBlock", 8);
+    let weak_variable = define_class("__NSWeakBlockVariable__", "NSBlock", 8);
+    mach::STACK_BLOCK_CLASS.store(stack, Ordering::Relaxed);
     mach::MALLOC_BLOCK_CLASS.store(malloc, Ordering::Relaxed);
+    mach::GLOBAL_BLOCK_CLASS.store(global, Ordering::Relaxed);
     // Blocks count their references themselves; without this ARC could never free one.
     let own = self_counted::OwnMethods {
         retain: Some(block_retain_method as usize),
         release: Some(block_release_method as usize),
         retain_weakly: Some(block_retain_weakly_method as usize),
         autorelease: None,
+        try_retain: None,
+        allows_weak: None,
+        is_deallocating: None,
     };
     self_counted::note_blocks(malloc, own);
     registry.data("_NSConcreteStackBlock", stack);
     registry.data("_NSConcreteMallocBlock", malloc);
     registry.data("_NSConcreteGlobalBlock", global);
+    registry.data("_NSConcreteAutoBlock", auto);
+    registry.data("_NSConcreteFinalizingBlock", finalizing);
+    registry.data("_NSConcreteWeakBlockVariable", weak_variable);
 }
 
 extern "C" fn shared_application(_: Class, _: Sel) -> Id {

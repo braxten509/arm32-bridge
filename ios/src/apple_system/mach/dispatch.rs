@@ -183,16 +183,44 @@ pub(super) fn send_at(target: u64, queue: usize, copy: usize) {
     AFTER.1.notify_all();
 }
 
+/// Byte offset of the boxed `Semaphore` pointer inside an `OS_dispatch_semaphore` instance.
+const SEMAPHORE_OFFSET: usize = 8;
+
+fn semaphore_state(handle: usize) -> &'static Semaphore {
+    unsafe { &*(*((handle + SEMAPHORE_OFFSET) as *const *const Semaphore)) }
+}
+
+fn clean_up_semaphore(object: usize) {
+    let pointer = unsafe {
+        let slot = (object + SEMAPHORE_OFFSET) as *mut *mut Semaphore;
+        std::mem::replace(&mut *slot, std::ptr::null_mut())
+    };
+    if !pointer.is_null() {
+        drop(unsafe { Box::from_raw(pointer) });
+    }
+}
+
 pub(super) extern "C" fn dispatch_semaphore_create(value: i64) -> usize {
-    leak(Semaphore {
+    if value < 0 {
+        return 0;
+    }
+    let state = Box::into_raw(Box::new(Semaphore {
         count: Mutex::new((value, 0)),
         wake: Condvar::new(),
-    })
+    }));
+    let class = super::object_classes::class_of_kind(super::ObjectKind::Semaphore);
+    if class == 0 {
+        return leak([0usize, state as usize]);
+    }
+    let object = crate::apple_objects::runtime::alloc_instance(class);
+    unsafe { *((object + SEMAPHORE_OFFSET) as *mut *mut Semaphore) = state };
+    counted::track(object, clean_up_semaphore);
+    object
 }
 
 /// Signals a semaphore and returns non-zero when a waiting thread was woken.
 pub(super) extern "C" fn dispatch_semaphore_signal(semaphore: usize) -> i64 {
-    let semaphore = unsafe { &*(semaphore as *const Semaphore) };
+    let semaphore = semaphore_state(semaphore);
     let mut count = semaphore.count.lock().unwrap();
     let wakes = count.1 > count.0;
     count.0 += 1;
@@ -202,7 +230,7 @@ pub(super) extern "C" fn dispatch_semaphore_signal(semaphore: usize) -> i64 {
 }
 
 pub(super) extern "C" fn dispatch_semaphore_wait(semaphore: usize, timeout: u64) -> i64 {
-    let semaphore = unsafe { &*(semaphore as *const Semaphore) };
+    let semaphore = semaphore_state(semaphore);
     let mut count = semaphore.count.lock().unwrap();
     let deadline = deadline_nanos(timeout);
     count.1 += 1;

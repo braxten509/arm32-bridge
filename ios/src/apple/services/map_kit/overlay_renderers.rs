@@ -425,7 +425,7 @@ fn fetch_tile_bitmap(overlay: Id, key: TileKey, path: TileOverlayPath) -> Option
     });
     let mut stack_block = TileResultBlock {
         header: BlockHeader {
-            isa: 0,
+            isa: crate::apple_system::mach::stack_block_class(),
             flags: BLOCK_HAS_COPY_DISPOSE,
             reserved: 0,
             invoke: tile_result_invoke as usize,

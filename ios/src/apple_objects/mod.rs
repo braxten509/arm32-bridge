@@ -114,6 +114,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("objc_terminate", terminate as usize);
     registry.function("objc_getAssociatedObject", get_associated as usize);
     registry.function("objc_setAssociatedObject", set_associated as usize);
+    registry.function("objc_removeAssociatedObjects", remove_associated_entry as usize);
     registry.function("objc_getClass", objc_get_class as usize);
     registry.function("objc_lookUpClass", objc_get_class as usize);
     registry.function("sel_registerName", sel_register_name as usize);
@@ -359,6 +360,14 @@ extern "C-unwind" fn set_associated(object: Id, key: usize, value: Id, policy: u
             counted::end_now();
         }
         _ => {}
+    }
+}
+
+/// C entry point for `objc_removeAssociatedObjects`.
+extern "C-unwind" fn remove_associated_entry(object: Id) {
+    if object != 0 {
+        remove_associated(object);
+        counted::end_now();
     }
 }
 

@@ -60,7 +60,12 @@ pub fn define(_: &mut Registry) -> Class {
             ("autorelease", autorelease as usize),
             ("release", release as usize),
             ("dealloc", dealloc as usize),
+            ("finalize", nothing as usize),
             ("retainCount", retain_count as usize),
+            ("_tryRetain", try_retain as usize),
+            ("_isDeallocating", is_deallocating as usize),
+            ("allowsWeakReference", allows_weak_reference as usize),
+            ("retainWeakReference", retain_weak_reference as usize),
             ("class", class_of_instance as usize),
             ("superclass", superclass_of_instance as usize),
             ("isKindOfClass:", is_kind_of as usize),
@@ -75,6 +80,10 @@ pub fn define(_: &mut Registry) -> Class {
             ("copy", copy as usize),
             ("setValuesForKeysWithDictionary:", set_values_for_keys as usize),
             ("mutableCopy", mutable_copy as usize),
+            ("autoContentAccessingProxy", return_self as usize),
+            ("classForArchiver", class_for_archiver as usize),
+            ("replacementObjectForArchiver:", return_self_object as usize),
+            ("replacementObjectForKeyedArchiver:", return_self_object as usize),
             ("performSelector:", perform as usize),
             ("performSelector:withObject:", perform_with as usize),
             ("performSelector:withObject:withObject:", perform_with_with as usize),
@@ -132,18 +141,45 @@ pub fn define(_: &mut Registry) -> Class {
             ("alloc", alloc as usize),
             ("allocWithZone:", alloc_with_zone as usize),
             ("new", new as usize),
+            ("init", return_self as usize),
+            ("self", return_self as usize),
             ("class", return_self as usize),
             ("superclass", superclass_of_class as usize),
             ("initialize", nothing as usize),
             ("load", nothing as usize),
+            ("retain", return_self as usize),
+            ("release", nothing as usize),
+            ("autorelease", return_self as usize),
+            ("retainCount", class_retain_count as usize),
+            ("dealloc", nothing as usize),
+            ("finalize", nothing as usize),
+            ("_tryRetain", class_answer_yes as usize),
+            ("_isDeallocating", class_answer_no as usize),
+            ("allowsWeakReference", class_answer_yes as usize),
+            ("retainWeakReference", class_answer_yes as usize),
+            ("copy", return_self as usize),
+            ("copyWithZone:", return_self_with as usize),
+            ("mutableCopy", return_self as usize),
+            ("mutableCopyWithZone:", return_self_with as usize),
+            ("zone", hash_zero as usize),
+            ("hash", hash as usize),
+            ("isEqual:", is_equal as usize),
+            ("isKindOfClass:", is_kind_of as usize),
+            ("isMemberOfClass:", is_member_of as usize),
             ("isSubclassOfClass:", is_subclass_of as usize),
+            ("respondsToSelector:", responds_to as usize),
             ("instancesRespondToSelector:", instances_respond_to as usize),
+            ("methodForSelector:", method_for_selector as usize),
             ("instanceMethodForSelector:", instance_method_for_selector as usize),
             ("conformsToProtocol:", class_conforms_to as usize),
             ("description", class_description as usize),
-            ("copyWithZone:", return_self_with as usize),
+            ("debugDescription", debug_description as usize),
+            ("isProxy", class_answer_no as usize),
             ("resolveInstanceMethod:", resolve_nothing as usize),
             ("resolveClassMethod:", resolve_nothing as usize),
+            ("forwardingTargetForSelector:", no_forwarding_target as usize),
+            ("forwardInvocation:", forward_invocation as usize),
+            ("doesNotRecognizeSelector:", does_not_recognize as usize),
             (
                 "automaticallyNotifiesObserversForKey:",
                 observing::automatically_notifies as usize,
@@ -156,7 +192,29 @@ pub fn define(_: &mut Registry) -> Class {
         ],
     );
     super::sweeper::sweep_releasing_class(object_class, |_| {});
+    define_protocol_class(object_class);
     object_class
+}
+
+static PROTOCOL_CLASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn define_protocol_class(object_class: Class) {
+    let protocol_class = lock().define_class("Protocol", object_class, ROOT_INSTANCE_SIZE);
+    PROTOCOL_CLASS.store(protocol_class, std::sync::atomic::Ordering::Relaxed);
+    methods(
+        protocol_class,
+        &[
+            ("name", protocol_name as usize),
+            ("conformsTo:", protocol_conforms_to as usize),
+            ("isEqual:", protocol_is_equal as usize),
+            ("hash", protocol_hash as usize),
+            ("description", protocol_description as usize),
+            ("retain", return_self as usize),
+            ("release", nothing as usize),
+            ("autorelease", return_self as usize),
+            ("retainCount", class_retain_count as usize),
+        ],
+    );
 }
 
 /// Defines `NSProxy`, the alternate root class that forwards everything outside `NSObject` bookkeeping.
@@ -174,6 +232,10 @@ pub fn define_proxy() -> Class {
             ("dealloc", dealloc as usize),
             ("finalize", nothing as usize),
             ("retainCount", retain_count as usize),
+            ("_tryRetain", try_retain as usize),
+            ("_isDeallocating", is_deallocating as usize),
+            ("allowsWeakReference", allows_weak_reference as usize),
+            ("retainWeakReference", retain_weak_reference as usize),
             ("zone", hash_zero as usize),
             ("self", return_self as usize),
             ("class", class_of_instance as usize),
@@ -240,6 +302,7 @@ pub fn register_protocol_methods(
     optional_methods: &[(&str, &str)],
 ) -> usize {
     let mut descriptor = [0usize; PROTOCOL_WORD_COUNT];
+    descriptor[0] = PROTOCOL_CLASS.load(std::sync::atomic::Ordering::Relaxed);
     descriptor[PROTOCOL_NAME_WORD] = leak_cstr(name);
     if !required_methods.is_empty() {
         descriptor[PROTOCOL_REQUIRED_INSTANCE_WORD] = build_protocol_method_list(required_methods);
@@ -371,6 +434,14 @@ extern "C" fn return_self_with(this: Id, _: Sel, _zone: usize) -> Id {
     this
 }
 
+extern "C" fn return_self_object(this: Id, _: Sel, _other: Id) -> Id {
+    this
+}
+
+extern "C" fn class_for_archiver(this: Id, _: Sel) -> Class {
+    runtime::send(this, "classForCoder", &[])
+}
+
 extern "C" fn nothing(_this: Id, _: Sel) {}
 
 // Reference counting (`counted.rs`): the game's objects and those of our counted classes. Others stay for good.
@@ -388,7 +459,33 @@ extern "C" fn autorelease(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn dealloc(this: Id, _: Sel) {
-    let _ = this;
+    if super::self_counted::counts_itself(this) && !crate::apple_objects::endings::is_ending_in_hook(this) {
+        crate::apple_objects::reflect::dispose_object(this);
+    }
+}
+
+extern "C" fn try_retain(this: Id, _: Sel) -> bool {
+    super::counted::root_try_retain(this)
+}
+
+extern "C" fn is_deallocating(this: Id, _: Sel) -> bool {
+    super::counted::root_is_deallocating(this)
+}
+
+extern "C" fn allows_weak_reference(this: Id, _: Sel) -> bool {
+    runtime::send(this, "_isDeallocating", &[]) & 0xFF == 0
+}
+
+extern "C" fn retain_weak_reference(this: Id, _: Sel) -> bool {
+    runtime::send(this, "_tryRetain", &[]) & 0xFF != 0
+}
+
+extern "C" fn class_retain_count(_class: Class, _: Sel) -> usize {
+    usize::MAX
+}
+
+extern "C" fn class_answer_no(_class: Class, _: Sel) -> bool {
+    false
 }
 
 extern "C" fn retain_count(this: Id, _: Sel) -> usize {
@@ -564,4 +661,59 @@ extern "C" fn proxy_method_signature(_this: Id, _: Sel, _selector: Sel) -> Id {
 
 extern "C" fn proxy_forward_invocation(_this: Id, _: Sel, _invocation: Id) {
     crate::apple::core_data::exception::throw(proxy_abstract_exception("forwardInvocation:"))
+}
+
+fn protocol_name_bytes(protocol: Id) -> &'static [u8] {
+    if protocol == 0 {
+        return b"";
+    }
+    let pointer =
+        unsafe { *((protocol + PROTOCOL_NAME_WORD * std::mem::size_of::<usize>()) as *const *const std::ffi::c_char) };
+    if pointer.is_null() {
+        return b"";
+    }
+    unsafe { std::ffi::CStr::from_ptr(pointer) }.to_bytes()
+}
+
+extern "C" fn protocol_name(this: Id, _: Sel) -> usize {
+    if this == 0 {
+        return 0;
+    }
+    unsafe { *((this + PROTOCOL_NAME_WORD * std::mem::size_of::<usize>()) as *const usize) }
+}
+
+extern "C" fn protocol_conforms_to(this: Id, _: Sel, other: Id) -> bool {
+    if this == 0 || other == 0 {
+        return false;
+    }
+    let target = String::from_utf8_lossy(protocol_name_bytes(other));
+    runtime::protocol_matches(this, &target, 0)
+}
+
+extern "C" fn protocol_is_equal(this: Id, _: Sel, other: Id) -> bool {
+    if this == other {
+        return true;
+    }
+    if this == 0 || other == 0 {
+        return false;
+    }
+    let protocol_class = PROTOCOL_CLASS.load(std::sync::atomic::Ordering::Relaxed);
+    if lock().class_of(other) != protocol_class {
+        return false;
+    }
+    protocol_name_bytes(this) == protocol_name_bytes(other)
+}
+
+extern "C" fn protocol_hash(this: Id, _: Sel) -> usize {
+    let mut value: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in protocol_name_bytes(this) {
+        value ^= u64::from(byte);
+        value = value.wrapping_mul(0x0100_0000_01b3);
+    }
+    value as usize
+}
+
+extern "C" fn protocol_description(this: Id, _: Sel) -> Id {
+    let name = String::from_utf8_lossy(protocol_name_bytes(this));
+    crate::apple::core_data::string::make(&format!("<Protocol: {this:#x} {name}>"))
 }

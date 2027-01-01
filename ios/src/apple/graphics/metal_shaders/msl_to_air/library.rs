@@ -127,8 +127,9 @@ impl Lowerer<'_> {
             "subsat" => "sub_sat",
             "absdiff" => "abs_diff",
             "median" => "median3",
-            "dFdx" => "dfdx",
-            "dFdy" => "dfdy",
+            "dFdx" | "dfdx_fine" | "dfdx_coarse" => "dfdx",
+            "dFdy" | "dfdy_fine" | "dfdy_coarse" => "dfdy",
+            "fwidth_fine" | "fwidth_coarse" => "fwidth",
             other => other,
         };
         if let Some(made) = self.synchronisation(name, &arguments)? {

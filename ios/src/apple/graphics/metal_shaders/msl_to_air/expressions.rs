@@ -173,6 +173,48 @@ impl Lowerer<'_> {
         Value::new(id, Type::Scalar(scalar))
     }
 
+    pub(super) fn numeric_limit(&mut self, limit: &str, scalar: Scalar) -> Result<Value, String> {
+        Ok(match (limit, scalar) {
+            ("infinity", Scalar::Float | Scalar::Half | Scalar::Bfloat) => self.float_constant(scalar, f32::INFINITY),
+            ("quiet_NaN" | "signaling_NaN", Scalar::Float | Scalar::Half | Scalar::Bfloat) => {
+                self.float_constant(scalar, f32::NAN)
+            }
+            ("epsilon", Scalar::Half) => self.float_constant(scalar, f32::from_bits(0x3a80_0000)),
+            ("epsilon", Scalar::Bfloat) => self.float_constant(scalar, f32::from_bits(0x3c00_0000)),
+            ("epsilon", Scalar::Float) => self.float_constant(scalar, f32::EPSILON),
+            ("denorm_min", Scalar::Half) => self.float_constant(scalar, f32::from_bits(0x3380_0000)),
+            ("denorm_min", Scalar::Bfloat) => self.float_constant(scalar, f32::from_bits(0x0001_0000)),
+            ("denorm_min", Scalar::Float) => self.float_constant(scalar, f32::from_bits(1)),
+            ("max", Scalar::Half) => self.float_constant(scalar, 65504.0),
+            ("lowest", Scalar::Half) => self.float_constant(scalar, -65504.0),
+            ("min", Scalar::Half) => self.float_constant(scalar, f32::from_bits(0x3880_0000)),
+            ("max", Scalar::Bfloat) => self.float_constant(scalar, f32::from_bits(0x7f7f_0000)),
+            ("lowest", Scalar::Bfloat) => self.float_constant(scalar, f32::from_bits(0xff7f_0000)),
+            ("min", Scalar::Bfloat) => self.float_constant(scalar, f32::from_bits(0x0080_0000)),
+            ("max", Scalar::Float) => self.float_constant(scalar, f32::MAX),
+            ("lowest", Scalar::Float) => self.float_constant(scalar, f32::MIN),
+            ("min", Scalar::Float) => self.float_constant(scalar, f32::MIN_POSITIVE),
+            ("max", Scalar::Bool) => self.int_constant(Scalar::Bool, 1),
+            ("max", Scalar::Char) => self.int_constant(Scalar::Char, i64::from(i8::MAX)),
+            ("min" | "lowest", Scalar::Char) => self.int_constant(Scalar::Char, i64::from(i8::MIN)),
+            ("max", Scalar::Uchar) => self.int_constant(Scalar::Uchar, i64::from(u8::MAX)),
+            ("max", Scalar::Short) => self.int_constant(Scalar::Short, i64::from(i16::MAX)),
+            ("min" | "lowest", Scalar::Short) => self.int_constant(Scalar::Short, i64::from(i16::MIN)),
+            ("max", Scalar::Ushort) => self.int_constant(Scalar::Ushort, i64::from(u16::MAX)),
+            ("max", Scalar::Int) => self.int_constant(Scalar::Int, i64::from(i32::MAX)),
+            ("min" | "lowest", Scalar::Int) => self.int_constant(Scalar::Int, i64::from(i32::MIN)),
+            ("max", Scalar::Uint) => self.int_constant(Scalar::Uint, i64::from(u32::MAX)),
+            ("max", Scalar::Long) => self.int_constant(Scalar::Long, i64::MAX),
+            ("min" | "lowest", Scalar::Long) => self.int_constant(Scalar::Long, i64::MIN),
+            ("max", Scalar::Ulong) => self.int_constant(Scalar::Ulong, u64::MAX as i64),
+            ("min" | "lowest", Scalar::Bool | Scalar::Uchar | Scalar::Ushort | Scalar::Uint | Scalar::Ulong) => {
+                self.int_constant(scalar, 0)
+            }
+            ("epsilon" | "denorm_min" | "infinity" | "quiet_NaN" | "signaling_NaN", _) => self.int_constant(scalar, 0),
+            _ => return Err(format!("'numeric_limits::{limit}' is not supported")),
+        })
+    }
+
     fn named_value(&mut self, name: &str) -> Result<Operand, String> {
         if let Some(local) = self.find(name) {
             return Ok(local.clone());
@@ -339,8 +381,15 @@ impl Lowerer<'_> {
         let no = self.body.new_block();
         let after = self.body.new_block();
         self.body.branch(chosen.id, yes, no);
+        let inferred_from_else =
+            if expected.is_none() && super::super::msl_expressions::is_default_constructible(then_expression) {
+                Some(self.kind_of(else_expression, None)?)
+            } else {
+                None
+            };
+        let then_expected = expected.or(inferred_from_else.as_ref());
         self.body.switch_to(yes);
-        let first = self.expression(then_expression, expected)?;
+        let first = self.expression(then_expression, then_expected)?;
         let first = self.read(first)?;
         let yes_end = self.body.current;
         self.body.switch_to(no);

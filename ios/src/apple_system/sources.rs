@@ -403,7 +403,7 @@ fn new_source(object: usize, kind: Kind, handle: usize, mask: usize, queue: usiz
     static DESCRIPTOR: [usize; 4] = [0, std::mem::size_of::<RunnerBlock>(), 0, 0];
     let runner = Box::into_raw(Box::new(RunnerBlock {
         header: BlockHeader {
-            isa: 0,
+            isa: mach::global_block_class(),
             flags: BLOCK_IS_GLOBAL,
             reserved: 0,
             invoke: run_source as usize,

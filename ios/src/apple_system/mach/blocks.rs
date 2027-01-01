@@ -26,7 +26,19 @@ const BLOCK_FIELD_IS_BYREF: i32 = 8;
 const BLOCK_FIELD_IS_WEAK_BYREF: i32 = 24;
 const BYREF_MIN_SIZE: usize = 24;
 
+pub static STACK_BLOCK_CLASS: AtomicUsize = AtomicUsize::new(0);
 pub static MALLOC_BLOCK_CLASS: AtomicUsize = AtomicUsize::new(0);
+pub static GLOBAL_BLOCK_CLASS: AtomicUsize = AtomicUsize::new(0);
+
+/// Objective-C class of global blocks (`__NSGlobalBlock__`), or 0 before registration.
+pub fn global_block_class() -> usize {
+    GLOBAL_BLOCK_CLASS.load(Ordering::Relaxed)
+}
+
+/// Objective-C class of stack blocks (`__NSStackBlock__`), or 0 before registration.
+pub fn stack_block_class() -> usize {
+    STACK_BLOCK_CLASS.load(Ordering::Relaxed)
+}
 
 #[repr(C)]
 pub struct BlockHeader {
@@ -96,6 +108,9 @@ pub fn block_retain(block: *mut BlockHeader) {
 
 /// Adds a reference for a weak one; false once the block's last strong reference is gone.
 pub fn block_retain_weakly(block: *mut BlockHeader) -> bool {
+    if block.is_null() {
+        return false;
+    }
     // SAFETY: the caller keeps the block's memory from being freed (`counted::load_weak_retained`).
     let word = unsafe {
         if (*block).flags & BLOCK_NEEDS_FREE == 0 {
@@ -111,6 +126,21 @@ pub fn block_retain_weakly(block: *mut BlockHeader) -> bool {
         }
     });
     before.is_ok()
+}
+
+/// Whether a heap block's last strong reference is gone; global and stack blocks are not deallocating.
+pub fn block_is_deallocating(block: *mut BlockHeader) -> bool {
+    if block.is_null() {
+        return false;
+    }
+    // SAFETY: the caller holds a live or ending block pointer.
+    let flags = unsafe {
+        if (*block).flags & BLOCK_NEEDS_FREE == 0 {
+            return false;
+        }
+        flags_word(std::ptr::addr_of_mut!((*block).flags)).load(Ordering::Acquire)
+    };
+    flags & BLOCK_REFCOUNT_MASK == 0
 }
 
 /// Gives up one reference to a block, for our own code: what it held ends at the next safe point.

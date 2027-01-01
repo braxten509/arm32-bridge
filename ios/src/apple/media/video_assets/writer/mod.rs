@@ -25,6 +25,7 @@ mod movie;
 mod sound_file;
 mod sound_track;
 mod tagged_adaptor;
+mod writing_planner;
 
 pub(crate) use clip_ring::ClipRing;
 pub(crate) use film_file::{turned, FilmFile, FilmShape};
@@ -42,4 +43,5 @@ pub(super) fn register() {
     tagged_adaptor::register();
     captions::register();
     caption_adaptors::register();
+    writing_planner::register();
 }

@@ -13,8 +13,9 @@ use super::cipher::{
 };
 use super::digest::{
     cc_md5_final, cc_md5_init, cc_md5_update, cc_sha1_final, cc_sha1_init, cc_sha1_update, cc_sha256_final,
-    cc_sha256_init, cc_sha256_update, hmac, Md5Context, Sha1Context, Sha256Context,
+    cc_sha256_init, cc_sha256_update, hmac, sha224, Md5Context, Sha1Context, Sha256Context,
 };
+use super::legacy_digests::{md2, md4};
 use super::{crypt, md5, sha1, sha256, Cryptor};
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -286,4 +287,16 @@ fn streaming_matches_one_shot() {
     let mut cryptor = Cryptor::new(false, 0, 0, &[7; 16], None).unwrap();
     cryptor.update(&[1; 20]);
     assert_eq!(cryptor.finish(), Err(ALIGNMENT_ERROR));
+}
+
+#[own_test]
+fn md2_md4_and_sha224_match_rfc_vectors() {
+    assert_eq!(encode_hex(&md2(b"")), "8350e5a3e24c153df2275c9f80692773");
+    assert_eq!(encode_hex(&md2(b"abc")), "da853b0d3f88d99b30283a69e6ded6bb");
+    assert_eq!(encode_hex(&md4(b"")), "31d6cfe0d16ae931b73c59d7e0c089c0");
+    assert_eq!(encode_hex(&md4(b"abc")), "a448017aaf21d8525fc10ae87aa6729d");
+    assert_eq!(
+        encode_hex(&sha224(b"abc")),
+        "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+    );
 }

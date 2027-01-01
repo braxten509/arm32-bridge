@@ -16,6 +16,8 @@ use std::cell::Cell;
 
 /// Bytes of an object that is only an `isa` pointer.
 const PLAIN_INSTANCE_SIZE: usize = 8;
+/// Bytes of a dispatch object that holds an `isa` pointer and one host payload pointer.
+const HANDLE_INSTANCE_SIZE: usize = 16;
 /// Words kept for each queue, source and channel object (the game only sees their address).
 const OBJECT_WORDS: usize = 16;
 /// Instance size of `OS_dispatch_data`: `isa`, the `NSData` storage slot and our record.
@@ -29,6 +31,8 @@ pub enum ObjectKind {
     GlobalQueue,
     MainQueue,
     QueueAttribute,
+    Group,
+    Semaphore,
     Source,
     Data,
     Channel,
@@ -60,6 +64,8 @@ pub fn class_of_kind(kind: ObjectKind) -> Class {
         ObjectKind::GlobalQueue => "OS_dispatch_queue_global",
         ObjectKind::MainQueue => "OS_dispatch_queue_main",
         ObjectKind::QueueAttribute => "OS_dispatch_queue_attr",
+        ObjectKind::Group => "OS_dispatch_group",
+        ObjectKind::Semaphore => "OS_dispatch_semaphore",
         ObjectKind::Source => "OS_dispatch_source",
         ObjectKind::Data => "OS_dispatch_data",
         ObjectKind::Channel => "OS_dispatch_io",
@@ -81,42 +87,46 @@ pub(crate) fn new_object(kind: ObjectKind) -> usize {
 }
 
 fn define_classes() {
-    let root = define_class("OS_object", "NSObject", PLAIN_INSTANCE_SIZE);
-    methods(
-        root,
-        &[
-            ("retain", message_retain as usize),
-            ("release", message_release as usize),
-            ("autorelease", message_autorelease as usize),
-            ("retainCount", message_retain_count as usize),
-        ],
-    );
-    define_class("OS_dispatch_object", "OS_object", PLAIN_INSTANCE_SIZE);
-    let queue = define_class("OS_dispatch_queue", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
-    methods(
-        queue,
-        &[
-            ("description", queue_description as usize),
-            ("debugDescription", queue_description as usize),
-        ],
-    );
-    let serial = define_class("OS_dispatch_queue_serial", "OS_dispatch_queue", PLAIN_INSTANCE_SIZE);
-    let concurrent = define_class("OS_dispatch_queue_concurrent", "OS_dispatch_queue", PLAIN_INSTANCE_SIZE);
-    define_class("OS_dispatch_queue_global", "OS_dispatch_queue", PLAIN_INSTANCE_SIZE);
-    define_class(
-        "OS_dispatch_queue_main",
-        "OS_dispatch_queue_serial",
-        PLAIN_INSTANCE_SIZE,
-    );
-    define_class("OS_dispatch_queue_attr", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
-    let source = define_class("OS_dispatch_source", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
-    let channel = define_class("OS_dispatch_io", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
-    let work_group = define_class("OS_os_workgroup", "OS_object", PLAIN_INSTANCE_SIZE);
-    for class in [serial, concurrent, source, channel, work_group] {
-        counted::count_class(class);
+    if runtime::class_named("OS_object") == 0 {
+        let root = define_class("OS_object", "NSObject", PLAIN_INSTANCE_SIZE);
+        methods(
+            root,
+            &[
+                ("retain", message_retain as usize),
+                ("release", message_release as usize),
+                ("autorelease", message_autorelease as usize),
+                ("retainCount", message_retain_count as usize),
+            ],
+        );
+        define_class("OS_dispatch_object", "OS_object", PLAIN_INSTANCE_SIZE);
+        let queue = define_class("OS_dispatch_queue", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
+        methods(
+            queue,
+            &[
+                ("description", queue_description as usize),
+                ("debugDescription", queue_description as usize),
+            ],
+        );
+        let serial = define_class("OS_dispatch_queue_serial", "OS_dispatch_queue", PLAIN_INSTANCE_SIZE);
+        let concurrent = define_class("OS_dispatch_queue_concurrent", "OS_dispatch_queue", PLAIN_INSTANCE_SIZE);
+        define_class("OS_dispatch_queue_global", "OS_dispatch_queue", PLAIN_INSTANCE_SIZE);
+        define_class(
+            "OS_dispatch_queue_main",
+            "OS_dispatch_queue_serial",
+            PLAIN_INSTANCE_SIZE,
+        );
+        define_class("OS_dispatch_queue_attr", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
+        let group = define_class("OS_dispatch_group", "OS_dispatch_object", HANDLE_INSTANCE_SIZE);
+        let semaphore = define_class("OS_dispatch_semaphore", "OS_dispatch_object", HANDLE_INSTANCE_SIZE);
+        let source = define_class("OS_dispatch_source", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
+        let channel = define_class("OS_dispatch_io", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
+        let work_group = define_class("OS_os_workgroup", "OS_object", PLAIN_INSTANCE_SIZE);
+        for class in [serial, concurrent, group, semaphore, source, channel, work_group] {
+            counted::count_class(class);
+        }
     }
     // On 64-bit iPhones dispatch data is an NSData, so it can be handed to any NSData reader.
-    if runtime::class_named("NSData") != 0 {
+    if runtime::class_named("OS_dispatch_data") == 0 && runtime::class_named("NSData") != 0 {
         let data = define_class("OS_dispatch_data", "NSData", DATA_INSTANCE_SIZE);
         counted::count_class(data);
         super::data_objects::add_methods(data);

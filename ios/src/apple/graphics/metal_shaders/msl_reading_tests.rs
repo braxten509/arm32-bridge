@@ -82,3 +82,48 @@ fn parts_picked_twice_are_the_right_ones() {
     assert_ne!(picked_once, translated("xy"), "the choice shows in the program");
     assert_eq!(translated("wzyx.xy"), picked_once);
 }
+
+/// Naga-style MSL: `using metal::uint;`, partial/nested aggregate initializers, `DefaultConstructible()`,
+/// `metal::numeric_limits`, and `metal::discard_fragment()`.
+#[own_test]
+fn naga_msl_features_translate() {
+    const NAGA_SOURCE: &str = r#"
+#include <metal_stdlib>
+#include <simd/simd.h>
+using metal::uint;
+struct DefaultConstructible {
+    template<typename T>
+    operator T() && noexcept {
+        return T {};
+    }
+};
+struct type_1 {
+    metal::float4 inner[2];
+};
+struct Packed {
+    metal::float3 position;
+    char _pad0[4];
+    type_1 rows;
+};
+struct VertexOut {
+    metal::float4 position [[position]];
+};
+vertex VertexOut main_vertex(uint index [[vertex_id]]) {
+    type_1 partial = type_1 { metal::float4(1.0, 2.0, 3.0, 4.0) };
+    Packed record = Packed { metal::float3(1.0, 0.0, 0.0) };
+    metal::float4 fallback = index == 0u ? partial.inner[0] : DefaultConstructible();
+    return VertexOut { fallback + metal::float4(record.position, 1.0) };
+}
+fragment metal::float4 main_fragment(VertexOut input [[stage_in]]) {
+    float limit = metal::numeric_limits<float>::infinity();
+    if (input.position.x > limit) {
+        metal::discard_fragment();
+    }
+    return input.position;
+}
+"#;
+    let library = compile_msl(NAGA_SOURCE, &[]).expect("naga MSL translates");
+    let names: Vec<&str> = library.functions.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["main_vertex", "main_fragment"]);
+    assert!(library.functions[1].glsl_source.contains("discard;"));
+}

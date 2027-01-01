@@ -12,6 +12,7 @@ mod attachments;
 mod block_memory;
 mod buffer_pool;
 pub mod clocks;
+mod color_attachments;
 pub mod lifetime;
 mod metal_texture_cache;
 pub mod pixel_buffer;
@@ -74,6 +75,7 @@ pub fn register(registry: &mut Registry) {
     samples::register(registry);
     pixel_buffer::register(registry);
     buffer_pool::register(registry);
+    color_attachments::register(registry);
     texture_cache::register(registry);
     metal_texture_cache::register(registry);
 }

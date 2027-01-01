@@ -112,6 +112,19 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::Semicolon)?;
             return Ok(MslStatement::Discard);
         }
+        if self.peek_ident("metal")
+            && self.peek_at(1).kind == TokenKind::ColonColon
+            && matches!(&self.peek_at(2).kind, TokenKind::Ident(word) if word == "discard_fragment")
+        {
+            self.advance();
+            self.advance();
+            self.advance();
+            if self.eat(&TokenKind::LParen) {
+                self.expect(&TokenKind::RParen)?;
+            }
+            self.expect(&TokenKind::Semicolon)?;
+            return Ok(MslStatement::Discard);
+        }
         if self.looks_like_sampler() {
             return self.parse_sampler().map(MslStatement::Sampler);
         }
@@ -493,9 +506,17 @@ impl<'a> Parser<'a> {
                 if self.peek().kind == TokenKind::Less {
                     let after = self.template_arguments_end_at(0).map(|after| &self.peek_at(after).kind);
                     // `a < b > (c)` is not something anybody writes.
-                    if matches!(after, Some(TokenKind::LParen | TokenKind::LBrace)) {
+                    if matches!(
+                        after,
+                        Some(TokenKind::LParen | TokenKind::LBrace | TokenKind::ColonColon)
+                    ) {
                         self.advance();
                         template_arguments = self.parse_template_arguments();
+                        while self.eat(&TokenKind::ColonColon) {
+                            let segment = self.expect_ident()?;
+                            name.push_str("::");
+                            name.push_str(&segment);
+                        }
                     }
                 }
                 let is_list = self.peek().kind == TokenKind::LBrace && self.is_known_type_name(&name);

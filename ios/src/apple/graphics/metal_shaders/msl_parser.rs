@@ -243,14 +243,27 @@ impl<'a> Parser<'a> {
             }
             return Ok(());
         }
-        let alias = self.expect_ident()?;
+        let mut full = self.expect_ident()?;
+        if self.peek().kind == TokenKind::ColonColon {
+            let mut imported = full.clone();
+            while self.eat(&TokenKind::ColonColon) {
+                imported = self.expect_ident()?;
+                full.push_str("::");
+                full.push_str(&imported);
+            }
+            if !self.is_known_type_name(&imported) && self.is_known_type_name(&full) {
+                self.declare_alias(program, imported, MslType::plain(&full));
+            }
+            self.eat(&TokenKind::Semicolon);
+            return Ok(());
+        }
         if self.eat(&TokenKind::Assign) {
             let target = self.parse_type()?;
             if self.peek().kind == TokenKind::LParen {
-                self.parse_function_type(program, &alias, &target);
+                self.parse_function_type(program, &full, &target);
             }
-            self.known_types.insert(alias.clone());
-            program.type_aliases.insert(alias, target);
+            self.known_types.insert(full.clone());
+            program.type_aliases.insert(full, target);
         }
         self.eat(&TokenKind::Semicolon);
         Ok(())
@@ -407,7 +420,7 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Semicolon) {
                 continue;
             }
-            if self.peek_ident("static_assert") || self.peek_ident("enum") {
+            if self.peek_ident("static_assert") || self.peek_ident("enum") || self.peek_ident("template") {
                 self.skip_item();
                 continue;
             }

@@ -60,10 +60,23 @@ fn controllers(window: Id) -> Vec<Id> {
     list
 }
 
-/// What both the app and the screen on top allow, as a `UIInterfaceOrientationMask`.
+/// What both the app (its delegate first, else `Info.plist` defaults) and the screen on top allow,
+/// as a `UIInterfaceOrientationMask`.
 pub(super) fn allowed() -> usize {
     let window = key_window();
-    let app = runtime::send(application(), "supportedInterfaceOrientationsForWindow:", &[window]);
+    let app_object = application();
+    let delegate = runtime::send(app_object, "delegate", &[]);
+    let ask = "application:supportedInterfaceOrientationsForWindow:";
+    let app = if delegate != 0 && runtime::responds(delegate, ask) {
+        let mask = runtime::send(delegate, ask, &[app_object, window]);
+        if mask != 0 {
+            mask
+        } else {
+            runtime::send(app_object, "supportedInterfaceOrientationsForWindow:", &[window])
+        }
+    } else {
+        runtime::send(app_object, "supportedInterfaceOrientationsForWindow:", &[window])
+    };
     let Some(&top) = controllers(window).last() else {
         return app;
     };

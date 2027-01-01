@@ -59,6 +59,10 @@ pub(super) fn register() {
             ("maxThreadgroupMemoryLength", threadgroup_memory as usize),
             ("minimumLinearTextureAlignmentForPixelFormat:", row_alignment as usize),
             ("minimumTextureBufferAlignmentForPixelFormat:", row_alignment as usize),
+            ("location", device_location as usize),
+            ("locationNumber", device_zero as usize),
+            ("maxTransferRate", device_zero as usize),
+            ("newSharedTextureWithDescriptor:", device_new_shared_texture as usize),
             (
                 "newTextureWithDescriptor:iosurface:plane:",
                 device_new_texture_with_surface as usize,
@@ -174,6 +178,19 @@ extern "C" fn threadgroup_memory(_this: Id, _: Sel) -> usize {
 
 extern "C" fn row_alignment(_this: Id, _: Sel, _format: usize) -> usize {
     ROW_ALIGNMENT_BYTES
+}
+
+/// `MTLDeviceLocationBuiltIn` (0): Apple Silicon integrated GPU.
+extern "C" fn device_location(_this: Id, _: Sel) -> usize {
+    0
+}
+
+extern "C" fn device_zero(_this: Id, _: Sel) -> usize {
+    0
+}
+
+extern "C" fn device_new_shared_texture(this: Id, _: Sel, descriptor: Id) -> Id {
+    runtime::send(this, "newTextureWithDescriptor:", &[descriptor])
 }
 
 extern "C" fn device_new_texture_with_surface(this: Id, _: Sel, descriptor: Id, surface: Id, plane: usize) -> Id {

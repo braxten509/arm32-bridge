@@ -80,6 +80,7 @@ fn built_in_key(attribute: &MslAttribute) -> Option<&str> {
         A::ThreadgroupPositionInGrid => "air.threadgroup_position_in_grid",
         A::ThreadPositionInThreadgroup => "air.thread_position_in_threadgroup",
         A::ThreadsPerThreadgroup => "air.threads_per_threadgroup",
+        A::DispatchThreadsPerThreadgroup => "air.dispatch_threads_per_threadgroup",
         A::ThreadIndexInThreadgroup => "air.thread_index_in_threadgroup",
         A::ThreadIndexInSimdgroup => "air.thread_index_in_simdgroup",
         A::ThreadsPerSimdgroup => "air.threads_per_simdgroup",
@@ -152,6 +153,7 @@ impl Lowerer<'_> {
                 MslAttribute::Buffer(slot) => (BUFFER, *slot),
                 MslAttribute::Texture(slot) => (TEXTURE, *slot),
                 MslAttribute::Sampler(slot) => (SAMPLER, *slot),
+                MslAttribute::Threadgroup(slot) => (SHARED, *slot),
                 MslAttribute::Detail("threadgroup", text) => match text.parse() {
                     Ok(slot) => (SHARED, slot),
                     Err(_) => continue,
@@ -258,10 +260,13 @@ impl Lowerer<'_> {
             }
             _ => {}
         }
-        if parameter.parameter_type.is_reference || matches!(kind, Type::Pointer(..)) {
+        if parameter.parameter_type.is_reference
+            || matches!(kind, Type::Pointer(..))
+            || (parameter.address_space == AddressSpace::Threadgroup && matches!(kind, Type::Array(..)))
+        {
             return self.buffer_parameter(parameter, &kind, slots, described);
         }
-        self.built_in(parameter, &kind, described)
+        self.built_in(stage, parameter, &kind, described)
     }
 
     fn buffer_parameter(
@@ -281,7 +286,11 @@ impl Lowerer<'_> {
             return Err(format!("parameter '{name}' is bound to nothing"));
         }
         let named = match shared {
-            true => detail(&parameter.attributes, "threadgroup").and_then(|text| text.parse().ok()),
+            true => parameter.attributes.iter().find_map(|attribute| match attribute {
+                MslAttribute::Threadgroup(slot) => Some(*slot),
+                MslAttribute::Detail("threadgroup", text) => text.parse().ok(),
+                _ => None,
+            }),
             false => named_slot(&parameter.attributes),
         };
         let slot = slots.take(if shared { SHARED } else { BUFFER }, named, 1);
@@ -317,7 +326,13 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    fn built_in(&mut self, parameter: &MslParameter, kind: &Type, described: &mut Vec<usize>) -> Result<(), String> {
+    fn built_in(
+        &mut self,
+        stage: ShaderStage,
+        parameter: &MslParameter,
+        kind: &Type,
+        described: &mut Vec<usize>,
+    ) -> Result<(), String> {
         let name = parameter.name.as_str();
         let attributes = &parameter.attributes;
         let type_name = kind.metal_name();
@@ -334,6 +349,31 @@ impl Lowerer<'_> {
                 .iter()
                 .map(|word| self.builder.text(word))
                 .collect()
+        } else if stage == ShaderStage::Fragment
+            && attributes
+                .iter()
+                .any(|attribute| matches!(attribute, MslAttribute::User(_)))
+        {
+            let value_type = kind.loaded();
+            let mut words = vec![
+                self.builder.text("air.fragment_input"),
+                self.builder.text(&link_name(name, &value_type, attributes)),
+            ];
+            let flat = attributes.contains(&MslAttribute::Flat)
+                || value_type.numbers().is_some_and(|numbers| !numbers.0.is_float());
+            if flat {
+                words.push(self.builder.text("air.flat"));
+            } else {
+                let sampling = detail(attributes, "sampling");
+                let (place, straight) = self.interpolation(attributes, sampling);
+                words.push(self.builder.text(place));
+                words.push(self.builder.text(if straight {
+                    "air.no_perspective"
+                } else {
+                    "air.perspective"
+                }));
+            }
+            words
         } else {
             let key = attributes
                 .iter()

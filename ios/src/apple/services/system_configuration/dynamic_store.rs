@@ -110,6 +110,7 @@ pub(super) fn register(registry: &mut Registry) {
         "DNSServiceNATPortMappingCreate",
         dns_service_nat_port_mapping_create as usize,
     );
+    registry.function("DNSServiceQueryRecord", dns_service_query_record as usize);
 
     // IOKit (`IOKitLib.h`).
     registry.data("kIOMasterPortDefault", leak(0u32));
@@ -281,6 +282,27 @@ extern "C" fn dns_service_nat_port_mapping_create(
         unsafe { *service_ref_out = std::ptr::null_mut() };
     }
     if service_ref_out.is_null() || callback == 0 {
+        return DNS_SERVICE_ERROR_BAD_PARAMETER;
+    }
+    DNS_SERVICE_ERROR_NOT_RUNNING
+}
+
+/// Offline DNS-SD resource record query: clears the output ref and reports service not running.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn dns_service_query_record(
+    service_ref_out: *mut *mut c_void,
+    _flags: u32,
+    _interface_index: u32,
+    full_name: *const c_char,
+    _record_type: u16,
+    _record_class: u16,
+    callback: usize,
+    _context: usize,
+) -> i32 {
+    if !service_ref_out.is_null() {
+        unsafe { *service_ref_out = std::ptr::null_mut() };
+    }
+    if service_ref_out.is_null() || full_name.is_null() || callback == 0 {
         return DNS_SERVICE_ERROR_BAD_PARAMETER;
     }
     DNS_SERVICE_ERROR_NOT_RUNNING

@@ -114,6 +114,24 @@ impl Lowerer<'_> {
         expected: Option<&Type>,
     ) -> Result<Operand, String> {
         let name = plain_name(callee);
+        if name == "DefaultConstructible" && written.is_empty() {
+            if let Some(kind) = expected {
+                return Ok(Operand::Value(self.zero_value(kind)));
+            }
+        }
+        if let Some(limit) = name.strip_prefix("numeric_limits::") {
+            let scalar = template_arguments
+                .first()
+                .and_then(|text| {
+                    let names = self.names.clone();
+                    self.types
+                        .resolve(&type_from_text(text), AddressSpace::None, &names)
+                        .ok()
+                })
+                .and_then(|kind| kind.numbers().map(|(scalar, _)| scalar))
+                .unwrap_or(Scalar::Float);
+            return Ok(Operand::Value(self.numeric_limit(limit, scalar)?));
+        }
         if name == "is_function_constant_defined" {
             let [MslExpression::Ident(wanted)] = written else {
                 return Err("'is_function_constant_defined' of what is no constant".to_string());
@@ -152,18 +170,24 @@ impl Lowerer<'_> {
                 _ => {}
             }
         }
-        // A constructor with a braced list in it fills member by member, each value worked out once.
-        if own.is_empty()
-            && written
-                .iter()
-                .any(|item| matches!(item, MslExpression::InitializerList(_)))
-        {
+        // A constructor with a braced list or an aggregate (struct/array) fills member by member
+        // with C++ zero-fill and brace elision, evaluating each value once.
+        if own.is_empty() {
             if let Some(kind) = self.constructed_type(callee, template_arguments)? {
-                let value = match written {
-                    [only] => self.initial(only, &kind)?,
-                    _ => self.list(&kind, written)?,
-                };
-                return Ok(Operand::Value(value));
+                let is_aggregate = matches!(kind, Type::Struct(_) | Type::Array(..));
+                let has_braced = written.iter().any(|item| {
+                    matches!(
+                        item,
+                        MslExpression::InitializerList(_) | MslExpression::NamedInitializer { .. }
+                    )
+                });
+                if is_aggregate || has_braced {
+                    let value = match written {
+                        [only] if matches!(only, MslExpression::InitializerList(_)) => self.initial(only, &kind)?,
+                        _ => self.list(&kind, written)?,
+                    };
+                    return Ok(Operand::Value(value));
+                }
             }
         }
         let arguments = self.arguments(written)?;

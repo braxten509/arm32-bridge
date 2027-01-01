@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use super::counted::{
     autorelease, count, count_class, is_plausible_object, keep, load_weak_retained, pool_drain, pool_mark, pool_pop,
-    pool_push, release, retain, store_weak, track, POINTER_ALIGNMENT_MASK,
+    pool_push, release, retain, root_is_deallocating, root_try_retain, store_weak, track, POINTER_ALIGNMENT_MASK,
 };
 use crate::apple_objects::runtime::Id;
 
@@ -107,4 +107,16 @@ fn plausible_object_accepts_android_top_byte_tags_and_rejects_sentinels() {
     assert!(!is_plausible_object(0x0000_7fff_1234_5679));
     assert!(!is_plausible_object(usize::MAX));
     assert!(!is_plausible_object(!POINTER_ALIGNMENT_MASK));
+}
+
+#[own_test]
+fn root_try_retain_and_deallocating_follow_object_lifecycle() {
+    let target = fake_object();
+    track(target, note);
+    assert!(!root_is_deallocating(target));
+    assert!(root_try_retain(target));
+    assert_eq!(count(target), Some(2));
+    release(target);
+    release(target);
+    assert_eq!(cleaned(target), 1);
 }

@@ -64,8 +64,10 @@ pub(crate) struct Buffer {
     pub(crate) words: Words,
     pub(crate) used_bytes: u64,
     pub(crate) indexed_at_run_time: bool,
-    /// Memory one compute threadgroup shares, which the game sizes but does not fill.
+    /// Memory one compute threadgroup shares, which the game sizes or fixes in the shader type.
     pub(crate) shared: bool,
+    /// Fixed byte size from `air.buffer_size` when all uses of a shared slot have a known size.
+    pub(crate) fixed_bytes: Option<u64>,
     /// What it holds when it is an argument buffer.
     pub(crate) layout: Option<ArgumentLayout>,
 }
