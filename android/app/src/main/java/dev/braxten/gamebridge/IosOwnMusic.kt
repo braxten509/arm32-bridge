@@ -66,7 +66,7 @@ internal class IosOwnMusic(
     override val name = "music"
     override val permissions = listOf(Manifest.permission.READ_MEDIA_AUDIO)
 
-    private val resolver get() = screen.activity.contentResolver
+    private val resolver get() = screen.appContext.contentResolver
     private val library: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
 
     private var watcher: ContentObserver? = null
@@ -105,6 +105,11 @@ internal class IosOwnMusic(
         } catch (_: SecurityException) {
             null
         }
+
+    override fun detachForRebuild() {
+        list?.dismiss()
+        list = null
+    }
 
     override fun stop() {
         watcher?.let(resolver::unregisterContentObserver)

@@ -10,7 +10,7 @@ use jni_sys::*;
 use std::ffi::CString;
 use std::path::Path;
 
-use super::android::current_java_environment;
+use super::android::current_java_activity;
 use crate::apple::media::web::session_transfer::{self, Failure, Limits};
 
 /// Runs a live HTTP/HTTPS request through `IosGameActivity.performLiveHttp` in Record and Online mode.
@@ -34,7 +34,8 @@ pub(crate) fn perform_live_http(
         .transpose()
         .map_err(|_| Failure::CreateFile)?;
     unsafe {
-        let (environment, activity) = current_java_environment().ok_or(Failure::Connect)?;
+        let java = current_java_activity().ok_or(Failure::Connect)?;
+        let (environment, activity) = (java.environment, java.activity);
         let functions = &**environment;
         let class = (functions.GetObjectClass.unwrap())(environment, activity);
         let method = (functions.GetMethodID.unwrap())(

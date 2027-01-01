@@ -96,8 +96,12 @@ internal class IosVideoTiming(
     }
 
     fun close() {
+        val active = seeking
+        val waiting = pending
         player = null
         pending = null
         seeking = null
+        if (active != null && active.number != 0L) finished(active.number, false)
+        if (waiting != null && waiting.number != 0L) finished(waiting.number, false)
     }
 }

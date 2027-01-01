@@ -7,7 +7,7 @@
 
 use jni_sys::*;
 
-use super::android::{call_activity, current_java_environment};
+use super::android::{call_activity_on, current_java_activity};
 use super::java_text::java_units;
 use crate::apple::media::video_assets::capture::{self, Planes};
 
@@ -38,15 +38,17 @@ fn ask(command: &str, words: &[&str]) -> bool {
         return false;
     };
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return false;
         };
+        let environment = java.environment;
         let functions = &**environment;
         let (Some(new_string), Some(delete)) = (functions.NewStringUTF, functions.DeleteLocalRef) else {
             return false;
         };
         let texts = [command, words].map(|text| new_string(environment, text.as_ptr()));
-        let done = call_activity(
+        let done = call_activity_on(
+            &java,
             c"camera",
             c"(Ljava/lang/String;Ljava/lang/String;)V",
             &texts.map(|text| jvalue { l: text }),

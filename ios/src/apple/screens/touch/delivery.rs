@@ -67,6 +67,31 @@ pub fn fingers_down() -> bool {
         .is_some_and(|touches| !touches.is_empty())
 }
 
+/// Cancels every touch still active on screen (for example when window focus is lost).
+#[cfg(target_os = "android")]
+pub fn cancel_all() {
+    close_batch();
+    let active: Vec<(i32, Id, Point)> = {
+        let touches = TOUCHES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        touches
+            .as_ref()
+            .map(|map| {
+                map.iter()
+                    .map(|(&finger, touch)| {
+                        let window = property_get(touch.object, "window").unwrap_or(0) as Id;
+                        let point = point_of(touch.object, "x", "y");
+                        (finger, if window != 0 { window } else { key_window() }, point)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let stamp = now();
+    for (finger, window, point) in active {
+        deliver_samples_in(window, finger, Phase::Cancelled, Sample { point, stamp }, Vec::new());
+    }
+}
+
 /// How long ago a finger came down or left; `None` before the first one.
 pub fn seconds_since_touch() -> Option<f64> {
     let last = LAST_TOUCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

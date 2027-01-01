@@ -43,6 +43,7 @@ use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
 pub use bundle::{bundle_identifier, home, search_paths_for_directory};
+pub use bundle_languages::clear_strings_cache;
 pub use defaults::{global_setting, save_changed_defaults};
 pub use notifications::{forget_notification_observer, notification_registrations_naming, post};
 pub use process::UNCAUGHT_EXCEPTION_HANDLER;

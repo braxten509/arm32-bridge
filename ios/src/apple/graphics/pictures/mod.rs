@@ -47,7 +47,9 @@ mod walk_tests;
 
 pub(crate) use encode::seam_layer_began;
 pub use encode::{active, encode, encode_frames, save_list_in, set_picture_screen, PictureScreen};
-pub use schedule::{draw_soon, gap, gl_committed, on_next_draw, phone_put_up, sleep_starting};
+pub use schedule::{
+    draw_soon, gap, gl_committed, on_next_draw, phone_put_up, screen_replaced, set_initial_view, sleep_starting,
+};
 pub use tick::tick;
 #[cfg(feature = "own_tests")]
 pub(crate) use types::mark_picture;

@@ -20,7 +20,7 @@ internal class IosNearby(
 ) : PhoneService {
     override val name = "nearby"
 
-    private val manager = screen.activity.getSystemService(NsdManager::class.java)
+    private val manager = screen.appContext.getSystemService(NsdManager::class.java)
     private val announced = mutableMapOf<String, NsdManager.RegistrationListener>()
     private val searches = mutableMapOf<String, NsdManager.DiscoveryListener>()
 

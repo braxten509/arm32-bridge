@@ -43,6 +43,7 @@ internal class IosScreenRecording(
 
     @Volatile private var away = false
     private var dialog: Dialog? = null
+    private var recordingConfig: Pair<Int, Int>? = null
 
     override fun command(
         request: Long,
@@ -51,10 +52,24 @@ internal class IosScreenRecording(
         bytes: ByteArray?,
     ) {
         when (command) {
-            "ask" -> ask(request, words[0] == "1", words[1])
-            "start" -> start(words[0].toInt(), words[1].toInt())
-            "stop" -> stopPictures()
-            "preview" -> preview(request, File(words[0]))
+            "ask" -> {
+                ask(request, words[0] == "1", words[1])
+            }
+
+            "start" -> {
+                val config = words[0].toInt() to words[1].toInt()
+                recordingConfig = config
+                start(config.first, config.second)
+            }
+
+            "stop" -> {
+                recordingConfig = null
+                stopPictures()
+            }
+
+            "preview" -> {
+                preview(request, File(words[0]))
+            }
         }
     }
 
@@ -66,9 +81,20 @@ internal class IosScreenRecording(
         away = false
     }
 
-    override fun stop() {
+    override fun detachForRebuild() {
         stopPictures()
-        dialog?.dismiss()
+        dialog?.cancel()
+        dialog = null
+    }
+
+    override fun rebind() {
+        recordingConfig?.let { (longest, rate) -> start(longest, rate) }
+    }
+
+    override fun stop() {
+        recordingConfig = null
+        stopPictures()
+        dialog?.cancel()
         dialog = null
     }
 
@@ -230,8 +256,7 @@ internal class IosScreenRecording(
             val uri = saved ?: return@setOnClickListener
             val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri)
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            activity.startActivity(Intent.createChooser(send, null))
-            outcome = "shared"
+            if (startIosActivity(activity, Intent.createChooser(send, null))) outcome = "shared"
         }
         dialog = shown
     }

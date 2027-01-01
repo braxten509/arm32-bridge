@@ -58,8 +58,8 @@ pub(in crate::apple::media) use streaming::{
 pub use video_output::newest_video_frame;
 pub(in crate::apple::media) use video_player::{audio_mix_set, refresh_screen_volume_for_item};
 pub use video_player::{
-    layer_shows_video, make_callback, set_video_screen, shows_video, video_clock, video_ended, video_prepared,
-    video_seek_finished, video_showing, view_removed, CmTime, VideoScreen,
+    layer_shows_video, make_callback, rebind_video_screen, set_video_screen, shows_video, video_clock, video_ended,
+    video_prepared, video_seek_finished, video_showing, view_removed, CmTime, VideoScreen,
 };
 
 /// The session's answers on a phone with a microphone, put in place of those without one.

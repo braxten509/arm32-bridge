@@ -6,6 +6,7 @@
 //! Main parts, in order: the classes, `register`, the interactions that are in views, the stylus buttons, and the
 //! tap and squeeze.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::apple::core_data::run_loop;
@@ -45,6 +46,8 @@ const CLASSES: &[Described] = &[
 
 /// The pencil interactions that are in views now.
 static INSTALLED: Mutex<Vec<Id>> = Mutex::new(Vec::new());
+/// Whether a secondary stylus squeeze button is currently held down.
+static SQUEEZE_HELD: AtomicBool = AtomicBool::new(false);
 
 fn installed() -> std::sync::MutexGuard<'static, Vec<Id>> {
     INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -218,6 +221,9 @@ pub(in crate::apple::screens::controls) fn stylus_key(code: i32, down: bool, rep
     if !(PRIMARY_BUTTON..=TAIL_BUTTON).contains(&code) {
         return false;
     }
+    if code == SECONDARY_BUTTON && !repeated {
+        SQUEEZE_HELD.store(down, Ordering::Relaxed);
+    }
     let live: Vec<Id> = installed()
         .iter()
         .map(|&interaction| counted::retain(interaction))
@@ -243,6 +249,14 @@ pub(in crate::apple::screens::controls) fn stylus_key(code: i32, down: bool, rep
         counted::release(interaction);
     }
     true
+}
+
+/// Cancels any held stylus squeeze gesture when window focus is lost.
+#[cfg(target_os = "android")]
+pub(in crate::apple::screens::controls) fn cancel_stylus() {
+    if SQUEEZE_HELD.swap(false, Ordering::Relaxed) {
+        stylus_key(SECONDARY_BUTTON, false, false, true);
+    }
 }
 
 // ----- The tap and squeeze -----

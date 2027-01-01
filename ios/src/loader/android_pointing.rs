@@ -1,7 +1,7 @@
 //! Android JNI callbacks for pointer, focus keys, accessibility switches, and screen orientation.
 //!
 //! Used by `super::android` during startup and called directly from `IosGameActivity.kt` via JNI.
-//! Uses `super::android` (`call_activity`, `current_java_environment`, `window_size`) and
+//! Uses `super::android` (`call_activity`, `call_activity_on`, `current_java_activity`, `window_size`) and
 //! `crate::apple::screens::{focus, pointer, scene_windows, spoken, touch}`.
 //!
 //! Main parts, in order: `install_callbacks`, JNI inputs from Android (`nativeFocusKey`,
@@ -9,7 +9,7 @@
 
 use jni_sys::{jfloat, jint, jobject, jvalue, JNIEnv};
 
-use super::android::{call_activity, current_java_environment, window_size};
+use super::android::{call_activity, call_activity_on, current_java_activity, window_size};
 use crate::apple::screens::{focus, pointer, scene_windows, spoken, touch};
 
 /// Registers the Android callbacks for pointer icons, screen orientation, and accessibility speech.
@@ -79,12 +79,13 @@ fn turn_screen(orientation: i32) {
 fn announce(words: &str) {
     let units: Vec<u16> = words.encode_utf16().collect();
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return;
         };
+        let environment = java.environment;
         let functions = &**environment;
         let text = (functions.NewString.unwrap())(environment, units.as_ptr(), units.len() as jint);
-        call_activity(c"announce", c"(Ljava/lang/String;)V", &[jvalue { l: text }]);
+        call_activity_on(&java, c"announce", c"(Ljava/lang/String;)V", &[jvalue { l: text }]);
         (functions.DeleteLocalRef.unwrap())(environment, text);
     }
 }

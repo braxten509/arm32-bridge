@@ -8,7 +8,7 @@
 use jni_sys::*;
 use std::ffi::CStr;
 
-use super::android::{call_activity, current_java_environment};
+use super::android::{call_activity, call_activity_on, current_java_activity};
 
 /// Lets games show their videos in the app.
 pub(super) fn register() {
@@ -70,15 +70,17 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosVideoNatives_seekFinished(
 
 fn show_video(path: &str, token: u64, milliseconds: i64) -> bool {
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return false;
         };
         let Ok(text) = std::ffi::CString::new(path) else {
             return false;
         };
+        let environment = java.environment;
         let functions = &**environment;
         let string = (functions.NewStringUTF.unwrap())(environment, text.as_ptr());
-        let shown = call_activity(
+        let shown = call_activity_on(
+            &java,
             c"playVideo",
             c"(Ljava/lang/String;JJ)V",
             &[

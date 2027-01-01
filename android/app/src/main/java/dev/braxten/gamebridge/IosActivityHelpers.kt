@@ -11,7 +11,10 @@ package dev.braxten.gamebridge
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Environment
@@ -90,11 +93,60 @@ internal fun iosActivityOrientation(request: IphoneScreen.Request): Int =
         IphoneScreen.Request.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
+/** Starts [intent] for a result on [activity], returning false when no handler exists or access is denied. */
+@Suppress("DEPRECATION")
+internal fun startIosActivityForResult(
+    activity: Activity,
+    intent: Intent,
+    requestCode: Int,
+): Boolean =
+    try {
+        activity.startActivityForResult(intent, requestCode)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+/** Starts [sender] for a result on [activity], returning false when sending fails or no handler exists. */
+@Suppress("DEPRECATION")
+internal fun startIosIntentSenderForResult(
+    activity: Activity,
+    sender: IntentSender,
+    requestCode: Int,
+): Boolean =
+    try {
+        activity.startIntentSenderForResult(sender, requestCode, null, 0, 0, 0)
+        true
+    } catch (_: IntentSender.SendIntentException) {
+        false
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+/** Starts [intent] on [activity], returning false when no handler exists or access is denied. */
+internal fun startIosActivity(
+    activity: Activity,
+    intent: Intent,
+): Boolean =
+    try {
+        activity.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
 /**
- * Watches the native crash-notice file descriptor and displays a dialog when the game stops by mistake.
+ * Watches the native crash-notice file descriptor and displays a dialog on the latest live activity
+ * when the game stops by mistake.
  */
 internal fun watchIosStopPipe(
-    activity: Activity,
+    currentActivity: () -> Activity?,
     name: String,
     descriptorNumber: Int,
     onCrash: () -> Unit,
@@ -108,17 +160,22 @@ internal fun watchIosStopPipe(
         // 1: the report was saved, 2: it couldn't be.
         onCrash()
         val saved = runCatching { java.io.FileInputStream(descriptor).read() }.getOrDefault(-1) == 1
-        AlertDialog
-            .Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("$name stopped")
-            .setMessage(
-                "Something went wrong in the game. Your progress up to its last save is kept." +
-                    if (saved) " A report was saved in Download/Game Bridge/logs." else "",
-            ).setCancelable(false)
-            .setPositiveButton("OK") { _, _ ->
-                activity.finishAndRemoveTask()
-                android.os.Process.killProcess(android.os.Process.myPid())
-            }.show()
+        val live = currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        if (live != null) {
+            AlertDialog
+                .Builder(live, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("$name stopped")
+                .setMessage(
+                    "Something went wrong in the game. Your progress up to its last save is kept." +
+                        if (saved) " A report was saved in Download/Game Bridge/logs." else "",
+                ).setCancelable(false)
+                .setPositiveButton("OK") { _, _ ->
+                    live.finishAndRemoveTask()
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }.show()
+        } else {
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
         0
     }
     return pipe

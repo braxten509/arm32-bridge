@@ -12,7 +12,7 @@
 //! internal geometry/orientation/launch-image helpers, Objective-C methods, and `register`.
 
 use super::state::{send_rect, view_state};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use super::view::{send_point, send_transform};
@@ -71,6 +71,13 @@ const ORIENTATION_LANDSCAPE_LEFT: isize = 4;
 static MAIN_SCREEN: OnceLock<Id> = OnceLock::new();
 /// The way a program asked the interface to face since it started; 0 is the way it started.
 static TURNED: AtomicIsize = AtomicIsize::new(0);
+/// Whether the phone itself is in dark mode (used when `Info.plist` does not lock a look).
+static SYSTEM_DARK: AtomicBool = AtomicBool::new(false);
+
+/// Updates whether the phone itself is in dark mode, returning whether the value changed.
+pub fn set_system_dark(dark: bool) -> bool {
+    SYSTEM_DARK.swap(dark, Ordering::Relaxed) != dark
+}
 
 /// Interface orientation and supported-orientations bitmask derived from `Info.plist`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,14 +172,17 @@ pub(super) fn register() {
     );
 }
 
-/// Whether a program made for iOS 13 or newer asks for the dark look all the time.
+/// Whether a program made for iOS 13 or newer should draw in the dark look right now.
 pub(crate) fn wants_dark() -> bool {
     const FIRST_WITH_LOOKS: u32 = 13;
-    static WANTS: OnceLock<bool> = OnceLock::new();
-    *WANTS.get_or_init(|| {
-        plist_text(app_info(), "UIUserInterfaceStyle") == Some("Dark")
-            && sdk_of_app().is_none_or(|major| major >= FIRST_WITH_LOOKS)
-    })
+    if sdk_of_app().is_some_and(|major| major < FIRST_WITH_LOOKS) {
+        return false;
+    }
+    match plist_text(app_info(), "UIUserInterfaceStyle") {
+        Some("Dark") => true,
+        Some("Light") => false,
+        _ => SYSTEM_DARK.load(Ordering::Relaxed),
+    }
 }
 
 pub(super) fn legacy_screen(info: Option<&plist::Value>) -> bool {

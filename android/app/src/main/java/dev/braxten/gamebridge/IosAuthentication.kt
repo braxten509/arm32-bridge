@@ -36,7 +36,7 @@ internal class IosAuthentication(
 ) : PhoneService {
     override val name = "authentication"
 
-    private val activity = screen.activity
+    private val activity get() = screen.activity
 
     private val sealed = IosSealedKeys(screen.gameId)
 
@@ -64,6 +64,11 @@ internal class IosAuthentication(
             "seal" -> seal(request, words.firstOrNull().orEmpty(), bytes ?: ByteArray(0))
             "cancel" -> prompts.remove(words.firstOrNull())?.cancel()
         }
+    }
+
+    override fun detachForRebuild() {
+        prompts.values.toList().forEach(CancellationSignal::cancel)
+        prompts.clear()
     }
 
     override fun stop() {

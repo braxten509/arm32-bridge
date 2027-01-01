@@ -9,6 +9,9 @@
 package dev.braxten.gamebridge
 
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +22,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -50,6 +54,9 @@ open class IosGameActivity :
         /** The newest game screen of this process. */
         private var latest: IosGameActivity? = null
 
+        /** The pipe the "game stopped" byte comes down, kept process-wide across rebuilds. */
+        private var stopPipe: ParcelFileDescriptor? = null
+
         /** Another game needs the room (IosPlaceNews.kt): the game saves and its process ends. */
         fun endForRoom() {
             latest?.endWhileUnseen()
@@ -61,16 +68,18 @@ open class IosGameActivity :
         IosAudioSession(
             this,
             { began, resume ->
-                nativeAudioInterruption(began, resume)
-                video.mute(began)
+                if (started) nativeAudioInterruption(began, resume)
+                if (videoCreated) video.mute(began)
             },
-            ::nativeAudioRoute,
+            { kind, device, reason -> if (started) nativeAudioRoute(kind, device, reason) },
         )
     }
     private lateinit var root: FrameLayout
 
     /** The game's video, over the game and under its pictures. */
+    private var videoCreated = false
     private val video: IosVideo by lazy {
+        videoCreated = true
         IosVideo(this, audioSession, root, { pictures.bringToFront() }, videoNews)
     }
     private val printing by lazy { IosPrinting(this) }
@@ -100,14 +109,15 @@ open class IosGameActivity :
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val confirmFocus = Runnable { sendLifecycle() }
+    private var pendingSurface: SurfaceHolder? = null
+    private var pendingWidth = 0
+    private var pendingHeight = 0
     private var switching = false
     private val memoryWatch = IosMemoryWatch(this, mainHandler) { warnMemory() }
 
     /** True once the crash-report pipe has fired so closing after a crash never triggers auto-offline. */
     private var crashed = false
 
-    /** The pipe the "game stopped" byte comes down, kept so it stays open. */
-    private var stopPipe: ParcelFileDescriptor? = null
     private lateinit var screenRules: IphoneScreen.Rules
 
     /** How the screen was asked to face when the game started. */
@@ -146,10 +156,10 @@ open class IosGameActivity :
         root.addView(view)
         pictures =
             IosPicturesView(this).apply {
-                onUp = { nativePicturesUp(it) }
-                liveFrame = { scene, time, into -> nativeLiveFrame(scene, time, into) }
-                liveRelease = { nativeLiveRelease(it) }
-                animationLead = { nativeAnimationLead(it) }
+                onUp = { viewId, number -> if (started) nativePicturesUp(viewId, number) }
+                liveFrame = { scene, time, into -> if (started) nativeLiveFrame(scene, time, into) else -1 }
+                liveRelease = { if (started) nativeLiveRelease(it) }
+                animationLead = { if (started) nativeAnimationLead(it) }
             }
         root.addView(pictures)
         phoneViews = IosPhoneViews(this, pictures, root)
@@ -192,12 +202,35 @@ open class IosGameActivity :
             it.hide(WindowInsets.Type.systemBars())
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        if (started) {
+            appFolder(intent)?.let { app ->
+                val owner = ownerFolder(File(app))
+                phoneViews?.rebind(iosGameId(owner))
+                nameCard(File(app), iosGameName(this, File(app)))
+            }
+            rebindPhoneServices(resumed)
+            nativeSetScreenRate(topScreenRate())
+            sendConfiguration(notify = true)
+            nativeAccessibility(iosAccessibilitySwitches(this))
+            nativeRebindActivity(pictures.viewId)
+        }
     }
 
     private val photos =
         IosPhotoPicker(this, { iosGameId(File(appFolder(intent).orEmpty())) }) { token, files ->
-            nativeMediaPicked(token, files)
+            if (started) nativeMediaPicked(token, files)
         }
+
+    /** Runs [work] on the UI thread against whichever game activity is current when it executes. */
+    private fun onCurrentUi(
+        onGone: (() -> Unit)? = null,
+        work: IosGameActivity.() -> Unit,
+    ) {
+        mainHandler.post {
+            val current = latest?.takeIf { !it.isFinishing && !it.isDestroyed }
+            if (current != null) current.work() else onGone?.invoke()
+        }
+    }
 
     /** Called by the game (any thread): the player is to choose pictures or videos. */
     @Suppress("unused")
@@ -206,7 +239,9 @@ open class IosGameActivity :
         kinds: String,
         limit: Int,
     ) {
-        runOnUiThread { photos.open(token, kinds, limit) }
+        onCurrentUi(onGone = { if (started) nativeMediaPicked(token, "") }) {
+            photos.open(token, kinds, limit)
+        }
     }
 
     override fun onActivityResult(
@@ -214,7 +249,7 @@ open class IosGameActivity :
         result: Int,
         data: android.content.Intent?,
     ) {
-        if (!photos.chosen(request, result, data)) super.onActivityResult(request, result, data)
+        if (!started || !photos.chosen(request, result, data)) super.onActivityResult(request, result, data)
     }
 
     override fun onRequestPermissionsResult(
@@ -222,7 +257,9 @@ open class IosGameActivity :
         permissions: Array<out String>,
         results: IntArray,
     ) {
-        if (phoneViews?.answered(request) != true) super.onRequestPermissionsResult(request, permissions, results)
+        if (!started || phoneViews?.answered(request) != true) {
+            super.onRequestPermissionsResult(request, permissions, results)
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -245,7 +282,7 @@ open class IosGameActivity :
         if (started || intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) return false
         val app = appFolder(intent) ?: return false
         val place = IosPlaces.elsewhere(this, app) ?: return false
-        startActivity(IphoneGames.intent(this, File(app), IosPlaces.activityClass(place)))
+        startIosActivity(this, IphoneGames.intent(this, File(app), IosPlaces.activityClass(place)))
         finishAndRemoveTask()
         return true
     }
@@ -268,11 +305,76 @@ open class IosGameActivity :
             switching = true
             nativePrepareShutdown()
             endWhenSettled(SystemClock.elapsedRealtime() + 10_000) {
-                startActivity(intent)
+                startIosActivity(this, intent)
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
         }
         return true
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        useTopScreenRate()
+        if (started) {
+            nativeSetScreenRate(topScreenRate())
+            sendConfiguration(notify = true, config = newConfig)
+            nativeAccessibility(iosAccessibilitySwitches(this))
+        } else {
+            tryStartPending(newConfig)
+        }
+    }
+
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (!started) tryStartPending(newConfig)
+    }
+
+    private fun screenCannotTurn(config: Configuration = resources.configuration): Boolean {
+        val desktop =
+            (config.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_DESK ||
+                packageManager.hasSystemFeature(PackageManager.FEATURE_PC)
+        return IphoneScreen.cannotTurn(
+            isInMultiWindowMode,
+            desktop,
+            config.smallestScreenWidthDp,
+            Build.VERSION.SDK_INT,
+        )
+    }
+
+    private fun tryStartPending(config: Configuration = resources.configuration) {
+        val holder = pendingSurface ?: return
+        if (!started &&
+            holder.surface.isValid &&
+            screenRules.surfaceReady(pendingWidth, pendingHeight, screenCannotTurn(config))
+        ) {
+            startGame(holder, pendingWidth, pendingHeight)
+        }
+    }
+
+    /** Sends dark mode, Dynamic Type size, RTL direction, and system languages to the iOS runtime. */
+    private fun sendConfiguration(
+        notify: Boolean,
+        config: Configuration = resources.configuration,
+    ) {
+        val dark = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val category = IphoneScreen.contentSizeCategory(config.fontScale)
+        val rightToLeft = config.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val locales = config.locales
+        val languages =
+            (0 until locales.size()).joinToString(",") { index -> locales[index].toLanguageTag() }
+        val localeId = if (locales.isEmpty) "" else locales[0].toLanguageTag()
+        nativeConfiguration(dark, category, rightToLeft, languages, localeId, notify)
+    }
+
+    private fun reportConnectivity(transport: Int) {
+        if (started) nativeConnectivity(transport)
+    }
+
+    private fun reportNetworkModeChanged() {
+        if (started) nativeNetworkModeChanged()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {}
@@ -293,7 +395,18 @@ open class IosGameActivity :
             syncSensors()
             return
         }
-        if (!screenRules.surfaceReady(width, height)) return
+        pendingSurface = holder
+        pendingWidth = width
+        pendingHeight = height
+        tryStartPending()
+    }
+
+    private fun startGame(
+        holder: SurfaceHolder,
+        width: Int,
+        height: Int,
+    ) {
+        if (started || !holder.surface.isValid) return
         val app = appFolder(intent) ?: return finish()
         val home = homeFolder(File(app)).path
         val owner = ownerFolder(File(app))
@@ -311,6 +424,7 @@ open class IosGameActivity :
         )
         NewestVersion.refresh(filesDir, iosGameId(owner))
         nativeSetScreenRate(topScreenRate())
+        sendConfiguration(notify = false)
         nativeAccessibility(iosAccessibilitySwitches(this))
         sensors?.let {
             nativeSetSensors(
@@ -328,37 +442,54 @@ open class IosGameActivity :
             IosNetwork(
                 applicationContext,
                 File(ownerHome, "gamebridge-offline"),
-                ::nativeConnectivity,
-                ::nativeNetworkModeChanged,
+                { transport -> latest?.reportConnectivity(transport) },
+                { latest?.reportNetworkModeChanged() },
             )
         nativeConnectivity(gameNetwork.current())
         // Not before now: the sound's news goes to the engine, which was only just loaded.
         if (resumed) audioSession.startWatching()
-        if (!nativeStart(holder.surface, app, home, width, height, visibleScreen === this && hasWindowFocus())) {
+        if (!nativeStart(
+                holder.surface,
+                app,
+                home,
+                width,
+                height,
+                visibleScreen === this && hasWindowFocus(),
+                pictures.viewId,
+            )
+        ) {
             // The next game may need the other engine, and must not find anything of this one.
             finishAndRemoveTask()
             finishGameProcess()
             return
         }
         startedApp = app
+        pendingSurface = null
         nameCard(File(app), name)
         network = gameNetwork.also { it.start() }
         if (visibleScreen !== this) nativeLifecycle(false, false)
         syncSensors()
         stopPipe =
-            watchIosStopPipe(this, name, nativeNoticeFd()) {
-                crashed = true
-                video.close()
+            watchIosStopPipe({ latest }, name, nativeNoticeFd()) {
+                latest?.crashed = true
+                latest?.let { if (it.videoCreated) it.video.close() }
             }
     }
 
     /** Swiping the game away gives it a chance to finish saving before the process exits. */
     override fun onDestroy() {
         screens--
+        mainHandler.removeCallbacks(confirmFocus)
+        pendingSurface = null
         sensors?.stop()
-        phoneViews?.close()
-        if (screens > 0) controllers?.stop() else controllers?.close()
+        phoneViews?.close(rebuilding = !isFinishing)
+        if (videoCreated) video.close()
+        if (started && isFinishing) photos.cancelAll()
+        if (started) {
+            if (isFinishing && screens == 0) controllers?.close() else controllers?.stop()
+        }
         if (::vibration.isInitialized) vibration.close()
+        if (latest === this) latest = null
         super.onDestroy()
         if (isFinishing && started && screens == 0 && !switching && !crashed) {
             nativePrepareShutdown()
@@ -402,6 +533,7 @@ open class IosGameActivity :
 
     override fun onStop() {
         mainHandler.removeCallbacks(confirmFocus)
+        if (started) controllers?.releaseHeld()
         memoryWatch.stop()
         if (visibleScreen === this) {
             visibleScreen = null
@@ -418,7 +550,11 @@ open class IosGameActivity :
     }
 
     private fun sendLifecycle() {
-        if (started && visibleScreen === this && !switching && !crashed) nativeLifecycle(true, hasWindowFocus())
+        if (started && visibleScreen === this && !switching && !crashed) {
+            val focused = hasWindowFocus()
+            if (!focused) controllers?.releaseHeld()
+            nativeLifecycle(true, focused)
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -443,9 +579,9 @@ open class IosGameActivity :
         resumed = false
         syncSensors()
         super.onPause()
-        if (started) video.leave()
+        if (started && videoCreated) video.leave()
         phoneViews?.leave()
-        audioSession.stopWatching()
+        if (started) audioSession.stopWatching()
     }
 
     override fun onResume() {
@@ -455,7 +591,7 @@ open class IosGameActivity :
         if (started) nativeAccessibility(iosAccessibilitySwitches(this))
         syncSensors()
         if (started) audioSession.startWatching()
-        if (started) video.comeBack()
+        if (started && videoCreated) video.comeBack()
         phoneViews?.comeBack()
     }
 
@@ -477,15 +613,21 @@ open class IosGameActivity :
             override fun joined(
                 device: InputDevice,
                 vibrates: Boolean,
-            ) = nativeControllerJoined(device.id, device.name, device.vendorId, device.productId, vibrates)
+            ) {
+                if (started) nativeControllerJoined(device.id, device.name, device.vendorId, device.productId, vibrates)
+            }
 
-            override fun left(device: Int) = nativeControllerLeft(device)
+            override fun left(device: Int) {
+                if (started) nativeControllerLeft(device)
+            }
 
             override fun moved(
                 device: Int,
                 axes: FloatArray,
                 buttons: Int,
-            ) = nativeControllerMoved(device, axes, buttons)
+            ) {
+                if (started) nativeControllerMoved(device, axes, buttons)
+            }
         }
 
     // Before anything on screen sees them, so a controller never moves Android's own focus or goes back.
@@ -506,6 +648,7 @@ open class IosGameActivity :
             super.dispatchGenericMotionEvent(event)
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (pendingSurface === holder) pendingSurface = null
         // Android needs the drawing surface back even if the game is still visible.
         if (started && !away) {
             away = true
@@ -525,16 +668,16 @@ open class IosGameActivity :
     /** A program asked for the screen to face this way: 1 to 4 as iOS counts, 0 to stay put, -1 as launched. */
     @Suppress("unused")
     fun turnScreen(orientation: Int) {
-        runOnUiThread { requestedOrientation = iosOrientationFor(orientation, launchOrientation) }
+        onCurrentUi { requestedOrientation = iosOrientationFor(orientation, launchOrientation) }
     }
 
     /** Called by the game (any thread): have Android's screen reader announce words. */
     @Suppress("unused")
-    fun announce(words: String) = runOnUiThread { announceIosWords(root, words) }
+    fun announce(words: String) = onCurrentUi { announceIosWords(root, words) }
 
     /** Called by the game (any thread): the icon of a mouse pointer (IosMouse.showIosPointer). */
     @Suppress("unused")
-    fun pointerLooks(icon: Int) = runOnUiThread { showIosPointer(root, icon) }
+    fun pointerLooks(icon: Int) = onCurrentUi { showIosPointer(root, icon) }
 
     /** Called by the game (any thread): show a video file over the game. */
     @Suppress("unused")
@@ -543,17 +686,26 @@ open class IosGameActivity :
         token: Long,
         milliseconds: Long,
     ) {
-        runOnUiThread { video.play(path, token, milliseconds) }
+        onCurrentUi { video.play(path, token, milliseconds) }
     }
 
     /** Called by the game (any thread): the UIKit pictures to draw (IosPicturesView.show). */
     @Suppress("unused")
     fun showPictures(
         list: String,
+        viewId: Long,
         number: Long,
     ) {
         val sent = System.nanoTime()
-        runOnUiThread { pictures.show(list, number, sent) }
+        onCurrentUi(
+            onGone = { IosPictureList.liveScene(list)?.let { if (started) nativeLiveRelease(it) } },
+        ) {
+            if (pictures.viewId == viewId) {
+                pictures.show(list, number, sent)
+            } else {
+                IosPictureList.liveScene(list)?.let { if (started) nativeLiveRelease(it) }
+            }
+        }
     }
 
     /** Called by the game (any thread): something to do for one of its web pages (IosWebPages.command). */
@@ -562,18 +714,18 @@ open class IosGameActivity :
         token: Long,
         command: String,
         words: String,
-    ) = runOnUiThread { phoneViews?.webPage(token, command, words) }
+    ) = onCurrentUi { phoneViews?.webPage(token, command, words) }
 
     /** Called by the game (any thread): something to do for its camera (IosCamera.command). */
     @Suppress("unused")
     fun camera(
         command: String,
         words: String,
-    ) = runOnUiThread { phoneViews?.camera(command, words) }
+    ) = onCurrentUi { phoneViews?.camera(command, words) }
 
     /** Called by the game (any thread): it started (true) or stopped (false) editing text. */
     @Suppress("unused")
-    fun showKeyboard(up: Boolean) = runOnUiThread { keyboard.show(up) }
+    fun showKeyboard(up: Boolean) = onCurrentUi { keyboard.show(up) }
 
     /** Called by the game (any thread): what a device does from now on (IosVibration.feel). */
     @Suppress("unused")
@@ -583,7 +735,10 @@ open class IosGameActivity :
         tapSharpness: Float,
         buzz: Float,
         milliseconds: Int,
-    ) = vibration.feel(device, tap, tapSharpness, buzz, milliseconds)
+    ) {
+        val target = latest?.takeIf { !it.isDestroyed } ?: this
+        if (target::vibration.isInitialized) target.vibration.feel(device, tap, tapSharpness, buzz, milliseconds)
+    }
 
     /** Called by the game (any thread): a step of a print job (IosPrinting.step). */
     @Suppress("unused")
@@ -593,19 +748,19 @@ open class IosGameActivity :
         layout: Long,
         text: String,
         value: Int,
-    ) = runOnUiThread { printing.step(step, number, layout, text, value) }
+    ) = onCurrentUi { printing.step(step, number, layout, text, value) }
 
     /** Called by the game (any thread): hold the video where it is. */
     @Suppress("unused")
-    fun pauseVideo(token: Long) = runOnUiThread { video.hold(token, true) }
+    fun pauseVideo(token: Long) = onCurrentUi { video.hold(token, true) }
 
     /** Called by the game (any thread): go on from where it was held. */
     @Suppress("unused")
-    fun resumeVideo(token: Long) = runOnUiThread { video.hold(token, false) }
+    fun resumeVideo(token: Long) = onCurrentUi { video.hold(token, false) }
 
     /** Called by the game (any thread): take the video off the screen. */
     @Suppress("unused")
-    fun stopVideo(token: Long) = runOnUiThread { video.stop(token) }
+    fun stopVideo(token: Long) = onCurrentUi { video.stop(token) }
 
     @Suppress("unused")
     fun seekVideo(
@@ -613,7 +768,9 @@ open class IosGameActivity :
         number: Long,
         milliseconds: Long,
     ) {
-        runOnUiThread { video.seek(token, number, milliseconds) }
+        onCurrentUi(onGone = { if (started) videoNews.seekFinished(token, number, false) }) {
+            video.seek(token, number, milliseconds)
+        }
     }
 
     /** Called by the game (any thread): how loud its video is, 0 to 1. */
@@ -622,7 +779,7 @@ open class IosGameActivity :
         token: Long,
         volume: Float,
     ) {
-        runOnUiThread { video.loudness(token, volume) }
+        onCurrentUi { video.loudness(token, volume) }
     }
 
     /** Called by the iOS offline layer only while internet access is on to fetch a live HTTP/HTTPS request. */
@@ -695,6 +852,7 @@ open class IosGameActivity :
         width: Int,
         height: Int,
         focused: Boolean,
+        picturesViewId: Long,
     ): Boolean
 
     private external fun nativeTouch(
@@ -807,7 +965,10 @@ open class IosGameActivity :
         timestamp: Double,
     )
 
-    private external fun nativePicturesUp(number: Long)
+    private external fun nativePicturesUp(
+        viewId: Long,
+        number: Long,
+    )
 
     private external fun nativeLiveFrame(
         scene: Long,
@@ -823,5 +984,16 @@ open class IosGameActivity :
         surface: android.view.Surface,
         width: Int,
         height: Int,
+    )
+
+    private external fun nativeRebindActivity(picturesViewId: Long)
+
+    private external fun nativeConfiguration(
+        dark: Boolean,
+        contentSizeCategory: Int,
+        rightToLeft: Boolean,
+        languages: String,
+        localeId: String,
+        notify: Boolean,
     )
 }

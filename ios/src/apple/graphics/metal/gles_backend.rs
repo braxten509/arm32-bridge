@@ -171,6 +171,8 @@ pub(super) struct GlesState {
     pub present_sampler_uniform: i32,
     pub present_encode_uniform: i32,
     pub present_vao: u32,
+    /// Metadata of the last presented drawable texture, reused on surface replacement without copying.
+    pub last_presented: Option<PresentRequest>,
 }
 
 impl GlesState {
@@ -230,6 +232,7 @@ impl GlesState {
             present_sampler_uniform: -1,
             present_encode_uniform: -1,
             present_vao: 0,
+            last_presented: None,
         };
         if let Some(_guard) = EglContextGuard::enter(&state) {
             unsafe {
@@ -315,6 +318,30 @@ impl GlesBackend {
 
     pub(super) fn compile_pool(&self) -> &CompilePool {
         &self.compile_pool
+    }
+
+    /// Returns the GLES texture handle of the last presented Metal drawable, if any.
+    pub(super) fn last_presented_texture(&self) -> Option<u64> {
+        let guard = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .and_then(|state| state.last_presented)
+            .map(|request| request.texture_handle)
+    }
+
+    /// Re-presents the last presented Metal texture to the current window without copying per frame.
+    pub(super) fn replay_last_frame(&self, expected_generation: u64) -> gles_present::ReplayAttempt {
+        let mut guard = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return gles_present::ReplayAttempt::NotDrawn(eagl::ReplayOutcome::Failed);
+        };
+        let Some(request) = state.last_presented else {
+            return gles_present::ReplayAttempt::NotDrawn(eagl::ReplayOutcome::Failed);
+        };
+        let Some(_guard) = EglContextGuard::enter(state) else {
+            return gles_present::ReplayAttempt::NotDrawn(eagl::ReplayOutcome::Failed);
+        };
+        gles_present::replay_drawable_texture(state, &request, expected_generation)
     }
 
     pub(super) fn compile_info(&self) -> CompileInfo {
@@ -528,6 +555,12 @@ impl MetalBackend for GlesBackend {
 
     fn destroy_texture(&self, handle: u64) {
         self.with_state(|state| {
+            if state
+                .last_presented
+                .is_some_and(|request| request.texture_handle == handle)
+            {
+                state.last_presented = None;
+            }
             let guard = EglContextGuard::enter(state);
             if guard.is_some() {
                 give_back_stencils(state, handle);

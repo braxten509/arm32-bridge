@@ -61,6 +61,7 @@ fn deliver(what: Mouse, screen: Point, modifiers: usize) {
     let view = hit_test(window, point);
     match what {
         Mouse::Gone => {
+            band::finish();
             hover::left();
             pointing::leave();
             tool_tips::left();
@@ -85,6 +86,15 @@ fn deliver(what: Mouse, screen: Point, modifiers: usize) {
             pointing::moved(view, point, modifiers);
         }
     }
+}
+
+/// Releases any active mouse drag, hover, pointer interaction, and tooltip on focus loss.
+#[cfg(target_os = "android")]
+pub fn cancel_all() {
+    band::finish();
+    hover::left();
+    pointing::leave();
+    tool_tips::left();
 }
 
 fn forget(object: Id) {

@@ -35,7 +35,7 @@ internal class IosMotion(
     override val open = setOf("has", "countstop", "detectstop", "pressurestop")
 
     private val handler = Handler(Looper.getMainLooper())
-    private val sensors = screen.activity.getSystemService(SensorManager::class.java)
+    private val sensors = screen.appContext.getSystemService(SensorManager::class.java)
 
     private fun sensor(what: String): Sensor? =
         sensors?.getDefaultSensor(
@@ -46,7 +46,7 @@ internal class IosMotion(
             },
         )
 
-    private val starts = Settings.Global.getInt(screen.activity.contentResolver, Settings.Global.BOOT_COUNT, 0)
+    private val starts = Settings.Global.getInt(screen.appContext.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     /** The total, the clock's time and the time since the phone started when it was counted, and which start. */
     private fun countWords(event: SensorEvent): List<String> {

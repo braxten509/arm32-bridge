@@ -10,7 +10,7 @@
 
 use jni_sys::*;
 
-use super::android::{call_activity, current_java_environment};
+use super::android::{call_activity_on, current_java_activity};
 use super::java_text::java_units;
 use crate::apple::services::phone_services::{self, Link};
 
@@ -88,9 +88,10 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosServiceNatives_available
 
 fn ask(service: &str, command: &str, words: &str, bytes: Option<&[u8]>, request: u64) -> bool {
     unsafe {
-        let Some((environment, _)) = current_java_environment() else {
+        let Some(java) = current_java_activity() else {
             return false;
         };
+        let environment = java.environment;
         let Some(texts) = java_texts(environment, [service, command, words]) else {
             return false;
         };
@@ -101,7 +102,8 @@ fn ask(service: &str, command: &str, words: &str, bytes: Option<&[u8]>, request:
             }
             made => made.flatten().unwrap_or(std::ptr::null_mut()),
         };
-        let done = call_activity(
+        let done = call_activity_on(
+            &java,
             c"phoneService",
             c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BJ)V",
             &[
@@ -122,7 +124,8 @@ fn ask_now(service: &str, command: &str, words: &str) -> Option<String> {
     let name = c"phoneServiceNow";
     let signature = c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
     unsafe {
-        let (environment, activity) = current_java_environment()?;
+        let java = current_java_activity()?;
+        let (environment, activity) = (java.environment, java.activity);
         let functions = &**environment;
         let class = (functions.GetObjectClass.unwrap())(environment, activity);
         let method = (functions.GetMethodID.unwrap())(environment, class, name.as_ptr(), signature.as_ptr());

@@ -5,7 +5,9 @@
 //!
 //! Main parts, in order: `register`, comparing before and after, telling one object, and registrations.
 
-use super::collection::{object_of, same, Set, ACTIVE, CONTRAST, GAMUT, LEVEL, STYLE};
+use std::collections::HashSet;
+
+use super::collection::{object_of, same, Set, ACTIVE, CATEGORY, CONTRAST, DIRECTION, GAMUT, LEVEL, STYLE, WEIGHT};
 use super::inherited::{below, has_overrides, set_for, Look, OWNERS};
 use super::kinds;
 use crate::apple::core_data::collections;
@@ -65,12 +67,21 @@ pub(in crate::apple::screens) struct Before(Vec<(Id, Set)>);
 
 /// What everything an object reaches has now, to compare with after a change.
 pub(in crate::apple::screens) fn remember(object: Id) -> Before {
-    let objects = below(object).into_iter();
-    Before(
-        objects
-            .map(|object| (counted::retain(object), set_for(object)))
-            .collect(),
-    )
+    remember_many(&[object])
+}
+
+/// What everything reachable from `roots` has now, deduplicated across roots.
+pub(super) fn remember_many(roots: &[Id]) -> Before {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for &root in roots {
+        for object in below(root) {
+            if seen.insert(object) {
+                entries.push((counted::retain(object), set_for(object)));
+            }
+        }
+    }
+    Before(entries)
 }
 
 /// Tells all whose traits are others now, from the outside in.
@@ -106,6 +117,13 @@ fn tell_one(object: Id, old: Set, new: Set) {
         runtime::send(object, "setNeedsDisplay", &[]);
         runtime::send(object, "setNeedsLayout", &[]);
         tell(object, "_colorsMayHaveChanged", &[]);
+    } else if is_view
+        && [CATEGORY, DIRECTION, WEIGHT]
+            .iter()
+            .any(|&index| old.traits[index] != new.traits[index])
+    {
+        runtime::send(object, "setNeedsDisplay", &[]);
+        runtime::send(object, "setNeedsLayout", &[]);
     }
     runtime::send(object, "traitCollectionDidChange:", &[last]);
     tell(object, "_traitsDidChangeFromCollection:", &[last]);

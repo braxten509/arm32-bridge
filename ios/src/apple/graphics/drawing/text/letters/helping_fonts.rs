@@ -102,17 +102,16 @@ fn search(asked: Asked) -> Option<LoadedFace> {
 
 /// Which shapes of Chinese letters the player is used to: an iPhone set to another language shows the simplified ones.
 fn eastern_wanted() -> &'static str {
-    let first = language_preferences()
-        .iter()
-        .find_map(|language| match language.get(..2) {
-            Some("ja") => Some("ja"),
-            Some("ko") => Some("ko"),
-            Some("zh") => Some(match language.as_str() {
-                name if ["Hant", "TW", "HK", "MO"].iter().any(|mark| name.contains(mark)) => "zh-Hant",
-                _ => "zh-Hans",
-            }),
-            _ => None,
-        });
+    let preferences = language_preferences();
+    let first = preferences.iter().find_map(|language| match language.get(..2) {
+        Some("ja") => Some("ja"),
+        Some("ko") => Some("ko"),
+        Some("zh") => Some(match language.as_str() {
+            name if ["Hant", "TW", "HK", "MO"].iter().any(|mark| name.contains(mark)) => "zh-Hant",
+            _ => "zh-Hans",
+        }),
+        _ => None,
+    });
     first.unwrap_or("zh-Hans")
 }
 

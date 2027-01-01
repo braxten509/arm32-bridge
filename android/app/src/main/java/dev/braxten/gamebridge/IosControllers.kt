@@ -42,6 +42,9 @@ class IosControllers(
         private const val RIGHT_TRIGGER = 7
         private const val AXIS_COUNT = 8
 
+        /** Device IDs already announced to the running game, kept across activity rebuilds. */
+        private val knownPads = mutableSetOf<Int>()
+
         /** The buttons, in the order of their bits (phone_input.rs has the same order). */
         private val BUTTONS =
             intArrayOf(
@@ -99,15 +102,12 @@ class IosControllers(
         listening = true
         manager.registerInputDeviceListener(this, Handler(Looper.getMainLooper()))
         val there = manager.inputDeviceIds.toSet()
-        pads.keys.filter { it !in there }.forEach(::onInputDeviceRemoved)
+        (pads.keys + knownPads).filter { it !in there }.forEach(::onInputDeviceRemoved)
         there.forEach(::onInputDeviceAdded)
     }
 
-    /** The game is not on screen: everything held is let go, and nothing more is heard. */
-    fun stop() {
-        if (!listening) return
-        listening = false
-        manager.unregisterInputDeviceListener(this)
+    /** Releases every held button, trigger, direction pad, and stick while keeping listeners active. */
+    fun releaseHeld() {
         for ((id, pad) in pads) {
             pad.axes.fill(0f)
             pad.buttons = 0
@@ -116,21 +116,33 @@ class IosControllers(
         }
     }
 
+    /** The game is not on screen: everything held is let go, and nothing more is heard. */
+    fun stop() {
+        if (!listening) return
+        listening = false
+        manager.unregisterInputDeviceListener(this)
+        releaseHeld()
+    }
+
     /** The game's last screen closes: a new one tells of the controllers again. */
     fun close() {
         stop()
-        pads.keys.toList().forEach(::onInputDeviceRemoved)
+        (pads.keys + knownPads).toList().forEach(::onInputDeviceRemoved)
     }
 
     override fun onInputDeviceAdded(id: Int) {
         val device = manager.getInputDevice(id) ?: return
         if (id in pads || !isController(device)) return
         pads[id] = Pad(device)
-        listener.joined(device, device.vibratorManager.vibratorIds.isNotEmpty())
+        if (knownPads.add(id)) {
+            listener.joined(device, device.vibratorManager.vibratorIds.isNotEmpty())
+        }
     }
 
     override fun onInputDeviceRemoved(id: Int) {
-        if (pads.remove(id) != null) listener.left(id)
+        val removedPad = pads.remove(id) != null
+        val removedKnown = knownPads.remove(id)
+        if (removedPad || removedKnown) listener.left(id)
     }
 
     /** Android changed what it knows of a device, which may only now show itself as a controller. */

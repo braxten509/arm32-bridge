@@ -13,8 +13,23 @@ use super::backend::PresentRequest;
 use super::gles_backend::GlesState;
 use super::gles_compute::{GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT};
 use super::gles_symbols::{EGL_HEIGHT, EGL_WIDTH, GL_TEXTURE_TWO_DIMENSIONAL};
-use crate::apple::graphics::eagl::{self, eglMakeCurrent, eglQuerySurface, eglSwapBuffers};
+use crate::apple::graphics::eagl::{self, eglMakeCurrent, eglQuerySurface, eglSwapBuffers, ReplayOutcome};
 use crate::apple::graphics::opengl::{self, Enum};
+
+/// Whether a Metal replay issued GLES draw commands sampling the texture, plus its swap outcome.
+#[derive(Clone, Copy)]
+pub(super) enum ReplayAttempt {
+    NotDrawn(ReplayOutcome),
+    Drawn(ReplayOutcome),
+}
+
+impl ReplayAttempt {
+    pub(super) fn outcome(self) -> ReplayOutcome {
+        match self {
+            Self::NotDrawn(outcome) | Self::Drawn(outcome) => outcome,
+        }
+    }
+}
 
 const PRESENT_VERTEX_SHADER: &[u8] = b"#version 300 es\n\
 uniform vec4 u_turn;\n\
@@ -60,58 +75,11 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
     let window = lease.as_ref().map_or(0, |lease| lease.surface);
 
     if window != 0 {
-        let ok = unsafe { eglMakeCurrent(state.egl.display, window, window, state.context) };
-        if ok != 0 {
-            unsafe {
-                let (mut window_width, mut window_height) = (0, 0);
-                eglQuerySurface(state.egl.display, window, EGL_WIDTH, &mut window_width);
-                eglQuerySurface(state.egl.display, window, EGL_HEIGHT, &mut window_height);
-                let (x0, y0, x1, y1) = eagl::picture_area(window_width, window_height);
-                opengl::glDisable(opengl::SCISSOR_TEST);
-                opengl::glDisable(opengl::DEPTH_TEST);
-                opengl::glDisable(opengl::STENCIL_TEST);
-                opengl::glDisable(opengl::BLEND);
-                opengl::glDisable(opengl::CULL_FACE);
-                opengl::glDisable(opengl::RASTERIZER_DISCARD);
-                opengl::glColorMask(1, 1, 1, 1);
-                opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, 0);
-                opengl::glClearColor(0.0, 0.0, 0.0, 1.0);
-                opengl::glClear(opengl::COLOR_BUFFER_BIT);
-
-                // A blit would leave an sRGB picture linear, too dark: the shader re-encodes it.
-                if turn.is_some() || srgb {
-                    let rotation = turn.unwrap_or((1.0, 0.0, 0.0, 1.0));
-                    present_quad(state, gl_name, srgb, (x0, y0, x1, y1), rotation);
-                } else {
-                    opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, state.read_fbo);
-                    opengl::glFramebufferTexture2D(
-                        opengl::READ_FRAMEBUFFER,
-                        opengl::COLOR_ATTACHMENT0,
-                        GL_TEXTURE_TWO_DIMENSIONAL,
-                        gl_name,
-                        0,
-                    );
-                    // Flip source Y (height -> 0) because Metal row 0 is the top of the image.
-                    opengl::glBlitFramebuffer(
-                        0,
-                        height,
-                        width,
-                        0,
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        opengl::COLOR_BUFFER_BIT,
-                        opengl::LINEAR,
-                    );
-                    opengl::glColorMask(0, 0, 0, 1);
-                    opengl::glClear(opengl::COLOR_BUFFER_BIT);
-                    opengl::glColorMask(1, 1, 1, 1);
-                    opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
-                }
-                eglSwapBuffers(state.egl.display, window);
-                let offscreen = state.offscreen_surface();
-                let _ = eglMakeCurrent(state.egl.display, offscreen, offscreen, state.context);
+        let attempt = draw_texture_to_window(state, gl_name, srgb, width, height, turn, window);
+        if attempt.outcome() == ReplayOutcome::Replayed {
+            state.last_presented = Some(*request);
+            if let Some(lease) = lease.as_ref() {
+                eagl::record_metal_present(lease);
             }
         }
     } else if !state.egl.has_window {
@@ -130,6 +98,107 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
     }
     drop(lease);
     eagl::finish_metal_frame(frame, width, height);
+}
+
+/// Re-presents a previously presented `CAMetalDrawable` texture onto a replacement or resized window.
+pub(super) fn replay_drawable_texture(
+    state: &mut GlesState,
+    request: &PresentRequest,
+    expected_generation: u64,
+) -> ReplayAttempt {
+    let Some((gl_name, srgb)) = state
+        .textures
+        .get(&request.texture_handle)
+        .map(|texture| (texture.gl_name, texture.srgb))
+    else {
+        return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
+    };
+    let Some(lease) = eagl::window_for_present() else {
+        return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
+    };
+    if !eagl::matches_generation(&lease, expected_generation) {
+        return ReplayAttempt::NotDrawn(ReplayOutcome::AlreadyFresh);
+    }
+    let window = lease.surface;
+    if window == 0 {
+        return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
+    }
+    let width = request.width.max(1) as i32;
+    let height = request.height.max(1) as i32;
+    let turn = eagl::turn_for_picture(eagl::layer_turn(request.layer), (width, height));
+    draw_texture_to_window(state, gl_name, srgb, width, height, turn, window)
+}
+
+fn draw_texture_to_window(
+    state: &mut GlesState,
+    gl_name: u32,
+    srgb: bool,
+    width: i32,
+    height: i32,
+    turn: Option<(f64, f64, f64, f64)>,
+    window: usize,
+) -> ReplayAttempt {
+    let ok = unsafe { eglMakeCurrent(state.egl.display, window, window, state.context) };
+    if ok == 0 {
+        return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
+    }
+    let swapped = unsafe {
+        let (mut window_width, mut window_height) = (0, 0);
+        eglQuerySurface(state.egl.display, window, EGL_WIDTH, &mut window_width);
+        eglQuerySurface(state.egl.display, window, EGL_HEIGHT, &mut window_height);
+        let (x0, y0, x1, y1) = eagl::picture_area(window_width, window_height);
+        opengl::glDisable(opengl::SCISSOR_TEST);
+        opengl::glDisable(opengl::DEPTH_TEST);
+        opengl::glDisable(opengl::STENCIL_TEST);
+        opengl::glDisable(opengl::BLEND);
+        opengl::glDisable(opengl::CULL_FACE);
+        opengl::glDisable(opengl::RASTERIZER_DISCARD);
+        opengl::glColorMask(1, 1, 1, 1);
+        opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, 0);
+        opengl::glClearColor(0.0, 0.0, 0.0, 1.0);
+        opengl::glClear(opengl::COLOR_BUFFER_BIT);
+
+        // A blit would leave an sRGB picture linear, too dark: the shader re-encodes it.
+        if turn.is_some() || srgb {
+            let rotation = turn.unwrap_or((1.0, 0.0, 0.0, 1.0));
+            present_quad(state, gl_name, srgb, (x0, y0, x1, y1), rotation);
+        } else {
+            opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, state.read_fbo);
+            opengl::glFramebufferTexture2D(
+                opengl::READ_FRAMEBUFFER,
+                opengl::COLOR_ATTACHMENT0,
+                GL_TEXTURE_TWO_DIMENSIONAL,
+                gl_name,
+                0,
+            );
+            // Flip source Y (height -> 0) because Metal row 0 is the top of the image.
+            opengl::glBlitFramebuffer(
+                0,
+                height,
+                width,
+                0,
+                x0,
+                y0,
+                x1,
+                y1,
+                opengl::COLOR_BUFFER_BIT,
+                opengl::LINEAR,
+            );
+            opengl::glColorMask(0, 0, 0, 1);
+            opengl::glClear(opengl::COLOR_BUFFER_BIT);
+            opengl::glColorMask(1, 1, 1, 1);
+            opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
+        }
+        let swapped = eglSwapBuffers(state.egl.display, window) != 0;
+        let offscreen = state.offscreen_surface();
+        let _ = eglMakeCurrent(state.egl.display, offscreen, offscreen, state.context);
+        swapped
+    };
+    ReplayAttempt::Drawn(if swapped {
+        ReplayOutcome::Replayed
+    } else {
+        ReplayOutcome::Failed
+    })
 }
 
 fn present_quad(

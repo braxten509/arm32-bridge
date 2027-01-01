@@ -37,7 +37,7 @@ pub(crate) use keyboard::keyboard_height;
 #[cfg(feature = "own_tests")]
 pub(crate) use keyboard::keyboard_settled;
 pub(super) use keyboard::shown_frame;
-pub use keyboard::{keyboard_reaches, set_keyboard_screen};
+pub use keyboard::{keyboard_reaches, rebind_host, set_keyboard_screen};
 
 /// Placeholder text is light grey (`UITextField`'s default colour).
 pub const PLACEHOLDER: [f64; 4] = [0.7, 0.7, 0.7, 1.0];

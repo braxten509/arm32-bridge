@@ -79,15 +79,17 @@ pub(crate) fn detach_window_for_metal() {
     }
 }
 
-/// Replaces the active surface after any ongoing EGL drawing or swap has finished.
-pub(super) fn replace_window(surface: Surface) {
+/// Replaces the active surface after any ongoing EGL drawing or swap has finished, returning the
+/// current present generation recorded under the window lock.
+pub(super) fn replace_window(surface: Surface) -> u64 {
     let mut window = lock_window();
     if surface == 0 {
         super::display::clear_native_window();
     }
+    let generation = super::present::generation_under_window(&window);
     let old = std::mem::replace(&mut window.surface, surface);
     if old == 0 || old == surface {
-        return;
+        return generation;
     }
     forget_waiting_frame();
     if window.main_bound {
@@ -105,4 +107,5 @@ pub(super) fn replace_window(surface: Surface) {
     // EGL can defer freeing a current surface until its owning thread unbinds.
     // No presenter can start work against the old handle after it leaves this slot.
     unsafe { eglDestroySurface(window.display, old) };
+    generation
 }

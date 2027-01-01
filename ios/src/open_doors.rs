@@ -49,6 +49,7 @@ fn open_graphics() {
         scrolling: screens::controls::scrolling,
         fingers_down: screens::touch::fingers_down,
         screen_settled: screens::touch::screen_settled,
+        request_redraw: screens::views::request_redraw,
         shows_video: media::media::shows_video,
         layer_shows_video: media::media::layer_shows_video,
         video_showing: media::media::video_showing,
@@ -115,7 +116,9 @@ fn open_base() {
             crate::apple::services::network::path_monitor::changed(path);
         },
         #[cfg(target_os = "android")]
-        current_java_environment: || unsafe { crate::loader::android::current_java_environment() },
+        current_java_environment: || unsafe {
+            crate::loader::android::current_java_activity().map(crate::loader::android::JavaActivity::into_raw)
+        },
         wait_apart: |wait| translator_link::waiting(wait),
         describe_guest_state: translator_link::describe_guest_state,
         guest_summary: translator_link::summary,

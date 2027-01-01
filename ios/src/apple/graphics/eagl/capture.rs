@@ -25,9 +25,14 @@ const OPAQUE_ALPHA: u8 = 255;
 
 /// Computes the centred, aspect-preserving OpenGL rectangle `(x0, y0, x1, y1)` inside a window.
 pub fn picture_area(window_width: i32, window_height: i32) -> (i32, i32, i32, i32) {
+    let (window_width, window_height) = (window_width.max(1), window_height.max(1));
     let (wide, high, _) = doors::screen_points();
+    let (wide, high) = (wide.max(1.0), high.max(1.0));
     let scale = (window_width as f64 / wide).min(window_height as f64 / high);
-    let (width, height) = ((wide * scale).round() as i32, (high * scale).round() as i32);
+    let (width, height) = (
+        (wide * scale).round().max(1.0) as i32,
+        (high * scale).round().max(1.0) as i32,
+    );
     let (x, y) = ((window_width - width) / 2, (window_height - height) / 2);
     (x, y, x + width, y + height)
 }

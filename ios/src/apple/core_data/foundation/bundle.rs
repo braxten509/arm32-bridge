@@ -514,11 +514,11 @@ extern "C" fn localized_string(this: Id, _: Sel, key: Id, value: Id, table: Id) 
 extern "C" fn preferred_localizations(this: Id, _: Sel) -> Id {
     let offered = language_folders(&bundle_path_of(this));
     let choices = super::bundle_languages::bundle_order(this, &offered, "");
-    language_objects(if choices.is_empty() {
-        language_preferences()
+    if choices.is_empty() {
+        language_objects(&language_preferences())
     } else {
-        &choices
-    })
+        language_objects(&choices)
+    }
 }
 
 extern "C" fn localizations(this: Id, _: Sel) -> Id {
@@ -535,8 +535,10 @@ extern "C" fn preferred_localizations_for(_: Class, _: Sel, offered: Id, prefere
         .into_iter()
         .map(string::get)
         .collect();
+    let default_preferences;
     let wanted = if preferences.is_empty() {
-        language_preferences()
+        default_preferences = language_preferences();
+        &default_preferences
     } else {
         &preferences
     };

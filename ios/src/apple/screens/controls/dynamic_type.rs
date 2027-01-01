@@ -4,12 +4,13 @@
 //! `screens::views` made `UIApplication`. Uses `super::{fonts, text_styles}`, `core_data::string`,
 //! `shared::object`, `apple_objects::runtime`, and `loader::symbols`.
 //!
-//! The device is at Apple's default text size, Large: there is no setting here to change it. A trait collection
-//! may ask for any other.
+//! The device starts at Apple's default text size, Large, and tracks runtime text-size updates
+//! from the phone. A trait collection may still ask for any other.
 //!
 //! Main parts, in order: the category, text style name and weight tables, `register`, the two content
 //! size category functions, the text styles' fonts, and the `UIFont` and `UIApplication` methods.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use super::fonts::{font, font_with_style, system_face_name, system_font_name, BOLD_FONT, SYSTEM_FONT};
@@ -90,18 +91,38 @@ const FONT_WEIGHTS: [(&str, f32, &str); 9] = [
     ("UIFontWeightBlack", 0.62, ".HelveticaNeueInterface-Black"),
 ];
 
-/// The string object of the device's category, the same one its exported symbol holds.
-static PREFERRED_CATEGORY: OnceLock<Id> = OnceLock::new();
+/// The string objects of every category, matching their exported symbols.
+static CATEGORY_OBJECTS: OnceLock<[Id; 13]> = OnceLock::new();
+/// The device's current category index into `CONTENT_SIZE_CATEGORIES` (`1..=12`, default `Large`).
+static DEVICE_CATEGORY: AtomicUsize = AtomicUsize::new(LARGE_CATEGORY);
+
+/// Returns the device's current `UIContentSizeCategory` index (`1..=12`).
+pub fn device_category() -> usize {
+    DEVICE_CATEGORY.load(Ordering::Relaxed)
+}
+
+/// Returns the `NSString` object for the device's current `UIContentSizeCategory`.
+pub fn device_category_object() -> Id {
+    CATEGORY_OBJECTS
+        .get()
+        .map_or(0, |all| all[device_category().min(all.len() - 1)])
+}
+
+/// Updates the device's `UIContentSizeCategory` index (`1..=12`), returning whether it changed.
+pub fn set_device_category(index: usize) -> bool {
+    let clamped = index.clamp(1, CONTENT_SIZE_CATEGORIES.len() - 1);
+    DEVICE_CATEGORY.swap(clamped, Ordering::Relaxed) != clamped
+}
 
 /// Registers the constants, the category functions and the `UIFont` and `UIApplication` methods.
 pub fn register(registry: &mut Registry) {
+    let mut objects = [0; 13];
     for (index, (symbol, value)) in CONTENT_SIZE_CATEGORIES.into_iter().enumerate() {
         let object = string::make(value);
-        if index == LARGE_CATEGORY {
-            let _ = PREFERRED_CATEGORY.set(object);
-        }
+        objects[index] = object;
         registry.data(symbol, leak(object));
     }
+    let _ = CATEGORY_OBJECTS.set(objects);
     for (symbol, value) in TEXT_STYLE_SYMBOLS {
         registry.data(symbol, leak(string::make(value)));
     }
@@ -192,7 +213,7 @@ fn text_size_of(traits: Id) -> usize {
         _ => runtime::send(traits, "preferredContentSizeCategory", &[]),
     };
     match category_rank(category) {
-        0 => USUAL_SIZE,
+        0 => device_category().saturating_sub(1),
         rank => rank - 1,
     }
 }
@@ -254,9 +275,9 @@ pub(super) fn font_name_for_weight(weight: f64) -> &'static str {
     system_font_name(legacy)
 }
 
-/// Returns a font with `text_style` and explicit `weight` at the default content size category.
+/// Returns a font with `text_style` and explicit `weight` at the device's content size category.
 pub fn styled_font_with_weight(style_name: &str, weight: f64) -> Id {
-    let size = form_of(string::hand_out(style_name)).size(USUAL_SIZE);
+    let size = form_of(string::hand_out(style_name)).size(device_category().saturating_sub(1));
     let share = line_share_of_style(style_name, size);
     style_font(font_name_for_weight(weight), size, share, style_name)
 }
@@ -306,5 +327,5 @@ extern "C" fn system_font_of_weight(_: Class, _: Sel, size: f64, weight: f64) ->
 
 /// `-[UIApplication preferredContentSizeCategory]`.
 extern "C" fn preferred_category(_: Id, _: Sel) -> Id {
-    PREFERRED_CATEGORY.get().copied().unwrap_or(0)
+    device_category_object()
 }

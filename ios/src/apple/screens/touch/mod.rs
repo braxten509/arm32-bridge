@@ -30,6 +30,8 @@ mod test_taps_tests;
 
 use crate::loader::symbols::Registry;
 
+#[cfg(target_os = "android")]
+pub use delivery::cancel_all;
 pub(crate) use delivery::heard_by;
 #[cfg(feature = "own_tests")]
 pub(crate) use delivery::{content_delay_passed, deliver_in, touch_seq};

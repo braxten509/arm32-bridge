@@ -10,6 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 
 use crate::apple::core_data::{collections, string};
@@ -66,7 +67,6 @@ pub(super) const CATEGORIES: [&str; 13] = [
     "UICTContentSizeCategoryAccessibilityXXL",
     "UICTContentSizeCategoryAccessibilityXXXL",
 ];
-const DEFAULT_CATEGORY: i64 = 4;
 const PHONE: i64 = 0;
 const COMPACT: i64 = 1;
 const REGULAR: i64 = 2;
@@ -112,6 +112,25 @@ pub(super) const NOTHING: Set = Set {
 
 static MADE: Mutex<Option<HashMap<Traits, Id>>> = Mutex::new(None);
 static BY_OBJECT: Mutex<Option<HashMap<Id, Set>>> = Mutex::new(None);
+/// The device's current layout direction: 0 left-to-right, 1 right-to-left.
+static DEVICE_DIRECTION: AtomicI64 = AtomicI64::new(0);
+/// Whether the phone's bold-text accessibility switch is on (`UILegibilityWeightBold`).
+static DEVICE_BOLD: AtomicBool = AtomicBool::new(false);
+/// Whether the phone's high-contrast accessibility switch is on (`UIAccessibilityContrastHigh`).
+static DEVICE_HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+
+/// Updates the device's layout direction (`UITraitEnvironmentLayoutDirection`), returning whether it changed.
+pub(super) fn set_device_direction(right_to_left: bool) -> bool {
+    let value = i64::from(right_to_left);
+    DEVICE_DIRECTION.swap(value, Ordering::Relaxed) != value
+}
+
+/// Updates the device's legibility weight and contrast traits, returning whether either changed.
+pub(super) fn set_device_accessibility(bold: bool, high_contrast: bool) -> bool {
+    let bold_changed = DEVICE_BOLD.swap(bold, Ordering::Relaxed) != bold;
+    let contrast_changed = DEVICE_HIGH_CONTRAST.swap(high_contrast, Ordering::Relaxed) != high_contrast;
+    bold_changed || contrast_changed
+}
 
 thread_local! {
     /// What this thread draws or lays out for, or 0 for the device's own.
@@ -246,15 +265,18 @@ pub(super) fn device_traits() -> Traits {
     } else {
         (COMPACT, COMPACT)
     };
-    // Standard (sRGB) gamut and range, normal contrast, base level, regular weight.
+    // Standard (sRGB) gamut and range, base level, with live look, direction, text size, and accessibility traits.
     let mut traits = USUAL;
     traits[IDIOM] = idiom;
     traits[SCALE] = scale.to_bits() as i64;
     traits[HORIZONTAL] = horizontal;
     traits[VERTICAL] = vertical;
     traits[STYLE] = if wants_dark() { DARK_STYLE } else { LIGHT_STYLE };
+    traits[DIRECTION] = DEVICE_DIRECTION.load(Ordering::Relaxed);
     traits[FORCE_TOUCH] = NO_FORCE_TOUCH;
-    traits[CATEGORY] = DEFAULT_CATEGORY;
+    traits[CONTRAST] = i64::from(DEVICE_HIGH_CONTRAST.load(Ordering::Relaxed));
+    traits[WEIGHT] = i64::from(DEVICE_BOLD.load(Ordering::Relaxed));
+    traits[CATEGORY] = crate::apple::screens::controls::dynamic_type::device_category() as i64;
     traits
 }
 
