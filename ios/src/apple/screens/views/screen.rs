@@ -16,9 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use super::view::{send_point, send_transform};
+use super::window::windows;
 use crate::apple::core_data::system_version::{app_info, plist_text, sdk_major, sdk_of_app};
 use crate::apple::core_data::{collections, plist};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs::{ignore_object, return_nil};
@@ -402,6 +404,49 @@ pub(super) fn place_upright_in(geometry: Geometry, window: Id, view: Id) {
             y: center_y - state.frame.origin.y + state.bounds_origin.y,
         },
     );
+}
+
+/// After a half turn of an old app's screen, turns what stood upright in its windows about the screen's middle.
+///
+/// The window itself stays glued to the phone, as on iOS (`screen_turn`), so its upright content turns by itself.
+pub fn turn_upright_views() {
+    let geometry = current_geometry();
+    let Some(turn) = screen_turn(geometry) else {
+        return;
+    };
+    let (wide, high, _) = geometry.oriented;
+    let back = geometry::invert(turn).unwrap_or(IDENTITY);
+    let (middle_x, middle_y) = geometry::apply(back, wide / 2.0, high / 2.0);
+    for window in windows() {
+        let own = view_state(window);
+        let x = middle_x - own.frame.origin.x + own.bounds_origin.x;
+        let y = middle_y - own.frame.origin.y + own.bounds_origin.y;
+        for view in own.subviews.clone() {
+            let now = view_state(view).transform;
+            // What was upright under the old turn is turned exactly as the screen is now.
+            if (now.a, now.b, now.c, now.d) != (turn.a, turn.b, turn.c, turn.d) {
+                continue;
+            }
+            let center = ask::<Point>(view, "center");
+            let half_turned = Transform {
+                a: -now.a,
+                b: -now.b,
+                c: -now.c,
+                d: -now.d,
+                tx: -now.tx,
+                ty: -now.ty,
+            };
+            send_transform(view, "setTransform:", half_turned);
+            send_point(
+                view,
+                "setCenter:",
+                Point {
+                    x: 2.0 * x - center.x,
+                    y: 2.0 * y - center.y,
+                },
+            );
+        }
+    }
 }
 
 /// Whether a window of `size` was made for the whole `screen`, or that of another device, whichever way round.

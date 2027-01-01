@@ -5,10 +5,10 @@
 //! page there only to be asked, and then went by `statusBarOrientation`. Nothing is turned here: the game does
 //! that itself, and only wants to hear the direction.
 //!
-//! Used by `application` for `statusBarOrientation` and by `controls::bar_layout`. Uses `super::{screen, state, window}`,
-//! `core_data::system_version` and `apple_objects::runtime`.
+//! Used by `application` for `statusBarOrientation`, by `controls::bar_layout` and by `scene_windows::turning`. Uses
+//! `super::{screen, state, window}`, `core_data::system_version` and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `direction`, `faces_sideways` and the page that is asked.
+//! Main parts, in order: `direction`, `faces_sideways`, `old_page_accepts` and the page that is asked.
 
 use std::cell::Cell;
 
@@ -51,6 +51,22 @@ pub(super) fn direction() -> isize {
 /// Whether a phone lies on its side, as the game sees it.
 pub(in crate::apple::screens) fn faces_sideways() -> bool {
     matches!(direction(), 3 | 4)
+}
+
+/// Whether a game from before iOS 6 agrees to face `way`: its `page` (0: the one `direction` asks) is asked
+/// way by way, and some turn their own pictures as they answer. Newer games answer by mask, and agree here.
+pub(in crate::apple::screens) fn old_page_accepts(page: Id, way: isize) -> bool {
+    if sdk_of_app().is_none_or(|sdk| sdk >= FIRST_SDK_WITH_MASKS) {
+        return true;
+    }
+    let page = if page == 0 { asked_page() } else { page };
+    if page == 0 {
+        return true;
+    }
+    IS_ASKING.with(|cell| cell.set(true));
+    let answer = runtime::send(page, "shouldAutorotateToInterfaceOrientation:", &[way as usize]);
+    IS_ASKING.with(|cell| cell.set(false));
+    answer & 0xff != 0
 }
 
 /// The first view controller whose view lies right in a window that has no root view controller.

@@ -7,7 +7,7 @@
 //! Main parts, in order: the phone hook, `register`, the geometry object, requests, the orientation
 //! lock, and the preference classes.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use super::turning;
@@ -37,6 +37,8 @@ static TURN_SCREEN: OnceLock<fn(i32)> = OnceLock::new();
 /// What the phone was last told about which way to face.
 static TOLD: AtomicI32 = AtomicI32::new(AS_STARTED);
 static LOCKED: AtomicBool = AtomicBool::new(false);
+/// The way the phone's screen is held because the game refused its other side; 0 while it is free to turn.
+static HELD: AtomicIsize = AtomicIsize::new(0);
 
 /// How the platform turns its screen.
 pub fn set_turn_screen(turn: fn(i32)) {
@@ -44,10 +46,29 @@ pub fn set_turn_screen(turn: fn(i32)) {
 }
 
 pub(super) fn tell_screen(orientation: i32) {
+    HELD.store(0, Ordering::Relaxed);
     TOLD.store(orientation, Ordering::Relaxed);
     if let Some(turn) = TURN_SCREEN.get() {
         turn(orientation);
     }
+}
+
+/// Has the phone's screen stay facing `way`, as the game refused the other side of it.
+pub(super) fn hold_screen(way: isize) {
+    tell_screen(way as i32);
+    HELD.store(way, Ordering::Relaxed);
+}
+
+/// Lets a screen held facing `way` turn again, and says whether it was held there.
+pub(super) fn release_screen(way: isize) -> bool {
+    let released = !LOCKED.load(Ordering::Relaxed)
+        && HELD
+            .compare_exchange(way, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok();
+    if released {
+        tell_screen(AS_STARTED);
+    }
+    released
 }
 
 const PREFERENCES: &[Described] = &[

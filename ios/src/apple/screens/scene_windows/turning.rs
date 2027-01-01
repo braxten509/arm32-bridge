@@ -10,7 +10,10 @@ use std::sync::{Mutex, MutexGuard};
 use super::geometry;
 use crate::apple::core_data::{foundation, run_loop};
 use crate::apple::graphics::geometry::{Rect, Size, Transform, IDENTITY};
-use crate::apple::screens::views::{key_window, screen_direction, screen_points, send_rect, turn_interface, windows};
+use crate::apple::screens::views::{
+    key_window, old_page_accepts, screen_direction, screen_points, send_rect, turn_interface, turn_upright_views,
+    windows,
+};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
@@ -114,7 +117,8 @@ pub(super) fn turn(scene: Id, way: isize) {
 /// Applies a physical phone rotation reported by Android (`nativeDisplayTurned`) if allowed.
 ///
 /// Honors the real display `orientation` (1..=4) when allowed; never disturbs games locked to one
-/// orientation when neither the allowed side nor shape changed.
+/// orientation when neither the allowed side nor shape changed. A half turn the game refuses also keeps
+/// the phone's screen where it was.
 pub fn screen_resized(width: i32, height: i32, orientation: isize) {
     if width <= 0 || height <= 0 {
         return;
@@ -123,6 +127,13 @@ pub fn screen_resized(width: i32, height: i32, orientation: isize) {
     let allowed_mask = allowed();
     let now_landscape = width > height;
     let orientation_fits_shape = (1..=4).contains(&orientation) && (now_landscape == matches!(orientation, 3 | 4));
+    let half_turn = orientation_fits_shape
+        && orientation != current_way
+        && UPRIGHT.contains(&orientation) == UPRIGHT.contains(&current_way);
+    if half_turn && (allowed_mask & (1 << orientation) == 0 || !page_accepts(orientation)) {
+        geometry::hold_screen(current_way);
+        return;
+    }
     let target = if orientation_fits_shape && (allowed_mask & (1 << orientation) != 0) {
         orientation
     } else {
@@ -146,6 +157,19 @@ pub fn screen_resized(width: i32, height: i32, orientation: isize) {
     let app = application();
     let scene = runtime::send(runtime::send(app, "connectedScenes", &[]), "anyObject", &[]);
     turn_inner(scene, target, false);
+}
+
+/// Whether the page on screen agrees to face `way`; only a game from before iOS 6 is asked way by way.
+fn page_accepts(way: isize) -> bool {
+    old_page_accepts(controllers(key_window()).last().copied().unwrap_or(0), way)
+}
+
+/// The phone is held `way` (as a `UIDeviceOrientation`): a screen kept there for a refusing game may turn again.
+pub fn phone_held(way: isize) {
+    // As iOS asks on every turn, an old game is asked again: some turn their own pictures as they answer.
+    if geometry::release_screen(way) {
+        page_accepts(way);
+    }
 }
 
 fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
@@ -191,6 +215,9 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
     };
     let apply = || {
         turn_interface(way);
+        if !swaps {
+            turn_upright_views();
+        }
         if tell_platform {
             geometry::tell_screen(way as i32);
         }

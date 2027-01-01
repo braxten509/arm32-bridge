@@ -5,7 +5,8 @@
 //! (feeding gravity vectors from Android hardware sensors).
 //!
 //! Uses `super::screen`, `crate::apple::core_data::{foundation, plist, string}`,
-//! `crate::apple::services::extras`, `crate::apple::shared::{object, properties, stubs}`,
+//! `crate::apple::screens::scene_windows`, `crate::apple::services::extras`,
+//! `crate::apple::shared::{object, properties, stubs}`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::system_information`.
 //!
 //! Main parts, in order: orientation/device constants and shared statics, `built_for_ios6`,
@@ -18,6 +19,7 @@ use std::sync::OnceLock;
 use super::screen::current_interface;
 use crate::apple::core_data::system_version::reported_system_version;
 use crate::apple::core_data::{foundation, string};
+use crate::apple::screens::scene_windows::phone_held;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
@@ -78,6 +80,7 @@ pub fn update_orientation_from_gravity(x: f64, y: f64, z: f64) {
         return;
     }
     PHYSICAL_ORIENTATION.store(next, Ordering::Release);
+    phone_held(next);
     if ORIENTATION_GENERATING_COUNT.load(Ordering::Acquire) > 0 {
         let center = runtime::send(runtime::class_named("NSNotificationCenter"), "defaultCenter", &[]);
         let device = current_device(runtime::class_named("UIDevice"), 0);

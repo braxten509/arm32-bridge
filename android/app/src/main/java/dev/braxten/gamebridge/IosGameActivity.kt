@@ -2,7 +2,7 @@
 //
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
 // Each game has a process of its own (IosPlaces.kt); IosGamePlaces.kt declares the screens of the further places.
-// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosServicesActivity.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt, NewestVersion.kt and Plist.kt.
+// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosServicesActivity.kt, IosActivityHelpers.kt, IphoneScreen.kt, IosScreenTurns.kt, GameSettings.kt, NewestVersion.kt and Plist.kt.
 //
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
@@ -122,9 +122,10 @@ open class IosGameActivity :
 
     /** How the screen was asked to face when the game started. */
     private var launchOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    private var lastSurfaceWidth = 0
-    private var lastSurfaceHeight = 0
-    private var lastSurfaceOrientation = 0
+
+    /** The one path that tells the game its screen turned. */
+    private val turns =
+        IosScreenTurns(this) { width, height, orientation -> nativeDisplayTurned(width, height, orientation) }
 
     /** Asked just before a program is loaded; a game was asked about on its way here (OpenIphoneGame.kt). */
     protected open fun mayRun(app: File): Boolean = true
@@ -396,13 +397,7 @@ open class IosGameActivity :
             } else {
                 nativeResize(width, height)
             }
-            val orientation = iosDisplayOrientation(this, width, height)
-            if (width != lastSurfaceWidth || height != lastSurfaceHeight || orientation != lastSurfaceOrientation) {
-                lastSurfaceWidth = width
-                lastSurfaceHeight = height
-                lastSurfaceOrientation = orientation
-                nativeDisplayTurned(width, height, orientation)
-            }
+            turns.surface(width, height)
             syncSensors()
             return
         }
@@ -476,9 +471,7 @@ open class IosGameActivity :
         }
         startedApp = app
         pendingSurface = null
-        lastSurfaceWidth = width
-        lastSurfaceHeight = height
-        lastSurfaceOrientation = iosDisplayOrientation(this, width, height)
+        turns.startedAt(width, height)
         nameCard(File(app), name)
         network = gameNetwork.also { it.start() }
         if (visibleScreen !== this) nativeLifecycle(false, false)
@@ -543,12 +536,14 @@ open class IosGameActivity :
         visibleScreen = this
         sendLifecycle()
         memoryWatch.start()
+        turns.start()
     }
 
     override fun onStop() {
         mainHandler.removeCallbacks(confirmFocus)
         if (started) controllers?.releaseHeld()
         memoryWatch.stop()
+        turns.stop()
         if (visibleScreen === this) {
             visibleScreen = null
             if (started && !switching && !crashed) nativeLifecycle(false, false)
