@@ -54,11 +54,13 @@ pub fn find(name: &str, library: Option<&str>) -> Option<(usize, Kind)> {
 /// What a name was given.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Given {
-    /// Something a weak import may have too: ours, or a class or name constant.
+    /// A real symbol or an always-kept data stand-in (string constant).
     Present(usize),
+    /// A synthesized missing class; strong imports and superclass slots share it, plain weak refs get 0.
+    PlaceholderClass(usize),
     /// A trap standing for a function we lack.
     Trap(usize),
-    /// Zeroed room standing for data we lack.
+    /// Zeroed room standing for data we lack; kept for weak data too so direct reads never fault.
     Empty(usize),
 }
 
@@ -71,7 +73,8 @@ pub(super) struct Binder {
 
 impl Binder {
     /// The value of an import from Apple's libraries, standing in for what we lack: a
-    /// missing function traps, a string constant holds its own name, other data is zero.
+    /// missing function traps (or is 0 if weak), a string or data constant keeps its stand-in,
+    /// and a missing weak class is 0 except when bound into a class's superclass slot.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn value(
         &mut self,
@@ -79,20 +82,33 @@ impl Binder {
         library: Option<&str>,
         is_function: bool,
         weak_import: bool,
+        is_superclass: bool,
         stubs: &mut StubPage,
         report: &mut LoadReport,
     ) -> usize {
         let pretty = name.strip_prefix('_').unwrap_or(name).to_string();
         match self.given.get(name) {
             Some(&Given::Present(value)) => return value,
-            // A weak import never gets a stand-in another file was given.
-            Some(Given::Trap(_) | Given::Empty(_)) if weak_import => {
+            Some(&Given::PlaceholderClass(value)) => {
+                if weak_import && !is_superclass {
+                    report.weak_left_empty.insert(pretty);
+                    return 0;
+                }
+                return value;
+            }
+            Some(&Given::Trap(value)) => {
+                if weak_import {
+                    report.weak_left_empty.insert(pretty);
+                    return 0;
+                }
+                return value;
+            }
+            // A name first taken for data that turns out to be a function gets a trap (or 0 if weak).
+            Some(&Given::Empty(value)) if !is_function => return value,
+            Some(Given::Empty(_)) if weak_import => {
                 report.weak_left_empty.insert(pretty);
                 return 0;
             }
-            Some(&Given::Trap(value)) => return value,
-            // A name first taken for data that turns out to be a function gets a trap.
-            Some(&Given::Empty(value)) if !is_function => return value,
             _ => {}
         }
         let given = if let Some((address, kind)) = find(name, library) {
@@ -102,28 +118,33 @@ impl Binder {
             }
             Given::Present(address)
         } else if let Some((class_name, meta)) = class_reference(name) {
+            if weak_import && !is_superclass {
+                // Plain weak class reference: nil lets `if ([X class])` fail cleanly without caching.
+                report.weak_left_empty.insert(pretty);
+                return 0;
+            }
             report.classes_missing.insert(class_name.to_string());
-            Given::Present(crate::apple_objects::runtime::placeholder_class(class_name, meta))
+            Given::PlaceholderClass(crate::apple_objects::runtime::placeholder_class(class_name, meta))
         } else if !is_function && looks_like_string_constant(&pretty) {
-            // Apple's NSString constants (notification names, keys, domains)
-            // nearly always hold their own name as their text.
+            // Apple's NSString constants (notification names, keys, domains) nearly always hold
+            // their own name; weak ones keep the stand-in too so direct dereferences never fault.
             report.data_named.insert(pretty.clone());
             Given::Present(symbols::leak(crate::apple::core_data::string::make(&pretty)))
-        } else if weak_import {
-            // Not remembered: another file may need the same name for real.
-            report.weak_left_empty.insert(pretty);
-            return 0;
         } else if is_function {
+            if weak_import {
+                report.weak_left_empty.insert(pretty);
+                return 0;
+            }
             report.functions_missing.insert(pretty.clone());
             Given::Trap(stubs.stub(&pretty))
         } else {
             report.data_missing.insert(pretty);
-            // Zeroed room: reads see 0/null instead of crashing on a bad address.
+            // Zeroed room: direct reads of weak or strong constants see 0 instead of faulting.
             Given::Empty(symbols::leak([0u64; 64]))
         };
         self.given.insert(name.to_string(), given);
         match given {
-            Given::Present(value) | Given::Trap(value) | Given::Empty(value) => value,
+            Given::Present(value) | Given::PlaceholderClass(value) | Given::Trap(value) | Given::Empty(value) => value,
         }
     }
 }

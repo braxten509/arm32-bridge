@@ -13,7 +13,7 @@
 //! handle never frees a task that is still running or suspended.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::loader::report;
 use crate::loader::symbols::{leak, Registry};
@@ -22,7 +22,7 @@ use super::cancellation::forget_task;
 use super::concurrency::{clear_current_task, task_enqueue, task_get_current, ExecutorReference, GENERIC_EXECUTOR};
 use super::continuations::wake_future_waiters;
 use super::errors::error_release;
-use super::heap_object::{alloc_object, dealloc_object, release_single, retain_single};
+use super::heap_object::{alloc_object, dealloc_object, release_single, retain_single, unknown_object_release_single};
 use super::trampolines::ios_swift_task_complete;
 use super::{
     guest_allocate, guest_allocate_zeroed, guest_deallocate, resolve_relative_pointer, value_witness_table,
@@ -32,12 +32,17 @@ use super::{
 
 /// `TaskCreateFlags`: the low byte is the requested priority.
 const CREATE_PRIORITY_MASK: usize = 0xFF;
+const CREATE_IS_CHILD_TASK: usize = 1 << 8;
+const CREATE_IS_GROUP_CHILD_TASK: usize = 1 << 10;
+const CREATE_IS_ASYNC_LET_TASK: usize = 1 << 11;
 const CREATE_ENQUEUE_JOB: usize = 1 << 12;
 const CREATE_FUNCTION_CONSUMED: usize = 1 << 15;
 const CREATE_SYNCHRONOUS_OPERATION: usize = 1 << 17;
 /// `TaskOptionRecord`: kind in the low byte of the first word, then the parent record.
 const OPTION_KIND_MASK: usize = 0xFF;
 const OPTION_INITIAL_SERIAL_EXECUTOR: usize = 0;
+const OPTION_INITIAL_TASK_EXECUTOR_UNOWNED: usize = 5;
+const OPTION_INITIAL_TASK_EXECUTOR_OWNED: usize = 6;
 const OPTION_PARENT_OFFSET: usize = 8;
 const OPTION_PAYLOAD_OFFSET: usize = 16;
 /// The smallest first context given to a task's entry function.
@@ -73,6 +78,17 @@ pub struct AsyncTaskObject {
     pub future_completed: AtomicBool,
     pub cancelled: AtomicBool,
     pub priority: AtomicUsize,
+    /// Active `TaskExecutor` preference stack (SE-0417), separate from serial executor isolation.
+    task_executor_preferences: Mutex<Vec<ExecutorReference>>,
+    /// Retained `TaskExecutor` identity when created with `InitialTaskExecutorOwned`, else 0.
+    owned_task_executor: usize,
+}
+
+/// Initial serial executor and optional task executor preference parsed from `TaskOptionRecord`s.
+struct InitialExecutors {
+    serial: ExecutorReference,
+    task_preference: ExecutorReference,
+    owns_task_executor: bool,
 }
 
 const _: () = assert!(std::mem::offset_of!(AsyncTaskObject, resume_context) == 64);
@@ -132,6 +148,25 @@ extern "C" fn task_create(
     } else {
         0
     };
+    let initial = initial_executors(options);
+    let is_child = flags & (CREATE_IS_CHILD_TASK | CREATE_IS_GROUP_CHILD_TASK | CREATE_IS_ASYNC_LET_TASK) != 0;
+    let task_preference = if initial.task_preference.identity != 0 {
+        initial.task_preference
+    } else if is_child {
+        preferred_task_executor(task_get_current())
+    } else {
+        GENERIC_EXECUTOR
+    };
+    let preferences = if task_preference.identity != 0 {
+        vec![task_preference]
+    } else {
+        Vec::new()
+    };
+    let owned_task_executor = if initial.owns_task_executor {
+        initial.task_preference.identity
+    } else {
+        0
+    };
     // Everything after the header is written before the task is visible to any other code.
     unsafe {
         std::ptr::write(&mut (*task).scheduler_private, [0; 2]);
@@ -150,15 +185,61 @@ extern "C" fn task_create(
         std::ptr::write(&mut (*task).future_completed, AtomicBool::new(false));
         std::ptr::write(&mut (*task).cancelled, AtomicBool::new(false));
         std::ptr::write(&mut (*task).priority, AtomicUsize::new(flags & CREATE_PRIORITY_MASK));
+        std::ptr::write(&mut (*task).task_executor_preferences, Mutex::new(preferences));
+        std::ptr::write(&mut (*task).owned_task_executor, owned_task_executor);
     }
     // The running task's reference on itself.
     retain_single(task as *mut HeapObject);
     if flags & CREATE_ENQUEUE_JOB != 0 {
-        task_enqueue(task, initial_executor(options));
+        task_enqueue(task, initial.serial);
     }
     TaskAndContext {
         task,
         initial_context: context,
+    }
+}
+
+/// Returns the active `TaskExecutor` preference for `task`, or `GENERIC_EXECUTOR` when none is set.
+pub(super) fn preferred_task_executor(task: *mut AsyncTaskObject) -> ExecutorReference {
+    if task.is_null() {
+        return GENERIC_EXECUTOR;
+    }
+    let preferences = unsafe { &(*task).task_executor_preferences };
+    preferences
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .last()
+        .copied()
+        .unwrap_or(GENERIC_EXECUTOR)
+}
+
+/// Pushes `executor` onto `task`'s task-executor preference stack and returns a pop token.
+pub(super) fn push_task_executor_preference(task: *mut AsyncTaskObject, executor: ExecutorReference) -> *mut u8 {
+    if task.is_null() {
+        return std::ptr::null_mut();
+    }
+    let preferences = unsafe { &(*task).task_executor_preferences };
+    preferences
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(executor);
+    Box::into_raw(Box::new((task as usize, executor))) as *mut u8
+}
+
+/// Pops a preference token previously returned by [`push_task_executor_preference`].
+pub(super) fn pop_task_executor_preference(record: *mut u8) {
+    if record.is_null() {
+        return;
+    }
+    let (task_address, executor) = *unsafe { Box::from_raw(record as *mut (usize, ExecutorReference)) };
+    let task = task_address as *mut AsyncTaskObject;
+    if task.is_null() {
+        return;
+    }
+    let preferences = unsafe { &(*task).task_executor_preferences };
+    let mut stack = preferences.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(index) = stack.iter().rposition(|&entry| entry == executor) {
+        stack.remove(index);
     }
 }
 
@@ -203,16 +284,34 @@ extern "C" fn task_escalate(task: *mut AsyncTaskObject, new_priority: usize) -> 
 
 // ----- Private helpers -----
 
-fn initial_executor(options: *const u8) -> ExecutorReference {
+fn initial_executors(options: *const u8) -> InitialExecutors {
+    let mut serial = GENERIC_EXECUTOR;
+    let mut task_preference = GENERIC_EXECUTOR;
+    let mut owns_task_executor = false;
     let mut record = options as usize;
     while record != 0 {
         let kind = unsafe { *(record as *const usize) } & OPTION_KIND_MASK;
-        if kind == OPTION_INITIAL_SERIAL_EXECUTOR {
-            return unsafe { *((record + OPTION_PAYLOAD_OFFSET) as *const ExecutorReference) };
+        match kind {
+            OPTION_INITIAL_SERIAL_EXECUTOR => {
+                serial = unsafe { *((record + OPTION_PAYLOAD_OFFSET) as *const ExecutorReference) };
+            }
+            OPTION_INITIAL_TASK_EXECUTOR_UNOWNED => {
+                task_preference = unsafe { *((record + OPTION_PAYLOAD_OFFSET) as *const ExecutorReference) };
+                owns_task_executor = false;
+            }
+            OPTION_INITIAL_TASK_EXECUTOR_OWNED => {
+                task_preference = unsafe { *((record + OPTION_PAYLOAD_OFFSET) as *const ExecutorReference) };
+                owns_task_executor = true;
+            }
+            _ => {}
         }
         record = unsafe { *((record + OPTION_PARENT_OFFSET) as *const usize) };
     }
-    GENERIC_EXECUTOR
+    InitialExecutors {
+        serial,
+        task_preference,
+        owns_task_executor,
+    }
 }
 
 fn allocate_result(result_type: *const Metadata) -> *mut u8 {
@@ -258,6 +357,11 @@ extern "C" fn destroy_task_object(object: *mut HeapObject) {
             guest_deallocate((*task).future_storage);
         }
         error_release(failed);
+        let owned = (*task).owned_task_executor;
+        std::ptr::drop_in_place(&mut (*task).task_executor_preferences);
+        if owned != 0 {
+            unknown_object_release_single(owned);
+        }
         guest_deallocate((*task).initial_context as *mut u8);
     }
     dealloc_object(object, std::mem::size_of::<AsyncTaskObject>(), MINIMUM_ALIGNMENT_MASK);

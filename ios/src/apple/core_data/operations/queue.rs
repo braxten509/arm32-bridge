@@ -52,6 +52,8 @@ struct Queue {
     waiting: VecDeque<Id>,
     /// Started and not yet finished.
     running: Vec<Id>,
+    /// Queued or running barrier operations (`addBarrierBlock:`).
+    barriers: Vec<Id>,
     /// Workers still running `-start`, draining their pool, or releasing the finished operation.
     active_workers: usize,
 }
@@ -136,14 +138,21 @@ pub(super) fn schedule_all() {
 }
 
 pub(super) fn remove_running(queue_object: Id, target: Id) {
+    let was_barrier = with_queue(queue_object, |state| is_barrier(state, target));
     let mut removed = 0;
-    counting(queue_object, || {
+    let mut update = || {
         removed = with_queue(queue_object, |state| {
             let before = state.running.len();
             state.running.retain(|&item| item != target);
+            state.barriers.retain(|&item| item != target);
             before - state.running.len()
         });
-    });
+    };
+    if was_barrier {
+        update();
+    } else {
+        counting(queue_object, update);
+    }
     QUEUE_CHANGED.notify_all();
     // The operation's hold on its queue.
     for _ in 0..removed {
@@ -176,13 +185,25 @@ extern "C" fn queue_dealloc(this: Id, _: Sel) {
 }
 
 /// Starts every ready operation `queue_object` can run now, highest priority then insertion order.
+///
+/// Operations added after a barrier wait until the barrier finishes, and a barrier waits until
+/// every operation added before it has finished and then runs alone.
 pub(super) fn schedule(queue_object: Id) {
     loop {
         let candidates = with_queue(queue_object, |state| {
-            if has_room(state) {
-                state.waiting.iter().copied().collect()
-            } else {
-                Vec::new()
+            if !has_room(state) || has_running_barrier(state) {
+                return Vec::new();
+            }
+            match first_waiting_barrier(state) {
+                None => state.waiting.iter().copied().collect(),
+                Some(0) => {
+                    if state.running.is_empty() {
+                        vec![state.waiting[0]]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                Some(barrier_index) => state.waiting.iter().take(barrier_index).copied().collect(),
             }
         });
         // Query overridable operation methods with no queue lock held.
@@ -203,15 +224,21 @@ pub(super) fn schedule(queue_object: Id) {
         }
         let Some((chosen, _)) = best else { return };
         let claimed = with_queue(queue_object, |state| {
-            match state.waiting.iter().position(|&item| item == chosen) {
-                Some(index) if has_room(state) => {
-                    state.waiting.remove(index);
-                    state.running.push(chosen);
-                    state.active_workers += 1;
-                    Some(state.main)
-                }
-                _ => None,
+            if !has_room(state) || has_running_barrier(state) {
+                return None;
             }
+            let index = state.waiting.iter().position(|&item| item == chosen)?;
+            if is_barrier(state, chosen) {
+                if index != 0 || !state.running.is_empty() {
+                    return None;
+                }
+            } else if first_waiting_barrier(state).is_some_and(|barrier_index| index >= barrier_index) {
+                return None;
+            }
+            state.waiting.remove(index);
+            state.running.push(chosen);
+            state.active_workers += 1;
+            Some(state.main)
         });
         let Some(main) = claimed else { continue };
         // Held for the worker, which may still be at it after the operation is over.
@@ -260,7 +287,14 @@ pub(super) extern "C" fn queue_add_operations(this: Id, selector: Sel, list: Id,
 }
 
 pub(super) extern "C" fn queue_operation_count(this: Id, _: Sel) -> usize {
-    with_queue(this, |state| state.running.len() + state.waiting.len())
+    with_queue(this, |state| {
+        state
+            .running
+            .iter()
+            .chain(state.waiting.iter())
+            .filter(|&&item| !is_barrier(state, item))
+            .count()
+    })
 }
 
 /// Waits until every operation in the queue has finished (returns immediately on main queue from main).
@@ -321,6 +355,7 @@ fn queue(object: Id) -> &'static mut Queue {
                 underlying_queue: 0,
                 waiting: VecDeque::new(),
                 running: Vec::new(),
+                barriers: Vec::new(),
                 active_workers: 0,
             };
             *slot = Box::into_raw(Box::new(state));
@@ -342,6 +377,21 @@ fn has_room(state: &Queue) -> bool {
     !state.suspended && (state.limit < 0 || state.running.len() < state.limit as usize)
 }
 
+fn is_barrier(state: &Queue, target: Id) -> bool {
+    !state.barriers.is_empty() && state.barriers.contains(&target)
+}
+
+fn has_running_barrier(state: &Queue) -> bool {
+    !state.barriers.is_empty() && state.running.iter().any(|item| state.barriers.contains(item))
+}
+
+fn first_waiting_barrier(state: &Queue) -> Option<usize> {
+    if state.barriers.is_empty() {
+        return None;
+    }
+    state.waiting.iter().position(|item| state.barriers.contains(item))
+}
+
 fn make_main_queue(class: Class) -> Id {
     let object = runtime::alloc_instance(class);
     with_queue(object, |state| {
@@ -358,6 +408,10 @@ fn counting(this: Id, change: impl FnOnce()) {
 }
 
 fn add_operation(this: Id, target: Id) -> bool {
+    add_operation_as(this, target, false)
+}
+
+fn add_operation_as(this: Id, target: Id, barrier: bool) -> bool {
     if target == 0 {
         return false;
     }
@@ -371,7 +425,19 @@ fn add_operation(this: Id, target: Id) -> bool {
     // The queue retains each operation until it finishes, matching Apple, and the operation the queue.
     counted::retain(target);
     counted::retain(this);
-    counting(this, || with_queue(this, |state| state.waiting.push_back(target)));
+    let insert = || {
+        with_queue(this, |state| {
+            state.waiting.push_back(target);
+            if barrier {
+                state.barriers.push(target);
+            }
+        });
+    };
+    if barrier {
+        insert();
+    } else {
+        counting(this, insert);
+    }
     true
 }
 
@@ -405,7 +471,13 @@ extern "C" fn queue_add_block(this: Id, _: Sel, block: usize) {
 
 extern "C" fn queue_operations(this: Id, _: Sel) -> Id {
     let list: Vec<Id> = with_queue(this, |state| {
-        state.running.iter().chain(state.waiting.iter()).copied().collect()
+        state
+            .running
+            .iter()
+            .chain(state.waiting.iter())
+            .copied()
+            .filter(|&item| !is_barrier(state, item))
+            .collect()
     });
     collections::array_autoreleased(&list)
 }
@@ -458,17 +530,13 @@ extern "C" fn queue_set_underlying_queue(this: Id, _: Sel, dispatch_queue: usize
     });
 }
 
-extern "C" fn queue_add_barrier_block(this: Id, _: Sel, block: usize) {
+pub(super) extern "C" fn queue_add_barrier_block(this: Id, _: Sel, block: usize) {
     if block == 0 {
         return;
     }
-    let existing: Vec<Id> = with_queue(this, |state| {
-        state.running.iter().chain(state.waiting.iter()).copied().collect()
-    });
     let target = block_operation(runtime::class_named("NSBlockOperation"), block);
-    for previous in existing {
-        runtime::send(target, "addDependency:", &[previous]);
+    if add_operation_as(this, target, true) {
+        schedule(this);
     }
-    queue_add_operation(this, 0, target);
     counted::release(target);
 }

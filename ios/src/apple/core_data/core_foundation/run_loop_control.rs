@@ -81,19 +81,6 @@ pub(in crate::apple::core_data) fn has_sources_or_timers_in(run_loop: Id, mode: 
     any_live_source(&source_ids)
 }
 
-/// Whether a loop has sources of its own that can still fire, in any mode.
-pub(in crate::apple::core_data) fn has_sources(run_loop: Id) -> bool {
-    let source_ids: Vec<Id> = {
-        let table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let lists = table
-            .get(&run_loop)
-            .into_iter()
-            .flat_map(|extras| extras.sources.values());
-        lists.flatten().copied().collect()
-    };
-    any_live_source(&source_ids)
-}
-
 /// Registers `CFRunLoop*` control calls.
 pub(super) fn register(registry: &mut Registry) {
     let run_loop_class = runtime::class_named("NSRunLoop");
@@ -256,14 +243,22 @@ extern "C" fn cf_run_loop_is_waiting(_run_loop_id: Id) -> bool {
     false
 }
 
-extern "C" fn cf_run_loop_perform_block(run_loop_id: Id, _mode: Id, block: usize) {
+extern "C" fn cf_run_loop_perform_block(run_loop_id: Id, mode: Id, block: usize) {
     if block == 0 {
         return;
     }
+    let modes: Vec<String> = if mode != 0 && collections::is_array(mode) {
+        collections::array_items(mode).into_iter().map(mode_key).collect()
+    } else {
+        vec![mode_key(mode)]
+    };
+    if modes.is_empty() {
+        return;
+    }
     let copied = block_copy(block as *mut BlockHeader) as usize;
-    run_loop::post_to_object(run_loop_id, run_loop::Work::Block(copied));
+    run_loop::post_to_object(run_loop_id, run_loop::Work::PerformBlock(modes, copied));
 }
 
 extern "C" fn cf_run_loop_wake_up(run_loop_id: Id) {
-    run_loop::post_to_object(run_loop_id, run_loop::Work::Native(Box::new(|| {})));
+    run_loop::wake_object(run_loop_id);
 }

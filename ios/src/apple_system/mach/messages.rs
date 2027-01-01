@@ -20,7 +20,11 @@ use super::ports::{
     MACH_PORT_NULL,
 };
 use crate::loader::symbols::Registry;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+static NEXT_WATCHER_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 pub(super) const MACH_MSGH_BITS_REMOTE_MASK: u32 = 0x0000_001F;
 pub(super) const MACH_MSGH_BITS_LOCAL_MASK: u32 = 0x0000_1F00;
@@ -88,6 +92,72 @@ pub(super) const fn message_bits(remote: u32, local: u32) -> u32 {
 /// Extracts the remote port disposition from `msgh_bits`.
 pub(super) const fn remote_disposition(bits: u32) -> u32 {
     bits & MACH_MSGH_BITS_REMOTE_MASK
+}
+
+/// Registers `on_message` to be called when messages arrive on receive `port`.
+///
+/// Fires `on_message` immediately if messages are already queued; returns 0 if `port` is not live.
+pub fn watch_port(port: u32, on_message: Arc<dyn Fn() + Send + Sync>) -> u64 {
+    if port == MACH_PORT_NULL || port == MACH_PORT_DEAD {
+        return 0;
+    }
+    let (token, has_queued) = {
+        let mut table = port_hub().lock();
+        let Some(record) = table.entries.get_mut(&port) else {
+            return 0;
+        };
+        if !record.alive || !record.receive {
+            return 0;
+        }
+        let token = NEXT_WATCHER_TOKEN.fetch_add(1, Ordering::Relaxed);
+        record.watchers.push((token, on_message.clone()));
+        (token, !record.queue.is_empty())
+    };
+    if has_queued {
+        on_message();
+    }
+    token
+}
+
+/// Removes a watcher previously installed by [`watch_port`].
+pub fn unwatch_port(port: u32, token: u64) {
+    if token == 0 || port == MACH_PORT_NULL || port == MACH_PORT_DEAD {
+        return;
+    }
+    let mut table = port_hub().lock();
+    if let Some(record) = table.entries.get_mut(&port) {
+        record.watchers.retain(|(entry, _)| *entry != token);
+    }
+}
+
+/// Pops one queued Mach message from `port` without blocking.
+pub fn try_receive_port_message(port: u32) -> Option<Vec<u8>> {
+    if port == MACH_PORT_NULL || port == MACH_PORT_DEAD {
+        return None;
+    }
+    let mut table = port_hub().lock();
+    let record = table.entries.get_mut(&port)?;
+    if !record.alive || !record.receive {
+        return None;
+    }
+    record.queue.pop_front()
+}
+
+/// Reports whether receive `port` currently has at least one queued Mach message.
+pub fn port_has_messages(port: u32) -> bool {
+    if port == MACH_PORT_NULL || port == MACH_PORT_DEAD {
+        return false;
+    }
+    let table = port_hub().lock();
+    table
+        .entries
+        .get(&port)
+        .is_some_and(|record| record.alive && record.receive && !record.queue.is_empty())
+}
+
+/// Enqueues a Mach message (`mach_msg_header_t` + payload) onto its `remote_port`.
+pub fn send_port_message(bytes: &[u8]) -> i32 {
+    enqueue_message_bytes(bytes)
 }
 
 /// Sends a Mach message to its `remote_port` and waits on `reply_port` for the reply.
@@ -269,16 +339,22 @@ pub(super) fn enqueue_message_bytes(bytes: &[u8]) -> i32 {
             return MACH_SEND_INVALID_DATA;
         }
     }
-    let hub = port_hub();
-    let mut table = hub.lock();
-    let Some(record) = table.entries.get_mut(&destination) else {
-        return MACH_SEND_INVALID_DEST;
+    let watchers: Vec<Arc<dyn Fn() + Send + Sync>> = {
+        let hub = port_hub();
+        let mut table = hub.lock();
+        let Some(record) = table.entries.get_mut(&destination) else {
+            return MACH_SEND_INVALID_DEST;
+        };
+        if !record.alive || !record.receive {
+            return MACH_SEND_INVALID_DEST;
+        }
+        record.queue.push_back(copy);
+        hub.announce();
+        record.watchers.iter().map(|(_, callback)| callback.clone()).collect()
     };
-    if !record.alive || !record.receive {
-        return MACH_SEND_INVALID_DEST;
+    for callback in watchers {
+        callback();
     }
-    record.queue.push_back(copy);
-    hub.announce();
     MACH_MESSAGE_SUCCESS
 }
 

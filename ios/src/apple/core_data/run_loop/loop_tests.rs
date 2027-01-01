@@ -164,7 +164,7 @@ fn running_the_loop_goes_on_until_it_is_stopped() {
     ready();
     let last = || {
         ROUNDS.lock().unwrap().push(2);
-        STOPPED_LOOP.stopped.store(true, Ordering::SeqCst);
+        STOPPED_LOOP.stop();
     };
     let first = move || {
         ROUNDS.lock().unwrap().push(1);
@@ -174,4 +174,44 @@ fn running_the_loop_goes_on_until_it_is_stopped() {
     let end = run_turns(&STOPPED_LOOP, None, false, DEFAULT_MODE, None);
     assert!(matches!(end, End::Stopped));
     assert_eq!(*ROUNDS.lock().unwrap(), [1, 2], "both rounds ran before the loop ended");
+}
+
+/// Stopping a loop affects only its innermost run and is not cleared by a nested run.
+#[own_test]
+fn nested_run_keeps_each_run_stop_flag_separate() {
+    static NESTED_LOOP: Loop = Loop::new();
+    static OUTER_CONTINUED: AtomicBool = AtomicBool::new(false);
+    ready();
+
+    // Part 1: stopping the outer run survives a nested run started before returning to outer.
+    NESTED_LOOP.push(Work::Native(Box::new(|| {
+        NESTED_LOOP.stop();
+        let inner = run_turns(&NESTED_LOOP, Some(ALREADY_OVER), false, DEFAULT_MODE, None);
+        assert!(
+            matches!(inner, End::TimedOut { .. }),
+            "outer stop should not stop a later nested run"
+        );
+    })));
+    let outer_after_nested = run_turns(&NESTED_LOOP, None, false, DEFAULT_MODE, None);
+    assert!(
+        matches!(outer_after_nested, End::Stopped),
+        "nested run cleared the outer run's stop flag"
+    );
+
+    // Part 2: stopping the nested run does not stop the enclosing outer run.
+    NESTED_LOOP.push(Work::Native(Box::new(|| {
+        NESTED_LOOP.push(Work::Native(Box::new(|| NESTED_LOOP.stop())));
+        let inner = run_turns(&NESTED_LOOP, None, false, DEFAULT_MODE, None);
+        assert!(matches!(inner, End::Stopped));
+        NESTED_LOOP.push(Work::Native(Box::new(|| {
+            OUTER_CONTINUED.store(true, Ordering::SeqCst);
+            NESTED_LOOP.stop();
+        })));
+    })));
+    let outer_after_inner_stop = run_turns(&NESTED_LOOP, None, false, DEFAULT_MODE, None);
+    assert!(matches!(outer_after_inner_stop, End::Stopped));
+    assert!(
+        OUTER_CONTINUED.load(Ordering::SeqCst),
+        "stopping the inner run stopped the outer run too"
+    );
 }

@@ -199,6 +199,11 @@ pub struct TypeNamePair {
 /// Registered Swift class metadata addresses that may lack Darwin's `data` bit flags.
 static SWIFT_CLASS_METADATA: OnceLock<RwLock<HashSet<usize>>> = OnceLock::new();
 
+/// Releases any fallback serial executor queue tied to `object` when it is destroyed.
+pub(crate) fn forget_executor_queue(object: usize) {
+    actors::forget_executor_queue(object);
+}
+
 /// Registers every Swift 5 C-runtime ABI symbol implemented across the runtime submodules.
 pub fn register(registry: &mut Registry) {
     heap_object::register(registry);

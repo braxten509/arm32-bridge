@@ -64,7 +64,9 @@ pub use dynamic_loader::find_symbol;
 pub(crate) use exception_delivery::{get_faulting_thread_state, set_faulting_thread_state, try_handle_mach_exception};
 pub use host::{host_clock, host_nanoseconds, MachTimespec};
 pub use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
+pub use messages::{port_has_messages, send_port_message, try_receive_port_message, unwatch_port, watch_port};
 pub(crate) use object_classes::ObjectKind;
+pub use ports::allocate_send_port;
 pub use queue_context::is_in_turn_of;
 pub use queue_functions::{closure_block, function_block, object_function_block, HEAP_BLOCK_FLAGS};
 pub use queue_records::{

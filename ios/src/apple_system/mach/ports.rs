@@ -79,6 +79,8 @@ pub(super) struct PortRecord {
     pub members: HashSet<u32>,
     pub notifications: HashMap<i32, u32>,
     pub memory_entry: Option<Arc<MemoryEntry>>,
+    /// Callbacks notified outside the port lock when a message is enqueued on this port.
+    pub watchers: Vec<(u64, Arc<dyn Fn() + Send + Sync>)>,
 }
 
 pub(super) struct PortTable {
@@ -434,7 +436,7 @@ extern "C" fn mach_port_request_notification(
 }
 
 /// Allocates a real Mach port holding one receive right and one send right for internal handles.
-pub(super) fn allocate_send_port() -> u32 {
+pub fn allocate_send_port() -> u32 {
     let mut name = MACH_PORT_NULL;
     let options = PORT_OPTION_INSERT_SEND_RIGHT;
     if mach_port_construct(0, &options, 0, &mut name) == KERN_SUCCESS {

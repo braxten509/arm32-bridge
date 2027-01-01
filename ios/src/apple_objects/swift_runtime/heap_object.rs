@@ -614,6 +614,7 @@ fn finalize_object_storage(object: *mut HeapObject) {
     if object.is_null() {
         return;
     }
+    super::actors::forget_executor_queue(object as usize);
     let header = unsafe { &*object };
     loop {
         let bits = header.ref_counts.load(Ordering::Acquire);

@@ -22,13 +22,15 @@ pub(super) use super::loop_work::take_due;
 use super::loop_work::{discard, is_cancelled, next_due, run_queued, run_woken, runs_in, runs_now, Part};
 pub(super) use super::loop_work::{message, Later, MAIN_LATER};
 use super::{
-    is_common_mode, mode_name, running, thread, timer, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET, TRACKING_MODE,
+    is_common_mode, mode_name, running, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET,
+    TRACKING_MODE,
 };
 use crate::apple::core_data::core_foundation::{tell_observers, Activity};
 use crate::apple::core_data::{changes, collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, BlockHeader};
 use crate::doors::base as doors;
 use crate::loader::symbols::{self, Registry};
 use crate::loader::waiting::waiting;
@@ -58,15 +60,23 @@ thread_local! {
 pub enum Work {
     /// Objective-C block for the main dispatch queue (caller retains its copy).
     Block(usize),
+    /// Mode-aware block queued by `CFRunLoopPerformBlock` / `NSRunLoop -performBlock:`.
+    PerformBlock(Vec<String>, usize),
     /// Closure submitted by the dispatch layer (`dispatch_async`/`dispatch_sync`) for the main queue.
     Queue(Box<dyn FnOnce() + Send>),
     /// Internal host callback for the main thread.
     Native(Box<dyn FnOnce() + Send>),
     /// Host callback delivered only in one of the modes its source registered for.
     Source(Vec<String>, Box<dyn FnOnce() + Send>),
-    /// A signalled `CFRunLoopSource`'s turn. The flag is cleared when the source is invalidated; the
-    /// answer says whether its callback ran.
-    Signal(Arc<AtomicBool>, Box<dyn FnOnce() -> bool + Send>),
+    /// A signalled `CFRunLoopSource` (version 0 or Mach-port version 1).
+    ///
+    /// `live` is cleared when the source is removed or invalidated; `perform` reports whether it ran.
+    Signal {
+        live: Arc<AtomicBool>,
+        modes: Option<Vec<String>>,
+        version1: bool,
+        perform: Box<dyn FnOnce() -> bool + Send>,
+    },
     /// Objective-C message scheduled in specific run-loop modes (`None` means common modes).
     Message {
         target: Id,
@@ -85,14 +95,18 @@ pub struct Loop {
     pub(super) queued: AtomicU64,
     pub(super) timers: Mutex<Vec<Id>>,
     wake: Condvar,
+    /// Bumped under `queue` in `notify()` so wakes arriving while reading deadlines are never lost.
+    wake_count: AtomicU64,
     /// Set once its thread has run this loop (the main loop always counts as running).
     ran: AtomicBool,
     /// Set once its thread exits so subsequent work is discarded immediately.
     ended: AtomicBool,
-    /// Set by `CFRunLoopStop` to end the innermost run.
-    pub(super) stopped: AtomicBool,
-    /// How many ports the game added; messages to them wake the loop.
-    pub(super) ports: AtomicUsize,
+    /// Per-run stop flags (innermost run last), set by `CFRunLoopStop`.
+    stops: Mutex<Vec<bool>>,
+    /// Count of active `true` entries in `stops` for a lock-free fast path.
+    stop_signals: AtomicUsize,
+    /// Ports added via `-[NSRunLoop addPort:forMode:]`, paired with their mode name.
+    ports: Mutex<Vec<(Id, String)>>,
     /// Currently active run-loop mode (`None` when idle outside a run).
     pub(super) mode: Mutex<Option<String>>,
     /// Extra modes added via `CFRunLoopAddCommonMode`.
@@ -109,10 +123,12 @@ impl Loop {
             queued: AtomicU64::new(0),
             timers: Mutex::new(Vec::new()),
             wake: Condvar::new(),
+            wake_count: AtomicU64::new(0),
             ran: AtomicBool::new(false),
             ended: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            ports: AtomicUsize::new(0),
+            stops: Mutex::new(Vec::new()),
+            stop_signals: AtomicUsize::new(0),
+            ports: Mutex::new(Vec::new()),
             mode: Mutex::new(None),
             common_modes: Mutex::new(Vec::new()),
             #[cfg(feature = "own_tests")]
@@ -155,11 +171,36 @@ impl Loop {
         std::ptr::eq(self, &MAIN_LOOP) || self.ran.load(Ordering::Relaxed)
     }
 
-    /// Whether no work, timer or port is left.
-    pub(super) fn is_idle(&self) -> bool {
-        self.queue.lock().unwrap().iter().all(|(_, work)| is_cancelled(work))
-            && self.timers.lock().unwrap().is_empty()
-            && self.ports.load(Ordering::Relaxed) == 0
+    /// Records a port added to `mode` on this loop.
+    pub(super) fn add_port(&self, port: Id, mode: String) {
+        self.ports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((port, mode));
+    }
+
+    /// Removes one matching `(port, mode)` entry; reports whether one was present.
+    pub(super) fn remove_port(&self, port: Id, mode: &str) -> bool {
+        let mut ports = self.ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = ports
+            .iter()
+            .position(|(saved_port, saved_mode)| *saved_port == port && saved_mode == mode)
+        {
+            ports.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reports whether this loop has at least one port registered for `mode`.
+    pub(super) fn has_port_in_mode(&self, mode: &str) -> bool {
+        let common = self.has_common_mode(mode);
+        self.ports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|(_, saved_mode)| saved_mode == mode || (common && saved_mode == COMMON_MODES))
     }
 
     /// Whether any queued work can run in `mode`.
@@ -168,13 +209,42 @@ impl Loop {
             .lock()
             .unwrap()
             .iter()
-            .any(|(_, work)| !is_cancelled(work) && runs_in(work, mode))
+            .any(|(_, work)| !is_cancelled(work) && runs_in(self, work, mode))
     }
 
     pub(super) fn notify(&self) {
-        // Lock the queue briefly so a sleeping loop cannot miss the wakeup between check and wait.
-        drop(self.queue.lock().unwrap());
+        // Lock the queue and bump `wake_count` under it so a loop reading deadlines cannot miss us.
+        let guard = self.queue.lock().unwrap();
+        self.wake_count.fetch_add(1, Ordering::SeqCst);
+        drop(guard);
         self.wake.notify_all();
+    }
+
+    /// Marks the innermost active run of this loop stopped and wakes it; ignored if idle.
+    pub(super) fn stop(&self) {
+        {
+            let mut stops = self.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(top) = stops.last_mut() {
+                if !*top {
+                    *top = true;
+                    self.stop_signals.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+        self.notify();
+    }
+
+    /// Reports whether the run at nesting depth `level` has been stopped.
+    fn is_stopped(&self, level: usize) -> bool {
+        if self.stop_signals.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        self.stops
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(level)
+            .copied()
+            .unwrap_or(false)
     }
 }
 
@@ -202,6 +272,15 @@ pub fn is_main_thread_id(thread: u64) -> bool {
 /// Wakes the main thread's run loop from idle waiting so it runs another turn.
 pub fn wake_main() {
     MAIN_LOOP.notify();
+}
+
+/// Wakes an Objective-C/CoreFoundation run-loop object (`0` targets the main loop) without queuing work.
+pub fn wake_object(run_loop: Id) {
+    if run_loop == 0 || run_loop == main_run_loop() {
+        MAIN_LOOP.notify();
+    } else {
+        loop_of(run_loop).notify();
+    }
 }
 
 /// Queues `work` onto the main thread's run loop.
@@ -386,13 +465,28 @@ pub(super) fn run_turns(
     mode: &str,
     leaves_empty: Option<Id>,
 ) -> End {
-    run_loop.stopped.store(false, Ordering::SeqCst);
+    let stop_level = {
+        let mut stops = run_loop.stops.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let level = stops.len();
+        stops.push(false);
+        level
+    };
     run_loop.ran.store(true, Ordering::Relaxed);
-    /// Restores the enclosing run-loop mode when a nested run finishes or unwinds.
+    /// Restores the enclosing run-loop mode and pops this run's stop flag on exit or unwind.
     struct Running(&'static Loop, Option<String>);
     impl Drop for Running {
         fn drop(&mut self) {
             *self.0.mode.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.1.take();
+            let was_stopped = self
+                .0
+                .stops
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop()
+                == Some(true);
+            if was_stopped {
+                self.0.stop_signals.fetch_sub(1, Ordering::SeqCst);
+            }
         }
     }
     let _running = Running(
@@ -433,9 +527,9 @@ pub(super) fn run_turns(
         tell(turn_mode, Activity::BeforeSources);
         // Only a run that never waits has its timers and main-queue blocks here; else they follow the wait.
         if never_waits {
-            handled |= run_woken(run_loop, turn_mode, main, Part::Everything);
+            handled |= run_woken(run_loop, turn_mode, main, Part::Everything, once);
         } else {
-            handled |= run_queued(run_loop, turn_mode, main, Part::Sources);
+            handled |= run_queued(run_loop, turn_mode, main, Part::Sources, once);
             tell(turn_mode, Activity::BeforeWaiting);
         }
         if main {
@@ -469,11 +563,11 @@ pub(super) fn run_turns(
             main_work(main, counted::dealloc_pending);
         }
         let current = now();
-        if never_waits {
+        if never_waits || until.is_some_and(|end| current >= end) {
             tell(turn_mode, Activity::Exit);
             return End::TimedOut { handled };
         }
-        if run_loop.stopped.swap(false, Ordering::SeqCst) {
+        if run_loop.is_stopped(stop_level) {
             tell(turn_mode, Activity::Exit);
             return End::Stopped;
         }
@@ -481,6 +575,7 @@ pub(super) fn run_turns(
             tell(turn_mode, Activity::Exit);
             return End::Emptied { handled };
         }
+        let wake_before = run_loop.wake_count.load(Ordering::SeqCst);
         let mut wait_until = next_due(run_loop, turn_mode, main).unwrap_or(current + MAX_IDLE_WAIT_SECONDS);
         let marks = changes::elsewhere();
         if pictures {
@@ -495,12 +590,14 @@ pub(super) fn run_turns(
             wait_until = wait_until.min(end);
         }
         let guard = run_loop.queue.lock().unwrap();
+        let woken = run_loop.wake_count.load(Ordering::SeqCst) != wake_before;
         let marked = pictures && changes::elsewhere() != marks;
-        if !marked
-            && !run_loop.stopped.load(Ordering::SeqCst)
+        if !woken
+            && !marked
+            && !run_loop.is_stopped(stop_level)
             && !guard
                 .iter()
-                .any(|(number, work)| runs_now(*number, work, turn_mode, u64::MAX))
+                .any(|(number, work)| runs_now(run_loop, *number, work, turn_mode, u64::MAX))
             && wait_until > current
         {
             let seconds = (wait_until - current).min(MAX_IDLE_WAIT_SECONDS);
@@ -511,12 +608,12 @@ pub(super) fn run_turns(
             drop(guard);
         }
         tell(turn_mode, Activity::AfterWaiting);
-        handled |= run_woken(run_loop, turn_mode, main, Part::Woken);
+        handled |= run_woken(run_loop, turn_mode, main, Part::Woken, once);
         let end = if once && handled {
             End::Handled
         } else if until.is_some_and(|end| now() >= end) {
             End::TimedOut { handled }
-        } else if run_loop.stopped.swap(false, Ordering::SeqCst) {
+        } else if run_loop.is_stopped(stop_level) {
             End::Stopped
         } else if leaves_empty.is_some_and(|object| running::has_nothing_left(run_loop, object, mode)) {
             End::Emptied { handled }
@@ -607,14 +704,12 @@ extern "C" fn run_loop_perform_in_modes(this: Id, _: Sel, modes: Id, block: usiz
     if block == 0 {
         return;
     }
-    // A block operation keeps the block and gives the loop an object it can send a message to.
-    let operation = runtime::send(
-        runtime::class_named("NSBlockOperation"),
-        "blockOperationWithBlock:",
-        &[block],
-    );
-    let modes = collections::array_items(modes).into_iter().map(mode_name).collect();
-    post_to_object(this, message(operation, runtime::sel("start"), 0, None, Some(modes)));
+    let modes: Vec<String> = collections::array_items(modes).into_iter().map(mode_name).collect();
+    if modes.is_empty() {
+        return;
+    }
+    let copied = block_copy(block as *mut BlockHeader) as usize;
+    post_to_object(this, Work::PerformBlock(modes, copied));
 }
 
 extern "C" fn cf_run_loop_get_current() -> Id {

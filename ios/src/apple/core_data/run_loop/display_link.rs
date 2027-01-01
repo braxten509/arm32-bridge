@@ -11,8 +11,8 @@
 use std::sync::OnceLock;
 
 use super::clock::now;
-use super::loop_core::loop_of;
-use super::timer::{free_state, make_timer, schedule, timer, timer_invalidate};
+use super::loop_core::{loop_of, Loop};
+use super::timer::{free_state, make_timer, schedule, timer, timer_invalidate, TimerState};
 use super::timer_bridge::remove_timer;
 use super::{mode_name, INSTANCE_SIZE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -134,10 +134,30 @@ fn keep_frame_interval() -> bool {
     *KEEP.get_or_init(|| std::env::var("IOS_FRAME_INTERVAL").is_ok_and(|value| value == "1"))
 }
 
+fn wake_owner(owner: Option<&'static Loop>) {
+    if let Some(run_loop) = owner {
+        run_loop.notify();
+    }
+}
+
+/// Brings `fire_at` forward onto the vsync grid when a rate change shortens the interval.
+fn reschedule_for_rate(state: &mut TimerState) -> Option<&'static Loop> {
+    let (origin, step) = crate::apple::graphics::vsync::grid();
+    let next = crate::apple::graphics::vsync::next_on_grid(origin, step, now() + (state.interval - step).max(0.0));
+    if next < state.fire_at {
+        state.fire_at = next;
+    }
+    (!state.paused && state.valid).then_some(state.owner).flatten()
+}
+
 extern "C" fn display_link_set_frame_interval(this: Id, _: Sel, frames: isize) {
-    let mut state = timer(this);
-    state.frames = frames.max(1);
-    state.interval = link_interval(refresh_seconds(), frames, keep_frame_interval());
+    let owner = {
+        let mut state = timer(this);
+        state.frames = frames.max(1);
+        state.interval = link_interval(refresh_seconds(), frames, keep_frame_interval());
+        reschedule_for_rate(&mut state)
+    };
+    wake_owner(owner);
 }
 
 extern "C" fn display_link_frame_interval(this: Id, _: Sel) -> isize {
@@ -145,24 +165,36 @@ extern "C" fn display_link_frame_interval(this: Id, _: Sel) -> isize {
 }
 
 extern "C" fn display_link_set_preferred_fps(this: Id, _: Sel, frames_per_second: isize) {
-    timer(this).rates.preferred = frames_per_second as f32;
-    if frames_per_second > 0 && keep_frame_interval() {
-        timer(this).interval = (1.0 / frames_per_second as f64).max(refresh_seconds());
-    }
+    let owner = {
+        let mut state = timer(this);
+        state.rates.preferred = frames_per_second as f32;
+        if frames_per_second > 0 && keep_frame_interval() {
+            state.interval = (1.0 / frames_per_second as f64).max(refresh_seconds());
+        }
+        reschedule_for_rate(&mut state)
+    };
+    wake_owner(owner);
 }
 
 extern "C" fn display_link_preferred_fps(this: Id, _: Sel) -> isize {
     timer(this).rates.preferred as isize
 }
 
-extern "C" fn display_link_set_rates(this: Id, selector: Sel, rates: FrameRates) {
+extern "C" fn display_link_set_rates(this: Id, _: Sel, rates: FrameRates) {
     let wanted = if rates.preferred > 0.0 {
         rates.preferred
     } else {
         rates.maximum
+    } as isize;
+    let owner = {
+        let mut state = timer(this);
+        state.rates = rates;
+        if wanted > 0 && keep_frame_interval() {
+            state.interval = (1.0 / wanted as f64).max(refresh_seconds());
+        }
+        reschedule_for_rate(&mut state)
     };
-    display_link_set_preferred_fps(this, selector, wanted as isize);
-    timer(this).rates = rates;
+    wake_owner(owner);
 }
 
 extern "C" fn display_link_rates(this: Id, _: Sel) -> FrameRates {
@@ -170,7 +202,15 @@ extern "C" fn display_link_rates(this: Id, _: Sel) -> FrameRates {
 }
 
 extern "C" fn display_link_set_paused(this: Id, _: Sel, paused: u8) {
-    timer(this).paused = paused != 0;
+    let owner = {
+        let mut state = timer(this);
+        let now_paused = paused != 0;
+        let was_paused = std::mem::replace(&mut state.paused, now_paused);
+        (was_paused && !now_paused && state.valid)
+            .then_some(state.owner)
+            .flatten()
+    };
+    wake_owner(owner);
 }
 
 extern "C" fn display_link_paused(this: Id, _: Sel) -> bool {

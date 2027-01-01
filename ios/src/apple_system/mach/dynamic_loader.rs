@@ -148,11 +148,12 @@ extern "C" fn gamebridge_dlsym_from(handle: usize, name: *const libc::c_char, ca
     let name = unsafe { cstr(name as usize) };
     let linker_name = format!("_{name}");
     let files = images::all_images();
-    let caller = images::image_containing(caller).map_or(0, |file| file.number);
+    let caller_number = images::image_containing(caller).map(|file| file.number);
     let found = match handle as isize {
         RTLD_DEFAULT => search_files(&files, 0, &linker_name),
-        RTLD_SELF => search_files(&files, caller, &linker_name),
-        RTLD_NEXT => search_files(&files, caller + 1, &linker_name),
+        RTLD_SELF => search_with_dependencies(&files, caller_number.unwrap_or(0), &linker_name)
+            .or_else(|| system_address(&linker_name, ZLIB_PATH)),
+        RTLD_NEXT => search_files(&files, caller_number.map_or(1, |number| number + 1), &linker_name),
         RTLD_MAIN_ONLY => export_of(&files, 0, &linker_name),
         _ => match target(handle & !FIRST_ONLY_BIT) {
             Some(Target::File(file)) if handle & FIRST_ONLY_BIT != 0 => export_of(&files, file.number, &linker_name),
