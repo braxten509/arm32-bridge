@@ -263,6 +263,16 @@ pub(crate) fn compared_name(name: &str) -> String {
     identifier(&format!("{name}_compared"))
 }
 
+/// The uniform that holds how many levels the texture `name` has, or for one with several samples per
+/// pixel how many samples. GLSL ES can ask for neither, so the backend sets it.
+pub(crate) fn count_name(name: &str, kind: &ResourceKind) -> String {
+    let counted = match kind {
+        ResourceKind::Texture2DSamples | ResourceKind::Texture2DSamplesArray => "samples",
+        _ => "levels",
+    };
+    identifier(&format!("{name}_{counted}"))
+}
+
 /// The way from a cube's middle to a place on one of its faces, both counted from 0 to 1.
 pub(crate) const CUBE_DIRECTION: &str = "vec3 metal_cube_direction(vec2 place, int face) {
     vec2 across = place * 2.0 - 1.0;

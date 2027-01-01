@@ -805,7 +805,7 @@
 - coordinate {CLLocationCoordinate2D=dd}@: CLLocation MKPointAnnotation
 - coordinateReadingItemAtURL:options:error:byAccessor: v@:@Q^@@? NSFileCoordinator
 - coordinateReadingItemAtURL:options:writingItemAtURL:options:error:byAccessor: v@:@Q@Q^@@? NSFileCoordinator
-- coordinateSpace @@: UIScreen UIWindowScene
+- coordinateSpace @@: UIScreen UIView UIWindowScene
 - coordinateWritingItemAtURL:options:error:byAccessor: v@:@Q^@@? NSFileCoordinator
 - coordinateWritingItemAtURL:options:writingItemAtURL:options:error:byAccessor: v@:@Q@Q^@@? NSFileCoordinator
 + copy @@: NSObject

@@ -7,7 +7,7 @@
 //! Main parts, in order: `Term`, `BufferUse`, `TextureUse`, `Translator` with name lookup, type
 //! resolution and conversions, and the private struct builder.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::glsl_memory::{Offset, Words};
@@ -206,6 +206,8 @@ pub(crate) struct EmittedHelper {
     pub(crate) plain: Vec<usize>,
     /// The places of the textures it reads, writes, samples, or queries at all.
     pub(crate) used_textures: Vec<usize>,
+    /// The places of the textures it asks for their number of levels or samples.
+    pub(crate) counted: Vec<usize>,
     /// Samplers recorded on each texture parameter: `(parameter_position, sampler, compares)`.
     pub(crate) recorded_samplers: Vec<(usize, SamplerChoice, bool)>,
 }
@@ -237,6 +239,10 @@ pub(crate) struct Translator<'p> {
     pub(crate) plain_parameters: HashSet<String>,
     /// The textures the function being translated is given and uses in any way.
     pub(crate) used_parameters: HashSet<String>,
+    /// The uniforms asked for that hold a texture's number of levels or samples.
+    pub(crate) counted_textures: BTreeSet<String>,
+    /// The texture parameters a helper asks for that number.
+    pub(crate) counted_parameters: HashSet<String>,
     /// Samplers paired with texture parameters while translating the current helper.
     pub(crate) parameter_samplers: Vec<(String, SamplerChoice, bool)>,
     /// Resources extracted from argument buffers by this entry point.
@@ -277,6 +283,8 @@ impl<'p> Translator<'p> {
             compared_parameters: HashSet::new(),
             plain_parameters: HashSet::new(),
             used_parameters: HashSet::new(),
+            counted_textures: BTreeSet::new(),
+            counted_parameters: HashSet::new(),
             parameter_samplers: Vec::new(),
             held: Vec::new(),
             argument_layouts: Vec::new(),

@@ -1,10 +1,11 @@
-//! MSL texture methods (`sample`, `read`, `write`, sizes) as GLSL ES texture functions.
+//! MSL texture methods (`sample`, `read`, `write`, `gather`) as GLSL ES texture functions.
 //!
 //! Used by `msl_expressions.rs` for every method call. A method or option GLSL ES lacks is an
-//! error. Uses `msl_scope`, `msl_types` and `glsl_shapes`.
+//! error. Questions about a texture are in `msl_texture_queries.rs`. Uses `msl_scope`, `msl_types` and
+//! `glsl_shapes`.
 //!
-//! Main parts, in order: `method`, then private lowerings for sampling, level options, reads,
-//! writes and size queries.
+//! Main parts, in order: `method`, then private lowerings for sampling, level options, reads and
+//! writes.
 
 use super::air_samplers::shifted_layer;
 use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
@@ -62,11 +63,18 @@ impl Translator<'_> {
             | "atomic_fetch_and"
             | "atomic_fetch_or"
             | "atomic_fetch_xor"
+            | "atomic_fetch_sub"
             | "atomic_exchange"
+            | "atomic_load"
+            | "atomic_store"
             | "atomic_compare_exchange_weak" => self.texture_atomic(&name, &texture, method, arguments),
             "get_width" => self.size(&name, &texture, "x", arguments),
             "get_height" => self.size(&name, &texture, "y", arguments),
             "get_depth" | "get_array_size" => self.size(&name, &texture, "z", arguments),
+            "get_num_mip_levels" | "get_num_samples" => self.count(&name, &texture, method),
+            "calculate_clamped_lod" | "calculate_unclamped_lod" => {
+                self.level_of_detail(&name, &texture, method, arguments)
+            }
             _ => Err(format!("texture method '{method}' is not supported")),
         }
     }
@@ -580,36 +588,5 @@ impl Translator<'_> {
         let color = convert(color, &shape, &Shape::Vector(texture.sample, 4))?;
         let (position, _) = self.pixel(texture, name, arguments, 1)?;
         Ok(Term::Nothing(format!("imageStore({name}, {position}, {color})")))
-    }
-
-    fn size(
-        &mut self,
-        name: &str,
-        texture: &TextureShape,
-        axis: &str,
-        arguments: &[MslExpression],
-    ) -> Result<Term, String> {
-        let call = if texture.written && texture.wraps {
-            self.mark_texture_used(name);
-            format!("imageSize({name}).x * imageSize({name}).y")
-        } else if texture.written {
-            self.mark_texture_used(name);
-            format!("imageSize({name}).{axis}")
-        } else {
-            let level = match arguments.first() {
-                Some(level) => self.value_as(level, &Shape::Scalar(Scalar::Int))?,
-                None => "0".to_string(),
-            };
-            let name = self.note_sampling(name, false);
-            match texture.kind {
-                ResourceKind::Texture2DSamples | ResourceKind::Texture2DSamplesArray => {
-                    format!("textureSize({name}).{axis}")
-                }
-                // A buffer's pixels go on row after row.
-                _ if texture.wraps => format!("textureSize({name}, 0).x * textureSize({name}, 0).y"),
-                _ => format!("textureSize({name}, {level}).{axis}"),
-            }
-        };
-        Ok(Term::value(format!("uint({call})"), Shape::Scalar(Scalar::Uint)))
     }
 }

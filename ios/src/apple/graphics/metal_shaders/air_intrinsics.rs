@@ -90,7 +90,7 @@ pub(crate) fn emit_call(
         sample(emitter, result_id, rest, arguments)?;
     } else if rest.starts_with("gather_") {
         gather(emitter, result_id, rest, arguments)?;
-    } else if rest.starts_with("get_num_mip_levels_") {
+    } else if rest.starts_with("get_num_mip_levels_") || rest.starts_with("get_num_samples_") {
         let texture = arguments
             .first()
             .copied()

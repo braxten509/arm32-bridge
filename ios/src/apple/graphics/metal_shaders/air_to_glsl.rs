@@ -24,6 +24,7 @@ use super::air_values::{Buffer, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirFunction, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{header, stage_prefix, straight_value, with_extensions, Scalar, Shape};
+use super::glsl_textures::count_name;
 use super::reflection::{reflect_buffer, reflect_sampler, reflect_texture, ReflectedArgument};
 use super::{
     ArgumentLayout, ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
@@ -156,7 +157,8 @@ fn declare_textures(uses: &[TextureUse], collected: &mut Interface) {
         let declaration = item.texture.declare(&item.name, item.compares, gl_binding);
         let _ = writeln!(collected.declarations, "{declaration}");
         if item.counts_levels {
-            let _ = writeln!(collected.declarations, "uniform highp int {}_levels;", item.name);
+            let counted = count_name(&item.name, &item.texture.kind);
+            let _ = writeln!(collected.declarations, "uniform highp int {counted};");
         }
         collected.bindings.push(ResourceBinding {
             name: item.name.clone(),

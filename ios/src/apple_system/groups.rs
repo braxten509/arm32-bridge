@@ -63,14 +63,21 @@ pub(crate) extern "C" fn dispatch_group_create() -> usize {
     object
 }
 
+/// As in Apple's libdispatch, a group with work in it keeps itself until the last leave, so its creator
+/// may let go of it right after asking to be told.
 extern "C" fn dispatch_group_enter(handle: usize) {
-    group(handle).state.lock().unwrap().count += 1;
+    let mut state = group(handle).state.lock().unwrap();
+    state.count += 1;
+    if state.count == 1 {
+        counted::retain(handle);
+    }
 }
 
 extern "C" fn dispatch_group_leave(handle: usize) {
     let group = group(handle);
-    let ready = {
+    let (ready, was_entered) = {
         let mut state = group.state.lock().unwrap();
+        let was_entered = state.count > 0;
         state.count -= 1;
         if state.count < 0 {
             crate::log!(
@@ -82,12 +89,16 @@ extern "C" fn dispatch_group_leave(handle: usize) {
             return;
         }
         state.emptied += 1;
-        std::mem::take(&mut state.notify)
+        (std::mem::take(&mut state.notify), was_entered)
     };
     group.empty.notify_all();
     for (queue, block) in ready {
         mach::send_copied(queue, block);
         counted::release(queue);
+    }
+    // Last, since this may free the group.
+    if was_entered {
+        counted::release(handle);
     }
 }
 
@@ -147,35 +158,17 @@ struct GroupBlock {
 
 extern "C" fn run_group_block(block: usize) {
     let block = block as *mut GroupBlock;
-    let (work, group) = unsafe {
-        (
-            std::mem::replace(&mut (*block).work, 0),
-            std::mem::replace(&mut (*block).group, 0),
-        )
-    };
+    let (work, group) = unsafe { (std::mem::replace(&mut (*block).work, 0), (*block).group) };
     unsafe { mach::call_block(work) };
     mach::block_release(work as *mut BlockHeader);
-    if group != 0 {
-        dispatch_group_leave(group);
-        counted::release(group);
-    }
+    dispatch_group_leave(group);
 }
 
 extern "C" fn copy_group_block(_destination: usize, _source: usize) {}
 
-/// Its last release: the work and group reference, if it never ran, go too.
+/// Its last release: the work, if it never ran, goes too.
 extern "C" fn dispose_group_block(block: usize) {
-    let block = block as *mut GroupBlock;
-    let (work, group) = unsafe {
-        (
-            std::mem::replace(&mut (*block).work, 0),
-            std::mem::replace(&mut (*block).group, 0),
-        )
-    };
-    mach::block_release(work as *mut BlockHeader);
-    if group != 0 {
-        counted::release(group);
-    }
+    mach::block_release(unsafe { (*(block as *const GroupBlock)).work } as *mut BlockHeader);
 }
 
 pub(crate) extern "C" fn dispatch_group_async(handle: usize, queue: usize, block: usize) {
@@ -189,7 +182,6 @@ pub(crate) extern "C" fn dispatch_group_async(handle: usize, queue: usize, block
         ])
     }) as *const [usize; 4];
     let isa = mach::MALLOC_BLOCK_CLASS.load(std::sync::atomic::Ordering::Relaxed);
-    counted::retain(handle);
     dispatch_group_enter(handle);
     let runner = GroupBlock {
         header: BlockHeader {
