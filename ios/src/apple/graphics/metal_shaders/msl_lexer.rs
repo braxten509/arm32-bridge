@@ -197,6 +197,9 @@ fn read_number(source: &str, start: usize) -> (TokenKind, usize) {
         while index < bytes.len() && bytes[index].is_ascii_hexdigit() {
             index += 1;
         }
+        if let Some(float) = read_hex_float(source, start + 2, index) {
+            return float;
+        }
         while index < bytes.len() && matches!(bytes[index], b'u' | b'U' | b'l' | b'L') {
             index += 1;
         }
@@ -239,6 +242,45 @@ fn read_number(source: &str, start: usize) -> (TokenKind, usize) {
     } else {
         (TokenKind::IntLiteral(text), index)
     }
+}
+
+/// `0x1.8p-3f`: a float whose digits are hexadecimal and whose exponent counts doublings.
+///
+/// `digits` is where they start and `end` where the whole part of them ends.
+fn read_hex_float(source: &str, digits: usize, end: usize) -> Option<(TokenKind, usize)> {
+    let bytes = source.as_bytes();
+    let mut index = end;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        while bytes.get(index).is_some_and(u8::is_ascii_hexdigit) {
+            index += 1;
+        }
+    }
+    if !matches!(bytes.get(index), Some(b'p' | b'P')) {
+        return None;
+    }
+    let mut value = 0.0f64;
+    let mut place = None;
+    for digit in source[digits..index].chars() {
+        match digit.to_digit(16) {
+            Some(digit) => {
+                value = value * 16.0 + f64::from(digit);
+                place = place.map(|place: i32| place + 1);
+            }
+            None => place = Some(0),
+        }
+    }
+    let exponent_start = index + 1;
+    index = exponent_start + usize::from(matches!(bytes.get(exponent_start), Some(b'+' | b'-')));
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index += 1;
+    }
+    let exponent: i32 = source[exponent_start..index].parse().ok()?;
+    value *= 2.0f64.powi(exponent - 4 * place.unwrap_or(0));
+    if matches!(bytes.get(index), Some(b'f' | b'F' | b'h' | b'H')) {
+        index += 1;
+    }
+    Some((TokenKind::FloatLiteral(format!("{value:?}")), index))
 }
 
 fn read_operator(bytes: &[u8], index: usize) -> Option<(TokenKind, usize)> {

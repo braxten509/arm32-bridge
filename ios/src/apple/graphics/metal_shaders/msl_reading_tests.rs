@@ -4,7 +4,7 @@
 //!
 //! Main parts, in order: the shader text, the check that it is read, and the check of parts picked twice.
 
-use super::{compile_msl, ShaderStage};
+use super::{compile_msl, ResourceKind, ShaderStage};
 
 /// The things such tools write that a simple reader stumbles over, one kernel and one pair of stages.
 const TOOL_WRITTEN: &str = r#"
@@ -126,4 +126,53 @@ fragment metal::float4 main_fragment(VertexOut input [[stage_in]]) {
     let names: Vec<&str> = library.functions.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(names, ["main_vertex", "main_fragment"]);
     assert!(library.functions[1].glsl_source.contains("discard;"));
+}
+
+/// ANGLE's way with textures: pointers to a texture and its sampler, held in a template struct.
+///
+/// GLSL has no such pointers, so each must be followed to the argument it was filled with.
+#[own_test]
+fn textures_held_in_structs_are_followed() {
+    const SOURCE: &str = r#"
+#include <metal_stdlib>
+#define SWAPPED_INDEX 3
+constant bool swapped [[function_constant(SWAPPED_INDEX)]];
+template <typename T>
+struct Env {
+    thread T *texture;
+    thread metal::sampler *sampler;
+};
+struct Globals {
+    Env<metal::texture2d<float>> first;
+    Env<metal::texture2d<float>> second;
+};
+template <typename T>
+thread T *address_of_it(thread T &value) {
+    return &value;
+}
+static metal::float4 read(thread Env<metal::texture2d<float>> &env) {
+    return (*env.texture).sample(*env.sampler, metal::float2(0.5));
+}
+static metal::float4 both(thread Globals &globals) {
+    return swapped ? read(globals.second) : read(globals.first) + read(globals.second);
+}
+fragment metal::float4 main0(metal::texture2d<float> one [[texture(0)]], metal::sampler first [[sampler(0)]],
+                             metal::texture2d<float> other [[texture(1)]], metal::sampler second [[sampler(1)]]) {
+    Globals globals;
+    globals.first.texture = address_of_it(one);
+    globals.first.sampler = address_of_it(first);
+    globals.second.texture = address_of_it(other);
+    globals.second.sampler = address_of_it(second);
+    return both(globals);
+}
+"#;
+    let library = compile_msl(SOURCE, &[]).expect("textures held in a struct translate");
+    let mut read: Vec<u32> = library.functions[0]
+        .bindings
+        .iter()
+        .filter(|binding| binding.kind == ResourceKind::Texture2D)
+        .map(|binding| binding.metal_index)
+        .collect();
+    read.sort_unstable();
+    assert_eq!(read, [0, 1], "each struct leads to its own texture");
 }

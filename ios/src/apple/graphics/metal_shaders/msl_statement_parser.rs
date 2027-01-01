@@ -38,6 +38,9 @@ impl<'a> Parser<'a> {
 
     fn parse_nested_statement(&mut self) -> Result<MslStatement, String> {
         self.skip_leading_marks();
+        if self.peek_ident("using") && self.peek_at(2).kind == TokenKind::Assign {
+            return self.parse_local_type();
+        }
         if self.peek_ident("static_assert") || (self.peek_ident("using") && self.peek_at(1).kind != TokenKind::Assign) {
             self.skip_item();
             return Ok(MslStatement::Empty);
@@ -134,6 +137,18 @@ impl<'a> Parser<'a> {
         let expression = self.parse_sequence()?;
         self.expect(&TokenKind::Semicolon)?;
         Ok(MslStatement::Expression(expression))
+    }
+
+    /// `using Name = type;` inside a body: the name is worked out when the function is translated.
+    fn parse_local_type(&mut self) -> Result<MslStatement, String> {
+        self.advance();
+        let name = self.expect_ident()?;
+        self.expect(&TokenKind::Assign)?;
+        let named = self.parse_type()?;
+        self.expect(&TokenKind::Semicolon)?;
+        self.known_types.insert(name.clone());
+        self.local_types.push((name, named));
+        Ok(MslStatement::Empty)
     }
 
     fn parse_for_statement(&mut self) -> Result<MslStatement, String> {

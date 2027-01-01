@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
 use super::msl_lexer::TokenKind;
 use super::msl_parser::Parser;
+use super::msl_scope::Translator;
 use super::msl_types::{MslProgram, MslStruct, MslType};
 
 impl Parser<'_> {
@@ -114,6 +115,11 @@ impl Parser<'_> {
             if self.eat(&TokenKind::Semicolon) {
                 return Ok(Some(name));
             }
+            // `struct Name<T, 2> {...}` is one case of a struct told already; it is left out.
+            if self.peek().kind == TokenKind::Less {
+                self.skip_item();
+                return Ok(None);
+            }
             let fields = self.parse_struct_body()?;
             self.eat(&TokenKind::Semicolon);
             let template_parameters = parameters.iter().map(|(param, _)| param.clone()).collect();
@@ -133,11 +139,15 @@ impl Parser<'_> {
         self.skip_leading_marks();
         let name = self.expect_ident()?;
         if let Some(mut function) = self.parse_function(None, return_type, name)? {
-            // Function template parameters with defaults (like `enable_if` guards) are omitted from inference.
-            function.template_parameters = parameters
-                .into_iter()
-                .filter_map(|(param, default)| default.is_none().then_some(param))
-                .collect();
+            // A parameter with a default is not inferred: its type follows from the others.
+            let mut defaulted = Vec::new();
+            for (param, default) in parameters {
+                match default {
+                    Some(text) => defaulted.push((param, type_from_text(&text))),
+                    None => function.template_parameters.push(param),
+                }
+            }
+            function.computed_types.splice(0..0, defaulted);
             program.functions.push(function);
         }
         Ok(None)
@@ -154,6 +164,39 @@ impl Parser<'_> {
             }
         }
         last
+    }
+}
+
+impl Translator<'_> {
+    /// The types the standard library picks or changes: `conditional_t` and `make_unsigned_t`.
+    pub(super) fn type_trait(&mut self, name: &str, arguments: &[String]) -> Result<Option<Shape>, String> {
+        match (name, arguments) {
+            ("conditional_t", [test, then, otherwise]) => {
+                let test = type_from_text(test);
+                let asked = test.name.strip_prefix("metal::").unwrap_or(&test.name);
+                let ("is_scalar_v", [of]) = (asked, &test.template_arguments[..]) else {
+                    return Err(format!("the test '{asked}' of a type is not supported"));
+                };
+                let is_scalar = matches!(self.resolve(&type_from_text(of))?, Shape::Scalar(_));
+                let chosen = if is_scalar { then } else { otherwise };
+                self.resolve(&type_from_text(chosen)).map(Some)
+            }
+            ("make_unsigned_t" | "make_signed_t", [of]) => {
+                let shape = self.resolve(&type_from_text(of))?;
+                let unsigned = name == "make_unsigned_t";
+                let kind = match shape.base() {
+                    Some(Scalar::Char | Scalar::Uchar) if unsigned => Scalar::Uchar,
+                    Some(Scalar::Char | Scalar::Uchar) => Scalar::Char,
+                    Some(Scalar::Short | Scalar::Ushort) if unsigned => Scalar::Ushort,
+                    Some(Scalar::Short | Scalar::Ushort) => Scalar::Short,
+                    Some(Scalar::Int | Scalar::Uint) if unsigned => Scalar::Uint,
+                    Some(Scalar::Int | Scalar::Uint) => Scalar::Int,
+                    _ => return Err(format!("'{name}' needs a whole number")),
+                };
+                Ok(Some(Shape::of(kind, shape.lanes())))
+            }
+            _ => Ok(None),
+        }
     }
 }
 

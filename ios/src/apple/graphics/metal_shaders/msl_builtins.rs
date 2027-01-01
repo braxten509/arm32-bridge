@@ -85,6 +85,13 @@ pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Sh
             return Ok(Term::value(call, shape));
         }
     }
+    // The samples of what is drawn into; a texture's own are asked of the texture.
+    if name == "get_num_samples" && values.is_empty() {
+        return Ok(Term::value(
+            "uint(gl_NumSamples)".to_string(),
+            Shape::Scalar(Scalar::Uint),
+        ));
+    }
     if name == "get_sample_position" {
         let [sample_index] = values.as_slice() else {
             return Err("'get_sample_position' takes 1 arguments".to_string());
@@ -167,6 +174,8 @@ pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Sh
     let (text, shape) = match name {
         "length" | "distance" | "dot" | "determinant" => (spelled(name), Shape::Scalar(Scalar::Float)),
         "isnan" | "isinf" => (spelled(name), Shape::of(Scalar::Bool, lanes)),
+        // An array is compared whole, so the view of it that some shaders compare is the array itself.
+        "make_array_ref" => (left, widest),
         "any" | "all" if lanes == 1 => (format!("bool({left})"), Shape::Scalar(Scalar::Bool)),
         "any" | "all" => (spelled(name), Shape::Scalar(Scalar::Bool)),
         "absdiff" => {

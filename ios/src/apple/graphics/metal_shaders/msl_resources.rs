@@ -18,7 +18,7 @@ use super::glsl_shapes::{identifier, stage_prefix, Scalar, Shape, StructShape};
 use super::glsl_textures::{compared_name, read_name, VERTEX_IMAGE_UNITS_FROM};
 use super::msl_scope::{BufferUse, EmittedHelper, HandedKey, Term, Translator};
 use super::msl_statements::{is_boolean, ReturnStyle};
-use super::msl_types::{MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
+use super::msl_types::{MslAttribute, MslExpression, MslFunction, MslParameter, MslProgram, MslStruct};
 use super::reflection::{reflect_buffer, ReflectedArgument};
 use super::{ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, SHARED_WORDS, STORAGE_START};
 
@@ -500,6 +500,10 @@ pub(super) fn declare_outputs(
             translator.unaliased(&entry.return_type).name.as_str(),
         )?;
         for (index, (field, (field_name, field_shape))) in definition.fields.iter().zip(&fields.fields).enumerate() {
+            // A member whose constant is off is not there: nothing is written for it.
+            if is_left_out(translator.program, &field.attributes) {
+                continue;
+            }
             let target = if stage == ShaderStage::Vertex {
                 if field.attributes.contains(&MslAttribute::Position) {
                     "gl_Position".to_string()
@@ -565,6 +569,46 @@ pub(super) fn last_color(declarations: &mut String, location: u32, shape: &Shape
     }
     let lanes = ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize];
     format!("{}({name}.{lanes})", shape.glsl())
+}
+
+/// Whether `[[function_constant(name)]]` takes a member out, as the constant it names is off.
+fn is_left_out(program: &MslProgram, attributes: &[MslAttribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        let MslAttribute::Detail("function_constant", name) = attribute else {
+            return false;
+        };
+        is_on(program, &MslExpression::Ident(name.clone()), 0) == Some(false)
+    })
+}
+
+/// What a yes-or-no constant comes to; `None` when it cannot be worked out here.
+fn is_on(program: &MslProgram, expression: &MslExpression, depth: usize) -> Option<bool> {
+    if depth > 16 {
+        return None;
+    }
+    let on = |inner: &MslExpression| is_on(program, inner, depth + 1);
+    match expression {
+        MslExpression::BoolLiteral(value) => Some(*value),
+        MslExpression::Ident(name) => {
+            let set = program.constants.iter().find(|item| item.constant.name == *name);
+            if let Some(constant) = set {
+                // One the game left out is off, as it is in the shader's text.
+                let given = constant.given.as_ref();
+                return Some(given.is_some_and(|bytes| bytes.iter().any(|byte| *byte != 0)));
+            }
+            let global = program.globals.iter().find(|item| item.name == *name)?;
+            on(global.initializer.as_ref()?)
+        }
+        MslExpression::Unary { operator, operand, .. } if operator == "!" => Some(!on(operand)?),
+        MslExpression::Binary { operator, left, right } => match operator.as_str() {
+            "||" => Some(on(left)? | on(right)?),
+            "&&" => Some(on(left)? & on(right)?),
+            "==" => Some(on(left)? == on(right)?),
+            "!=" => Some(on(left)? != on(right)?),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn color_output(declarations: &mut String, location: u32, blend_index: Option<u32>, shape: &Shape) -> String {

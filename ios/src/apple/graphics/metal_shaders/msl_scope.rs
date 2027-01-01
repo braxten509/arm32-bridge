@@ -200,6 +200,8 @@ pub(crate) enum HandedKey {
 #[derive(Clone)]
 pub(crate) struct EmittedHelper {
     pub(crate) name: String,
+    /// The shape of its result, which is only known once a function declared `auto` is written.
+    pub(crate) returns: Option<Shape>,
     /// The places of the textures it compares depths with.
     pub(crate) compared: Vec<usize>,
     /// The places of the textures it reads or samples as they are.
@@ -454,6 +456,9 @@ impl<'p> Translator<'p> {
         }
         let name = declared.name.strip_prefix("metal::").unwrap_or(&declared.name);
         let arguments = &declared.template_arguments;
+        if let Some(shape) = self.type_trait(name, arguments)? {
+            return Ok(shape);
+        }
         match (name, arguments.as_slice()) {
             ("vec", [element, lanes]) => {
                 let element = self.scalar_named(element, depth)?;

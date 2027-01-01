@@ -17,6 +17,8 @@ const MAX_MACRO_EXPANSION_DEPTH: usize = 32;
 const MAX_EXPANDED_BYTES: usize = 4 * 1024 * 1024;
 /// Most source lines one macro call may span.
 const MAX_CALL_LINES: usize = 64;
+/// The name the arguments under `...` go by.
+const VARIADIC: &str = "__VA_ARGS__";
 
 #[derive(Clone, Debug)]
 struct MacroDefinition {
@@ -288,7 +290,10 @@ fn parse_define(rest: &str, macros: &mut HashMap<String, MacroDefinition>, funct
             let parameter_list = &after_open[..close_index];
             let parameters: Vec<String> = parameter_list
                 .split(',')
-                .map(|part| part.trim().to_string())
+                .map(|part| match part.trim() {
+                    "..." => VARIADIC.to_string(),
+                    named => named.to_string(),
+                })
                 .filter(|part| !part.is_empty())
                 .collect();
             let body = after_open[close_index + 1..].trim().to_string();
@@ -359,10 +364,11 @@ fn expand_macros(
                 if let Some(definition) = macros.get(ident) {
                     if let Some(parameters) = &definition.parameters {
                         if let Some((arguments, after_call)) = parse_macro_call_arguments(input, index) {
-                            let arguments: Vec<String> = arguments
+                            let mut arguments: Vec<String> = arguments
                                 .iter()
                                 .map(|argument| expand_macros(argument, macros, active_names, depth + 1))
                                 .collect();
+                            gather_rest(parameters, &mut arguments);
                             let substituted = substitute_macro_body(&definition.body, parameters, &arguments);
                             let mut next_active = active_names.clone();
                             next_active.insert(ident.to_string());
@@ -387,6 +393,16 @@ fn expand_macros(
         index += 1;
     }
     output
+}
+
+/// For a macro that ends in `...`, makes one argument of all those it stands for, even of none.
+fn gather_rest(parameters: &[String], arguments: &mut Vec<String>) {
+    if parameters.last().is_some_and(|last| last == VARIADIC) {
+        let named = (parameters.len() - 1).min(arguments.len());
+        let rest = arguments.split_off(named).join(", ");
+        arguments.resize(parameters.len() - 1, String::new());
+        arguments.push(rest);
+    }
 }
 
 /// Whether a line starts a function-like macro call that its parentheses do not finish.

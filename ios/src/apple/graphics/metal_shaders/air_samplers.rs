@@ -56,10 +56,13 @@ pub(crate) fn texture_uniform(
     compares: bool,
 ) -> Result<(String, TextureShape), String> {
     let (base, texture, metal_index) = texture_of(emitter, texture_id)?;
-    let same = emitter
-        .texture_uses
-        .iter_mut()
-        .filter(|item| item.metal_index == metal_index && item.compares == compares);
+    // A constant can switch between textures of several kinds at one index, each needing its own uniform.
+    let same = emitter.texture_uses.iter_mut().filter(|item| {
+        item.metal_index == metal_index
+            && item.compares == compares
+            && item.texture.kind == texture.kind
+            && item.texture.sample == texture.sample
+    });
     let mut uses: Vec<_> = same.collect();
     // Reading single pixels works with any sampler.
     let position = uses.iter().position(|item| {
