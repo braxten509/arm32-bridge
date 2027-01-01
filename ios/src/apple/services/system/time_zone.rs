@@ -125,6 +125,8 @@ struct Zone {
     name: String,
     /// The zone's changes, or `None` for one that is always `offset` from GMT.
     data: Option<&'static ZoneData>,
+    /// Raw TZif bytes served by `-[NSTimeZone data]` and `CFTimeZoneGetData`.
+    raw_tzif: Vec<u8>,
     offset: i64,
     is_local: bool,
 }
@@ -286,9 +288,11 @@ pub(crate) fn styled_name_at(object: Id, unix: f64, style: isize) -> String {
 
 impl Zone {
     fn fixed(name: String, offset: i64) -> Zone {
+        let raw_tzif = zone_data::encode_fixed_tzif(offset, &zone_names::short_offset(offset));
         Zone {
             name,
             data: None,
+            raw_tzif,
             offset,
             is_local: false,
         }
@@ -459,9 +463,12 @@ fn named(name: &str) -> Option<Zone> {
         .iter()
         .find(|(old, _)| *old == name)
         .map_or(name, |found| found.1);
+    let parsed = zone_data::zone(meant)?;
+    let raw_tzif = zone_data::raw_tzif(meant).unwrap_or_default();
     Some(Zone {
         name: name.to_string(),
-        data: Some(zone_data::zone(meant)?),
+        data: Some(parsed),
+        raw_tzif,
         offset: 0,
         is_local: false,
     })
@@ -530,8 +537,28 @@ extern "C" fn zone_with_name(_: Class, _: Sel, name: Id) -> Id {
     find(&string::get(name))
 }
 
-extern "C" fn zone_with_name_and_data(class: Class, selector: Sel, name: Id, _data: Id) -> Id {
-    zone_with_name(class, selector, name)
+extern "C" fn zone_with_name_and_data(class: Class, selector: Sel, name: Id, zone_bytes: Id) -> Id {
+    if name == 0 {
+        return zone_with_name(class, selector, name);
+    }
+    if zone_bytes == 0 {
+        return zone_with_name(class, selector, name);
+    }
+    let bytes = data::bytes(zone_bytes);
+    if bytes.is_empty() {
+        return zone_with_name(class, selector, name);
+    }
+    let Some(parsed) = zone_data::parse_tzif(&bytes) else {
+        return 0;
+    };
+    let leaked: &'static ZoneData = Box::leak(Box::new(parsed));
+    make_object(Zone {
+        name: string::get(name),
+        data: Some(leaked),
+        raw_tzif: bytes,
+        offset: 0,
+        is_local: false,
+    })
 }
 
 /// Finds a zone by letters like `PDT`, or by an offset like `GMT+3`; full names give nil.
@@ -608,9 +635,25 @@ extern "C" fn zone_name(this: Id, _: Sel) -> Id {
     zone_of(this).map_or(0, |zone| string::make(&zone.name))
 }
 
-/// The zone's database file is not handed out; nothing reads it.
-extern "C" fn zone_file(_this: Id, _: Sel) -> Id {
-    data::make(&[])
+/// Returns the zone's TZif binary data (`NSData *`).
+extern "C" fn zone_file(this: Id, _: Sel) -> Id {
+    match zone_of(this) {
+        Some(zone) => data::make(&zone.raw_tzif),
+        None => data::make(&[]),
+    }
+}
+
+/// Returns the raw TZif bytes of `object` for `xamarin_timezone_get_data`.
+pub(crate) fn tzif_bytes_of(object: Id) -> Vec<u8> {
+    if let Some(zone) = zone_of(object) {
+        return zone.raw_tzif.clone();
+    }
+    let ns_data = runtime::send(object, "data", &[]);
+    if ns_data != 0 {
+        data::bytes(ns_data)
+    } else {
+        Vec::new()
+    }
 }
 
 /// `Asia/Tokyo (GMT+9) offset 32400`, with a note during summer time.

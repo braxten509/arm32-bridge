@@ -31,6 +31,8 @@ pub(super) fn register(registry: &mut Registry) {
     functions!(
         "CC_SHA512_Init": start_512, "CC_SHA512_Update": update, "CC_SHA512_Final": finish_512,
         "CC_SHA384_Init": start_384, "CC_SHA384_Update": update, "CC_SHA384_Final": finish_384,
+        "CC_MD2_Init": md2_init, "CC_MD2_Update": md2_update, "CC_MD2_Final": md2_final,
+        "CC_MD4_Init": md4_init, "CC_MD4_Update": md4_update, "CC_MD4_Final": md4_final,
         "CC_MD2": digest_md2, "CC_MD4": digest_md4, "CCSymmetricKeyWrap": wrap_key,
         "CCSymmetricKeyUnwrap": unwrap_key, "CCSymmetricWrappedSize": wrapped_size,
         "CCSymmetricUnwrappedSize": unwrapped_size, "CCCalibratePBKDF": rounds_for_time,
@@ -210,6 +212,189 @@ fn md4_block(state: &mut [u32; 4], block: &[u8]) {
     for (slot, value) in state.iter_mut().zip([a, b, c, d]) {
         *slot = slot.wrapping_add(value);
     }
+}
+
+/// Apple's `CC_MD2_CTX` (148 bytes): buffered count, 16-byte block, 16-word checksum, 16-word state.
+#[repr(C)]
+struct Md2Context {
+    num: i32,
+    data: [u8; 16],
+    checksum: [u32; 16],
+    state: [u32; 16],
+}
+
+/// Apple's `CC_MD4_CTX` (92 bytes): state A..D, bit count (low/high), 64-byte buffer, used count.
+#[repr(C)]
+struct Md4Context {
+    state: [u32; 4],
+    bits_low: u32,
+    bits_high: u32,
+    waiting: [u8; 64],
+    used: u32,
+}
+
+fn md2_compress(context: &mut Md2Context) {
+    let mut sum = [0u8; 16];
+    for (slot, &word) in sum.iter_mut().zip(context.checksum.iter()) {
+        *slot = word as u8;
+    }
+    let mut last = sum[15];
+    for (slot, &byte) in sum.iter_mut().zip(context.data.iter()) {
+        *slot ^= PI_TABLE[usize::from(byte ^ last)];
+        last = *slot;
+    }
+    for (word, &byte) in context.checksum.iter_mut().zip(sum.iter()) {
+        *word = u32::from(byte);
+    }
+    let mut work = [0u8; 48];
+    for i in 0..16 {
+        work[i] = context.state[i] as u8;
+        work[16 + i] = context.data[i];
+        work[32 + i] = work[i] ^ work[16 + i];
+    }
+    let mut carried = 0u8;
+    for round in 0..18u8 {
+        for slot in &mut work {
+            *slot ^= PI_TABLE[usize::from(carried)];
+            carried = *slot;
+        }
+        carried = carried.wrapping_add(round);
+    }
+    for (slot, &byte) in context.state.iter_mut().zip(work.iter()) {
+        *slot = u32::from(byte);
+    }
+}
+
+unsafe extern "C" fn md2_init(context: *mut Md2Context) -> i32 {
+    if context.is_null() {
+        return 0;
+    }
+    context.write(Md2Context {
+        num: 0,
+        data: [0; 16],
+        checksum: [0; 16],
+        state: [0; 16],
+    });
+    1
+}
+
+unsafe extern "C" fn md2_update(context: *mut Md2Context, data: *const u8, length: u32) -> i32 {
+    if context.is_null() {
+        return 0;
+    }
+    let context = &mut *context;
+    let mut input = read_bytes(data, length as usize);
+    let mut used = (context.num.max(0) as usize).min(16);
+    while !input.is_empty() {
+        let take = input.len().min(16 - used);
+        context.data[used..used + take].copy_from_slice(&input[..take]);
+        used += take;
+        input = &input[take..];
+        if used == 16 {
+            md2_compress(context);
+            used = 0;
+        }
+    }
+    context.num = used as i32;
+    1
+}
+
+unsafe extern "C" fn md2_final(out: *mut u8, context: *mut Md2Context) -> i32 {
+    if context.is_null() {
+        return 0;
+    }
+    let context_ref = &mut *context;
+    let used = (context_ref.num.max(0) as usize).min(15);
+    let pad = (16 - used) as u8;
+    for slot in &mut context_ref.data[used..16] {
+        *slot = pad;
+    }
+    md2_compress(context_ref);
+    let checksum: [u8; 16] = std::array::from_fn(|i| context_ref.checksum[i] as u8);
+    context_ref.data = checksum;
+    let mut work = [0u8; 48];
+    for i in 0..16 {
+        work[i] = context_ref.state[i] as u8;
+        work[16 + i] = context_ref.data[i];
+        work[32 + i] = work[i] ^ work[16 + i];
+    }
+    let mut carried = 0u8;
+    for round in 0..18u8 {
+        for slot in &mut work {
+            *slot ^= PI_TABLE[usize::from(carried)];
+            carried = *slot;
+        }
+        carried = carried.wrapping_add(round);
+    }
+    write_bytes(out, &work[..16]);
+    std::ptr::write_bytes(context as *mut u8, 0, std::mem::size_of::<Md2Context>());
+    1
+}
+
+unsafe extern "C" fn md4_init(context: *mut Md4Context) -> i32 {
+    if context.is_null() {
+        return 0;
+    }
+    context.write(Md4Context {
+        state: super::digest::MD5_START,
+        bits_low: 0,
+        bits_high: 0,
+        waiting: [0; 64],
+        used: 0,
+    });
+    1
+}
+
+unsafe extern "C" fn md4_update(context: *mut Md4Context, data: *const u8, length: u32) -> i32 {
+    if context.is_null() {
+        return 0;
+    }
+    let context = &mut *context;
+    let mut input = read_bytes(data, length as usize);
+    let bits_before = (u64::from(context.bits_high) << 32) | u64::from(context.bits_low);
+    let used = (bits_before / 8 % 64) as usize;
+    let bits_after = bits_before.wrapping_add((input.len() as u64).wrapping_mul(8));
+    context.bits_low = bits_after as u32;
+    context.bits_high = (bits_after >> 32) as u32;
+    if used > 0 {
+        let take = input.len().min(64 - used);
+        context.waiting[used..used + take].copy_from_slice(&input[..take]);
+        input = &input[take..];
+        if used + take < 64 {
+            context.used = (used + take) as u32;
+            return 1;
+        }
+        let block = context.waiting;
+        md4_block(&mut context.state, &block);
+    }
+    let mut blocks = input.chunks_exact(64);
+    for block in &mut blocks {
+        md4_block(&mut context.state, block);
+    }
+    let rest = blocks.remainder();
+    context.waiting[..rest.len()].copy_from_slice(rest);
+    context.used = rest.len() as u32;
+    1
+}
+
+unsafe extern "C" fn md4_final(out: *mut u8, context: *mut Md4Context) -> i32 {
+    if context.is_null() {
+        return 0;
+    }
+    let context_ref = &mut *context;
+    let bits = (u64::from(context_ref.bits_high) << 32) | u64::from(context_ref.bits_low);
+    let used = (bits / 8 % 64) as usize;
+    let mut tail = vec![0x80u8];
+    tail.resize(if used < 56 { 56 - used } else { 120 - used }, 0);
+    tail.extend_from_slice(&bits.to_le_bytes());
+    md4_update(context, tail.as_ptr(), tail.len() as u32);
+    let mut digest = [0u8; 16];
+    for (bytes, word) in digest.chunks_exact_mut(4).zip(context_ref.state) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    write_bytes(out, &digest);
+    std::ptr::write_bytes(context as *mut u8, 0, std::mem::size_of::<Md4Context>());
+    1
 }
 
 unsafe extern "C" fn digest_md2(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {

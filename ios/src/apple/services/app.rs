@@ -231,23 +231,37 @@ pub fn register(registry: &mut Registry) {
             ("copyWithZone:", block_copy_method as usize),
             ("retain", block_retain_method as usize),
             ("release", block_release_method as usize),
+            ("autorelease", block_autorelease_method as usize),
+            ("retainCount", block_retain_count_method as usize),
+            ("retainWeakReference", block_retain_weakly_method as usize),
+            ("invoke", block_invoke_method as usize),
         ],
     );
     let stack = define_class("__NSStackBlock__", "NSBlock", 8);
     let malloc = define_class("__NSMallocBlock__", "NSBlock", 8);
     let global = define_class("__NSGlobalBlock__", "NSBlock", 8);
+    let auto = define_class("__NSAutoBlock__", "NSBlock", 8);
+    let finalizing = define_class("__NSFinalizingBlock__", "NSBlock", 8);
+    let weak_variable = define_class("__NSWeakBlockVariable__", "NSBlock", 8);
     mach::MALLOC_BLOCK_CLASS.store(malloc, Ordering::Relaxed);
     // Blocks count their references themselves; without this ARC could never free one.
     let own = self_counted::OwnMethods {
         retain: Some(block_retain_method as usize),
         release: Some(block_release_method as usize),
         retain_weakly: Some(block_retain_weakly_method as usize),
-        autorelease: None,
+        autorelease: Some(block_autorelease_method as usize),
     };
     self_counted::note_blocks(malloc, own);
+    self_counted::note_class(block, 0, own);
+    for subclass in [stack, global, auto, finalizing, weak_variable] {
+        self_counted::note_class(subclass, block, self_counted::OwnMethods::default());
+    }
     registry.data("_NSConcreteStackBlock", stack);
     registry.data("_NSConcreteMallocBlock", malloc);
     registry.data("_NSConcreteGlobalBlock", global);
+    registry.data("_NSConcreteAutoBlock", auto);
+    registry.data("_NSConcreteFinalizingBlock", finalizing);
+    registry.data("_NSConcreteWeakBlockVariable", weak_variable);
 }
 
 extern "C" fn shared_application(_: Class, _: Sel) -> Id {
@@ -288,6 +302,24 @@ extern "C" fn block_retain_weakly_method(this: Id, _: Sel) -> bool {
 
 extern "C" fn block_release_method(this: Id, _: Sel) {
     mach::block_release(this as *mut _);
+}
+
+extern "C" fn block_autorelease_method(this: Id, _: Sel) -> Id {
+    if mach::block_is_heap(this as *const _) {
+        counted::autorelease_block(this)
+    } else {
+        this
+    }
+}
+
+extern "C" fn block_retain_count_method(this: Id, _: Sel) -> usize {
+    mach::block_retain_count(this as *const _)
+}
+
+extern "C" fn block_invoke_method(this: Id, _: Sel) {
+    if this != 0 {
+        unsafe { mach::call_block(this) };
+    }
 }
 
 fn class_for_name(name: Id, fallback: &str) -> Class {

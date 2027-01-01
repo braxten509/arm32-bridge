@@ -4,13 +4,14 @@
 //! framework and 32-bit bridge layers via its `runtime`, `reflect`, and `forward` submodules.
 //! Uses `crate::loader::{report, symbols}`, `crate::apple_system::mach`, and `crate::fw::{counted, string}`.
 //!
-//! Main parts, in order: submodules (`forward`, `message_forward`, `reflect`, `runtime`,
+//! Main parts, in order: submodules (`forward`, `hooks`, `message_forward`, `reflect`, `runtime`,
 //! `swift_bridge`, `register_retain_release`), shared locks and synchronization state, symbol registration (`register`),
 //! property and struct-copy hooks, `@synchronized` and associated objects, exception/lookup
 //! helpers, and ARC reference-counting entry points.
 
 pub mod endings;
 pub mod forward;
+pub mod hooks;
 pub mod message_forward;
 pub mod reflect;
 mod register_retain_release;
@@ -123,6 +124,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("class_getName", class_get_name as usize);
     registry.function("__objc_personality_v0", personality as usize);
     reflect::register(registry);
+    hooks::register(registry);
     message_forward::register(registry);
     swift_bridge::register(registry);
     swift_runtime::register(registry);
@@ -284,6 +286,9 @@ extern "C" fn sync_exit(object: Id) -> i32 {
 }
 
 extern "C-unwind" fn enumeration_mutation(object: Id) {
+    if let Some(handler) = hooks::mutation_handler() {
+        return handler(object);
+    }
     crate::apple::core_data::collections::raise_named(
         "NSGenericException",
         format!(

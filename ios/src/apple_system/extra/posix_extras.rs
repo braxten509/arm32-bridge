@@ -413,6 +413,9 @@ extern "C" fn ios_setrlimit(resource: i32, limit: *const libc::rlimit) -> i32 {
 extern "C" fn ios_confstr(name: i32, buffer: *mut u8, length: usize) -> usize {
     let value = match name {
         CS_PATH => FALLBACK_DEFAULT_PATH.to_string(),
+        // _CS_POSIX_V6_* (2..=14) and _CS_XBS5_* (20..=35)
+        2..=13 | 20..=35 => String::new(),
+        14 => "POSIX_V6_LP64_OFF64\nPOSIX_V6_LPBIG_OFFBIG".to_string(),
         CONFSTR_DARWIN_USER_FOLDER => format!("{}/", foundation::home()),
         CONFSTR_DARWIN_USER_TEMP_FOLDER => format!("{}/tmp/", foundation::home()),
         CONFSTR_DARWIN_USER_CACHE_FOLDER => format!("{}/Library/Caches/", foundation::home()),

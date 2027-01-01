@@ -36,7 +36,30 @@ pub(super) fn register(registry: &mut Registry) {
         "atexit_b": block_at_exit, "radixsort": sort_by_bytes, "sradixsort": sort_by_bytes,
         "malloc_zone_malloc_with_options": memory_with_options,
         "malloc_type_zone_malloc_with_options": typed_memory_with_options,
+        "catopen": open_catalog, "catgets": read_catalog, "catclose": close_catalog,
     );
+}
+
+/// POSIX `<nl_types.h>` message catalog stubs: iOS ships no `.cat` catalogs, so `catopen` fails
+/// with `ENOENT`, `catgets` returns the caller's fallback string, and `catclose` fails with `EBADF`.
+extern "C" fn open_catalog(_name: *const c_char, _flag: c_int) -> isize {
+    super::set_errno(libc::ENOENT);
+    -1
+}
+
+extern "C" fn read_catalog(
+    _catalog: isize,
+    _set_number: c_int,
+    _message_number: c_int,
+    fallback: *const c_char,
+) -> *const c_char {
+    super::set_errno(libc::EBADF);
+    fallback
+}
+
+extern "C" fn close_catalog(_catalog: isize) -> c_int {
+    super::set_errno(libc::EBADF);
+    -1
 }
 
 unsafe extern "C" fn temporary_file(template: *mut c_char, flags: i32) -> i32 {

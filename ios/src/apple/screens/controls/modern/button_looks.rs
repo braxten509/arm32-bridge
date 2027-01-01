@@ -117,6 +117,7 @@ pub(super) fn register() {
             ("contentInsets", room as usize),
             ("setContentInsets:", set_room as usize),
             ("setDefaultContentInsets", usual_room as usize),
+            ("setBackground:", set_background as usize),
         ],
     );
     let button = runtime::class_named("UIButton");
@@ -163,6 +164,16 @@ pub(in crate::apple::screens::controls) fn has_ground(configuration: Id) -> bool
         0 => property_get(configuration, FILLING).unwrap_or(PLAIN) != PLAIN,
         color => color_rgba(color).is_some_and(|rgba| rgba[3] > 0.0),
     }
+}
+
+/// Takes a copy of the background the button is to draw behind its content; nil brings the usual one back.
+extern "C" fn set_background(this: Id, _: Sel, background: Id) {
+    let own = match background {
+        0 => 0,
+        background => runtime::send(background, "copy", &[]),
+    };
+    property_set_object(this, "background", own);
+    counted::release(own);
 }
 
 // ----- Content insets -----

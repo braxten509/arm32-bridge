@@ -9,7 +9,7 @@
 //! Main parts, in order: re-exported `BAR_HEIGHT` and `refresh_bar`, `register`, generated
 //! properties, bar push/pop handlers, bar item handlers, and `UINavigationItem` handlers.
 
-use super::bar_layout::{apply_bar_background, BAR_PICTURE, BAR_SHADOW};
+use super::bar_layout::apply_bar_background;
 pub(super) use super::bar_layout::{navigation_height, refresh_bar, BAR_HEIGHT};
 use super::helpers::{class_is, copied, get_id, super_init_frame, view_class, OBJECT_INSTANCE_SIZE};
 use super::tint::{self, tint_of};
@@ -41,20 +41,9 @@ pub(super) fn register() {
         ("delegate", bar_delegate as usize),
         ("setDelegate:", bar_set_delegate as usize),
         ("sizeThatFits:", bar_size_that_fits as usize),
-        ("setShadowImage:", bar_set_shadow as usize),
     ];
     let toolbar = view_class("UIToolbar", "UIView");
     methods(toolbar, bar_common);
-    methods(
-        toolbar,
-        &[
-            (
-                "setBackgroundImage:forToolbarPosition:barMetrics:",
-                bar_set_background_at as usize,
-            ),
-            ("setShadowImage:forToolbarPosition:", bar_set_shadow_at as usize),
-        ],
-    );
     let nav_bar_class = view_class("UINavigationBar", "UIView");
     methods(nav_bar_class, bar_common);
     methods(
@@ -64,11 +53,6 @@ pub(super) fn register() {
             ("backItem", bar_back_item as usize),
             ("titleTextAttributes", bar_title_attributes as usize),
             ("setTitleTextAttributes:", bar_set_title_attributes as usize),
-            ("setBackgroundImage:forBarMetrics:", bar_set_background as usize),
-            (
-                "setBackgroundImage:forBarPosition:barMetrics:",
-                bar_set_background_at as usize,
-            ),
             ("pushNavigationItem:animated:", bar_push_item as usize),
             ("popNavigationItemAnimated:", bar_pop_item as usize),
             ("gamebridgeBackTapped:", bar_back_tapped as usize),
@@ -319,27 +303,6 @@ extern "C" fn bar_back_tapped(this: Id, _: Sel, _sender: Id) {
     } else {
         bar_pop_item(this, 0, 1);
     }
-}
-
-/// A bar's own picture; those for lower bars and bars with prompts (`metrics` other than 0) aren't used.
-extern "C" fn bar_set_background(this: Id, _: Sel, image: Id, metrics: isize) {
-    if metrics == 0 {
-        property_set_object(this, BAR_PICTURE, image);
-        refresh_bar(this);
-    }
-}
-
-extern "C" fn bar_set_background_at(this: Id, selector: Sel, image: Id, _position: isize, metrics: isize) {
-    bar_set_background(this, selector, image, metrics);
-}
-
-extern "C" fn bar_set_shadow(this: Id, _: Sel, image: Id) {
-    property_set_object(this, BAR_SHADOW, image);
-    refresh_bar(this);
-}
-
-extern "C" fn bar_set_shadow_at(this: Id, selector: Sel, image: Id, _position: isize) {
-    bar_set_shadow(this, selector, image);
 }
 
 /// The looks of an item's title; those for other states than the usual one aren't used.

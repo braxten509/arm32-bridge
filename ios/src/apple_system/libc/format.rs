@@ -7,6 +7,7 @@
 //! Main parts, in order: `variadic!` assembly trampolines, `stdout_file` and `printf`/`snprintf`/`puts`
 //! implementations, and `register`.
 
+use super::apple_files::{self, AppleFile};
 use super::{overflows, stop_overflow};
 use crate::apple_system::io::STDOUT_CELL;
 use crate::loader::symbols::Registry;
@@ -38,8 +39,8 @@ impl CharsCount for Vec<u8> {
     }
 }
 
-pub fn stdout_file() -> *mut libc::FILE {
-    unsafe { *(STDOUT_CELL.as_pointer()) as *mut libc::FILE }
+pub fn stdout_file() -> *mut AppleFile {
+    unsafe { *(STDOUT_CELL.as_pointer()) as *mut AppleFile }
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -78,8 +79,8 @@ pub(super) fn register(registry: &mut Registry) {
 
 // ----- printf / puts / snprintf -----
 
-fn host_write(file: *mut libc::FILE, text: &[u8]) {
-    unsafe { libc::fwrite(text.as_ptr() as *const _, 1, text.len(), file) };
+fn host_write(file: *mut AppleFile, text: &[u8]) {
+    unsafe { apple_files::ios_fwrite(text.as_ptr().cast(), 1, text.len(), file) };
 }
 
 #[no_mangle]
@@ -105,11 +106,7 @@ unsafe extern "C" fn ios_putchar(character: i32) -> i32 {
 }
 
 #[no_mangle]
-unsafe extern "C" fn ios_fprintf_impl(
-    file: *mut libc::FILE,
-    format: *const libc::c_char,
-    arguments: *const u64,
-) -> i32 {
+unsafe extern "C" fn ios_fprintf_impl(file: *mut AppleFile, format: *const libc::c_char, arguments: *const u64) -> i32 {
     let text = varargs::format(varargs::null_terminated_bytes(format), &mut Args::new(arguments), false);
     host_write(file, &text);
     text.len() as i32
@@ -183,7 +180,7 @@ unsafe extern "C" fn vsnprintf(
     ios_snprintf_impl(buffer, size, format, arguments)
 }
 
-unsafe extern "C" fn vfprintf(file: *mut libc::FILE, format: *const libc::c_char, arguments: *const u64) -> i32 {
+unsafe extern "C" fn vfprintf(file: *mut AppleFile, format: *const libc::c_char, arguments: *const u64) -> i32 {
     ios_fprintf_impl(file, format, arguments)
 }
 
@@ -226,7 +223,7 @@ unsafe extern "C" fn ios_printf_in_locale_impl(
 
 #[no_mangle]
 unsafe extern "C" fn ios_fprintf_in_locale_impl(
-    file: *mut libc::FILE,
+    file: *mut AppleFile,
     _locale: usize,
     format: *const libc::c_char,
     arguments: *const u64,
@@ -294,7 +291,7 @@ unsafe extern "C" fn ios_swprintf_impl(
 }
 
 #[no_mangle]
-unsafe extern "C" fn ios_fwprintf_impl(file: *mut libc::FILE, format: *const i32, arguments: *const u64) -> i32 {
+unsafe extern "C" fn ios_fwprintf_impl(file: *mut AppleFile, format: *const i32, arguments: *const u64) -> i32 {
     let format = varargs::wide_to_utf8(format);
     let text = varargs::format_wide(&format, &mut Args::new(arguments));
     host_write(file, &text);

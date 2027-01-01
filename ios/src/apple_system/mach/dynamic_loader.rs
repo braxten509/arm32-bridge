@@ -310,6 +310,14 @@ fn target(handle: usize) -> Option<Target> {
         .map(|&library| Target::System(library))
 }
 
+/// What a `dlopen` handle stands for: one of the game's files, or the path of one of Apple's libraries.
+pub(crate) fn image_of_handle(handle: usize) -> Option<Result<&'static Loaded, String>> {
+    target(handle & !FIRST_ONLY_BIT).map(|target| match target {
+        Target::File(file) => Ok(file),
+        Target::System(library) => Err(library.path.clone()),
+    })
+}
+
 /// The name without its leading "_", as a C string kept for the run.
 fn symbol_text(address: usize, name: &str) -> usize {
     static TEXTS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);

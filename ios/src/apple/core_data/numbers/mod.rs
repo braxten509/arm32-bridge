@@ -32,6 +32,7 @@ pub use formatting::{
 pub use locale::locale_identifier;
 pub use locale::{currency_digits, currency_symbol, locale_info, LocaleInfo};
 pub use measurement_formatter::{format_unit_value, standalone_unit_label};
+pub(crate) use parsing::{apply_pattern, parse_amount_prefix};
 pub use parsing::{parse_amount, parse_number};
 pub use units::{decode_double, encode_double};
 

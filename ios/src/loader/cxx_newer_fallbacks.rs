@@ -364,27 +364,31 @@ extern "C" fn is_of_class(character: i32, class: u64) -> i32 {
 
 // ----- wide stdio: bytes, as the C locale writes wide characters -----
 
-extern "C" fn get_wide(file: *mut libc::FILE) -> i32 {
-    let byte = unsafe { libc::fgetc(file) };
+extern "C" fn get_wide(file: *mut crate::apple_system::libc::apple_files::AppleFile) -> i32 {
+    let byte = unsafe { crate::apple_system::libc::apple_files::ios_fgetc(file) };
     byte_to_wide(byte)
 }
 
-extern "C" fn put_wide(wide: i32, file: *mut libc::FILE) -> i32 {
+extern "C" fn put_wide(wide: i32, file: *mut crate::apple_system::libc::apple_files::AppleFile) -> i32 {
     if !(0..=LAST_BYTE_CHARACTER).contains(&wide) {
         set_errno(libc::EILSEQ);
         return WIDE_END;
     }
-    if unsafe { libc::fputc(wide, file) } == libc::EOF {
+    if unsafe { crate::apple_system::libc::apple_files::ios_fputc(wide, file) } == libc::EOF {
         WIDE_END
     } else {
         wide
     }
 }
 
-extern "C" fn unget_wide(wide: i32, file: *mut libc::FILE) -> i32 {
-    if !(0..=LAST_BYTE_CHARACTER).contains(&wide) || unsafe { libc::ungetc(wide, file) } == libc::EOF {
+extern "C" fn unget_wide(wide: i32, file: *mut crate::apple_system::libc::apple_files::AppleFile) -> i32 {
+    let Some(host) = (unsafe { crate::apple_system::libc::apple_files::host_stream(file) }) else {
+        return WIDE_END;
+    };
+    if !(0..=LAST_BYTE_CHARACTER).contains(&wide) || unsafe { libc::ungetc(wide, host) } == libc::EOF {
         return WIDE_END;
     }
+    unsafe { crate::apple_system::libc::apple_files::clear_flags(file, false) };
     wide
 }
 

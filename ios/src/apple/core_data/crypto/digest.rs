@@ -218,6 +218,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CC_SHA256_Init", cc_sha256_init as usize);
     registry.function("CC_SHA256_Update", cc_sha256_update as usize);
     registry.function("CC_SHA256_Final", cc_sha256_final as usize);
+    registry.function("CC_SHA224_Init", cc_sha224_init as usize);
+    registry.function("CC_SHA224_Update", cc_sha256_update as usize);
+    registry.function("CC_SHA224_Final", cc_sha224_final as usize);
     registry.function("CC_SHA256", cc_sha256 as usize);
     registry.function("CC_SHA224", cc_sha224 as usize);
     registry.function("CC_SHA384", cc_sha384 as usize);
@@ -321,6 +324,31 @@ pub(super) extern "C" fn cc_sha256_final(digest: *mut u8, context: *mut Sha256Co
     sha256_stream(state_context).finish();
     let state = state_context.state;
     unsafe { hand_out_digest(digest, context, &state, true) };
+    1
+}
+
+pub(super) extern "C" fn cc_sha224_init(context: *mut Sha256Context) -> i32 {
+    unsafe {
+        *context = Sha256Context {
+            bits_low: 0,
+            bits_high: 0,
+            state: SHA224_START,
+            waiting: [0; BLOCK_BYTES],
+        }
+    };
+    1
+}
+
+pub(super) extern "C" fn cc_sha224_final(digest: *mut u8, context: *mut Sha256Context) -> i32 {
+    let state_context = unsafe { &mut *context };
+    sha256_stream(state_context).finish();
+    let out: [u8; 32] = words_out(&state_context.state, true);
+    unsafe {
+        if !digest.is_null() {
+            std::ptr::copy_nonoverlapping(out.as_ptr(), digest, 28);
+        }
+        std::ptr::write_bytes(context as *mut u8, 0, std::mem::size_of::<Sha256Context>());
+    }
     1
 }
 

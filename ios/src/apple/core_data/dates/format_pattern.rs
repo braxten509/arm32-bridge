@@ -99,7 +99,7 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
 }
 
 /// Formats `moment` according to UTS #35 `pattern` in `locale_id` and `calendar_name`.
-pub(super) fn format_date_localized(
+pub(crate) fn format_date_localized(
     pattern: &str,
     moment: &Moment,
     locale_id: &str,

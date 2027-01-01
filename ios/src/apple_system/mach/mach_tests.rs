@@ -378,3 +378,33 @@ extern "C" fn note_sync_run(block: usize) {
         .unwrap()
         .push((block.identifier, std::thread::current().id(), right_queue));
 }
+
+/// Guest-heap blocks allocated via `heap::malloc` (as NativeScript does) dispose cleanly without `libc::free` abort.
+#[own_test]
+fn guest_heap_block_releases_via_guest_allocator() {
+    static DISPOSED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn dummy_invoke(_block: *mut BlockHeader) {}
+    extern "C" fn dummy_dispose(_block: *mut BlockHeader) {
+        DISPOSED.fetch_add(1, Ordering::SeqCst);
+    }
+    let descriptor: [usize; 4] = [0, std::mem::size_of::<BlockHeader>(), 0, dummy_dispose as usize];
+    let before = DISPOSED.load(Ordering::SeqCst);
+    let raw = crate::apple_system::heap::malloc(std::mem::size_of::<BlockHeader>()) as *mut BlockHeader;
+    assert!(!raw.is_null());
+    unsafe {
+        raw.write(BlockHeader {
+            isa: 0,
+            flags: HEAP_BLOCK_FLAGS | BLOCK_HAS_COPY_DISPOSE,
+            reserved: 0,
+            invoke: dummy_invoke as usize,
+            descriptor: &descriptor,
+        });
+    }
+    assert_eq!(block_retain_count(raw), 1);
+    assert!(block_retain_weakly(raw));
+    assert_eq!(block_retain_count(raw), 2);
+    block_drop(raw);
+    assert_eq!(DISPOSED.load(Ordering::SeqCst), before);
+    block_drop(raw);
+    assert_eq!(DISPOSED.load(Ordering::SeqCst), before + 1);
+}

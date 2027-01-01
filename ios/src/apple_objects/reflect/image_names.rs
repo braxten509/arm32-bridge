@@ -249,17 +249,22 @@ extern "C" fn copy_class_names_for_image(image: *const libc::c_char, count: *mut
             .into_iter()
             .filter(|&class| class >= file.start && class < file.end)
             .collect(),
-        None => classes::registered_classes()
-            .into_iter()
-            .filter(|&class| images::image_containing(class).is_none() && !classes::is_made_at_runtime(class))
-            .filter(|&class| library_of(&lock().class_name(class)) == path)
-            .collect(),
+        None => classes_of_library(&path),
     };
     let names: Vec<usize> = chosen
         .into_iter()
         .map(|class| unsafe { read::<usize>(class_read_only(class) + CLASS_RO_NAME_OFFSET) })
         .collect();
     malloc_names(&names, count)
+}
+
+/// The classes of ours that stand for those of one of Apple's libraries.
+pub(super) fn classes_of_library(path: &str) -> Vec<Class> {
+    classes::registered_classes()
+        .into_iter()
+        .filter(|&class| images::image_containing(class).is_none() && !classes::is_made_at_runtime(class))
+        .filter(|&class| library_of(&lock().class_name(class)) == path)
+        .collect()
 }
 
 fn malloc_names(names: &[usize], count: *mut u32) -> usize {

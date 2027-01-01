@@ -6,10 +6,11 @@
 //! observers in `apple::core_data::foundation`, and `apple_system::heap` (the objects' memory).
 //!
 //! Main parts, in order: the class mask, symbol registration, allocation (`objc_alloc`,
-//! `objc_allocWithZone`), autorelease, destruction (`objc_destructInstance`,
-//! `object_dispose`), and object queries (`object_getClassName`, `object_isClass`).
+//! `objc_allocWithZone`), autorelease, copying (`object_copy`), destruction
+//! (`objc_destructInstance`, `object_dispose`), and object queries (`object_getClassName`,
+//! `object_isClass`).
 
-use crate::apple::shared::{counted, game_objects, object as shared_object};
+use crate::apple::shared::{counted, game_objects, object as shared_object, properties};
 use crate::apple_system::heap;
 use crate::loader::symbols::{leak, Registry};
 
@@ -23,6 +24,7 @@ use super::{class_read_only, read};
 /// the alignment bits are masked off and the top byte of an Android heap address stays.
 const ISA_CLASS_MASK: usize = !7;
 const CLASS_RO_NAME_OFFSET: usize = 24;
+const POINTER_BYTES: usize = 8;
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("objc_alloc", alloc as usize);
@@ -30,6 +32,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("_objc_rootAutorelease", root_autorelease as usize);
     registry.function("objc_destructInstance", destruct_instance as usize);
     registry.function("object_dispose", dispose as usize);
+    registry.function("object_copy", copy_object as usize);
+    registry.function("object_copyFromZone", copy_object_from_zone as usize);
     registry.function("object_getClassName", get_class_name as usize);
     registry.function("object_isClass", is_class as usize);
     registry.data("objc_debug_isa_class_mask", leak(ISA_CLASS_MASK));
@@ -54,6 +58,52 @@ extern "C" fn alloc_with_zone(class: Class) -> Id {
 /// NSObject's own autorelease, for a class that overrides `-autorelease`: no message is sent.
 extern "C" fn root_autorelease(object: Id) -> Id {
     counted::root_autorelease(object)
+}
+
+/// A shallow copy with `extra` bytes after the fields, as Apple's runtime makes one: no constructors
+/// run, the fields are copied, and what ARC variables hold is held once more. What our own classes keep
+/// beside the object is their fields on an iPhone, so it is copied the same way.
+extern "C" fn copy_object(object: Id, extra: usize) -> Id {
+    if object == 0 {
+        return 0;
+    }
+    let (class, size) = {
+        let runtime = lock();
+        let class = runtime.class_of(object);
+        let size = runtime.classes.get(&class).map_or(0, |record| record.instance_size);
+        (class, (size + POINTER_BYTES - 1) & ISA_CLASS_MASK)
+    };
+    let copy = runtime::allocate_bare(class, extra);
+    if copy == 0 {
+        return 0;
+    }
+    // Never past what the original holds, should it have been made without those extra bytes.
+    let held = match heap::malloc_size(object as *const libc::c_void) {
+        0 => size,
+        held => held,
+    };
+    let bytes = size.saturating_add(extra).min(held).saturating_sub(POINTER_BYTES);
+    // SAFETY: both objects hold at least the bytes copied, after their class words.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            (object + POINTER_BYTES) as *const u8,
+            (copy + POINTER_BYTES) as *mut u8,
+            bytes,
+        )
+    };
+    super::ivars::keep_copied_ivars(copy, object);
+    for (key, value, holds) in properties::stored_properties(object) {
+        if holds {
+            properties::property_set_object(copy, key, value as Id);
+        } else {
+            properties::property_set(copy, key, value);
+        }
+    }
+    copy
+}
+
+extern "C" fn copy_object_from_zone(object: Id, extra: usize, _zone: usize) -> Id {
+    copy_object(object, extra)
 }
 
 /// Ends everything an object holds without freeing its memory, and returns it.

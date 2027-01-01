@@ -30,6 +30,7 @@ mod bar_appearances;
 mod bar_glass;
 mod bar_items;
 mod bar_layout;
+mod bar_pictures;
 mod bars;
 mod browser_names;
 pub mod button_layout;
@@ -229,6 +230,7 @@ pub fn register(registry: &mut Registry) {
     web_loading::register();
     web_kit_settings::register(registry);
     bars::register();
+    bar_pictures::register();
     navigation::register();
     tabs::register();
     bar_items::register();

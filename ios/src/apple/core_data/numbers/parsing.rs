@@ -167,6 +167,255 @@ pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Am
     Some(Amount::Float(value / divide))
 }
 
+fn match_literal(chars: &[char], position: usize, literal: &str) -> Option<usize> {
+    if literal.is_empty() {
+        return None;
+    }
+    let mut cursor = position;
+    for wanted in literal.chars() {
+        if matches!(wanted, '\u{200E}' | '\u{200F}' | '\u{061C}') {
+            continue;
+        }
+        while cursor < chars.len() && matches!(chars[cursor], '\u{200E}' | '\u{200F}' | '\u{061C}') {
+            cursor += 1;
+        }
+        let got = *chars.get(cursor)?;
+        let same = got == wanted
+            || (matches!(got, '\u{202F}' | '\u{00A0}' | ' ') && matches!(wanted, '\u{202F}' | '\u{00A0}' | ' '));
+        if !same {
+            return None;
+        }
+        cursor += 1;
+    }
+    Some(cursor)
+}
+
+/// Parses a leading localized number from `text`, returning `(Amount, utf16_units_consumed)`.
+///
+/// Stops at the first character that cannot continue the number (matching ICU `unum_parse*`),
+/// respecting `integer_only` (`UNUM_PARSE_INT_ONLY`).
+pub(crate) fn parse_amount_prefix(
+    text: &str,
+    settings: &Settings,
+    lenient: bool,
+    integer_only: bool,
+) -> Option<(Amount, usize)> {
+    if settings.style == STYLE_SPELL_OUT || settings.style == STYLE_ORDINAL {
+        let amount = parse_amount(text, settings, lenient)?;
+        return Some((amount, text.encode_utf16().count()));
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut position = 0usize;
+    let skip_ignorable = |cursor: &mut usize, spaces: bool| {
+        while *cursor < chars.len()
+            && (matches!(chars[*cursor], '\u{200E}' | '\u{200F}' | '\u{061C}')
+                || (spaces && chars[*cursor].is_whitespace()))
+        {
+            *cursor += 1;
+        }
+    };
+    skip_ignorable(&mut position, lenient);
+    let mut negative = false;
+    let mut opened_paren = false;
+    if chars.get(position) == Some(&'(') {
+        opened_paren = true;
+        negative = true;
+        position += 1;
+        skip_ignorable(&mut position, true);
+    }
+    // Match optional negative/positive/currency prefix before the digits.
+    let mut matched_prefix = true;
+    while matched_prefix {
+        matched_prefix = false;
+        skip_ignorable(&mut position, false);
+        if let Some(next) = settings
+            .negative_prefix
+            .as_deref()
+            .and_then(|prefix| match_literal(&chars, position, prefix))
+        {
+            negative = !negative;
+            position = next;
+            matched_prefix = true;
+            continue;
+        }
+        if let Some(next) = settings
+            .positive_prefix
+            .as_deref()
+            .and_then(|prefix| match_literal(&chars, position, prefix))
+        {
+            position = next;
+            matched_prefix = true;
+            continue;
+        }
+        if let Some(next) = match_literal(&chars, position, &settings.minus)
+            .or_else(|| match_literal(&chars, position, "-"))
+            .or_else(|| match_literal(&chars, position, "\u{2212}"))
+        {
+            negative = !negative;
+            position = next;
+            skip_ignorable(&mut position, lenient);
+            matched_prefix = true;
+            continue;
+        }
+        if let Some(next) =
+            match_literal(&chars, position, &settings.plus).or_else(|| match_literal(&chars, position, "+"))
+        {
+            position = next;
+            matched_prefix = true;
+            continue;
+        }
+        for affix in [settings.currency_symbol.as_str(), settings.currency_code.as_str()] {
+            if let Some(next) = match_literal(&chars, position, affix) {
+                position = next;
+                skip_ignorable(&mut position, true);
+                matched_prefix = true;
+                break;
+            }
+        }
+    }
+
+    if let Some(end) = match_literal(&chars, position, &settings.not_a_number) {
+        let consumed = chars[..end].iter().map(|ch| ch.len_utf16()).sum();
+        return Some((Amount::Float(f64::NAN), consumed));
+    }
+    if let Some(end) = match_literal(&chars, position, &settings.infinity) {
+        let consumed = chars[..end].iter().map(|ch| ch.len_utf16()).sum();
+        let value = if negative { f64::NEG_INFINITY } else { f64::INFINITY };
+        return Some((Amount::Float(value), consumed));
+    }
+
+    let mut plain = String::new();
+    let mut seen_decimal = false;
+    let mut seen_exponent = false;
+    let mut has_digits = false;
+    while position < chars.len() {
+        let character = chars[position];
+        if let Some(digit) = language_data::numbers::unicode_digit_to_ascii(character) {
+            plain.push(digit);
+            has_digits = true;
+            position += 1;
+            continue;
+        }
+        if !integer_only
+            && !seen_decimal
+            && !seen_exponent
+            && !settings.decimal.is_empty()
+            && match_literal(&chars, position, &settings.decimal).is_some()
+        {
+            let next = match_literal(&chars, position, &settings.decimal).unwrap();
+            let followed_by_digit = chars
+                .get(next)
+                .and_then(|&ch| language_data::numbers::unicode_digit_to_ascii(ch))
+                .is_some();
+            if has_digits || followed_by_digit {
+                plain.push('.');
+                seen_decimal = true;
+                position = next;
+                continue;
+            }
+        }
+        if has_digits && !seen_decimal && !seen_exponent && (settings.grouping || lenient) && !settings.group.is_empty()
+        {
+            if let Some(next) = match_literal(&chars, position, &settings.group) {
+                let followed_by_digit = chars
+                    .get(next)
+                    .and_then(|&ch| language_data::numbers::unicode_digit_to_ascii(ch))
+                    .is_some();
+                if followed_by_digit {
+                    position = next;
+                    continue;
+                }
+            }
+        }
+        if has_digits && !seen_exponent && !integer_only {
+            let exp_end = match_literal(&chars, position, &settings.exponential)
+                .or_else(|| matches!(character, 'E' | 'e').then_some(position + 1));
+            if let Some(mut exponent_cursor) = exp_end {
+                let mut exp_sign = None;
+                if let Some(&sign_ch) = chars.get(exponent_cursor) {
+                    if sign_ch == '-' || sign_ch == '\u{2212}' {
+                        exp_sign = Some('-');
+                        exponent_cursor += 1;
+                    } else if sign_ch == '+' {
+                        exp_sign = Some('+');
+                        exponent_cursor += 1;
+                    }
+                }
+                let exp_digit_start = exponent_cursor;
+                while exponent_cursor < chars.len() {
+                    if language_data::numbers::unicode_digit_to_ascii(chars[exponent_cursor]).is_some() {
+                        exponent_cursor += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if exponent_cursor > exp_digit_start {
+                    plain.push('e');
+                    if let Some(sign) = exp_sign {
+                        plain.push(sign);
+                    }
+                    for &ch in &chars[exp_digit_start..exponent_cursor] {
+                        if let Some(digit) = language_data::numbers::unicode_digit_to_ascii(ch) {
+                            plain.push(digit);
+                        }
+                    }
+                    seen_exponent = true;
+                    position = exponent_cursor;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    if !has_digits {
+        return None;
+    }
+    let mut percent_seen = false;
+    let mut permille_seen = false;
+    let suffix_candidates = [
+        settings.negative_suffix.as_deref().unwrap_or(""),
+        settings.positive_suffix.as_deref().unwrap_or(""),
+        settings.percent.as_str(),
+        settings.per_mille.as_str(),
+        settings.currency_symbol.as_str(),
+        settings.currency_code.as_str(),
+    ];
+    for suffix in suffix_candidates {
+        if let Some(next) = match_literal(&chars, position, suffix) {
+            if suffix == settings.percent && !suffix.is_empty() {
+                percent_seen = true;
+            } else if suffix == settings.per_mille && !suffix.is_empty() {
+                permille_seen = true;
+            }
+            position = next;
+            break;
+        }
+    }
+    if opened_paren && chars.get(position) == Some(&')') {
+        position += 1;
+    }
+    let consumed_utf16: usize = chars[..position].iter().map(|ch| ch.len_utf16()).sum();
+    let divide = settings
+        .multiplier
+        .unwrap_or(if percent_seen || settings.style == STYLE_PERCENT {
+            PERCENT_MULTIPLIER
+        } else if permille_seen {
+            PER_THOUSAND_MULTIPLIER
+        } else {
+            1.0
+        });
+    if !seen_decimal && !seen_exponent && divide == 1.0 {
+        if let Ok(whole) = plain.parse::<i128>() {
+            return Some((Amount::Integer(if negative { -whole } else { whole }), consumed_utf16));
+        }
+    }
+    let mut value: f64 = plain.parse().ok()?;
+    if negative {
+        value = -value;
+    }
+    Some((Amount::Float(value / divide), consumed_utf16))
+}
+
 fn plural_currency_names(settings: &Settings) -> Vec<String> {
     if settings.style != STYLE_CURRENCY_PLURAL {
         return Vec::new();
@@ -254,7 +503,7 @@ fn fits_style(text: &str, settings: &Settings, clean_percent: &str, plural_names
 ///
 /// A part after `;` says how negative numbers look. `negative` marks a pattern given for negative
 /// numbers alone.
-pub(super) fn apply_pattern(pattern: &str, settings: &mut Settings, negative: bool) {
+pub(crate) fn apply_pattern(pattern: &str, settings: &mut Settings, negative: bool) {
     let (positive, below_zero) = split_unquoted(pattern, ';');
     let (prefix, body, suffix) = pattern_parts(&positive, settings);
     if negative {

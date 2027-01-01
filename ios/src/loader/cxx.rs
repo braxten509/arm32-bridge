@@ -114,10 +114,10 @@ extern "C" fn gamebridge_cxx_maskrune(character: i32, mask: u64) -> u64 {
     crate::apple_system::libc::maskrune(character, mask)
 }
 
-/// File streams open the game's paths the way its fopen does.
+/// File streams open the game's paths the way its fopen does (raw host `FILE` for libstdc++).
 #[no_mangle]
 extern "C" fn gamebridge_cxx_fopen(path: *const c_char, mode: *const c_char) -> *mut libc::FILE {
-    crate::apple_system::io::ios_fopen(path, mode)
+    crate::apple_system::io::host_fopen(path, mode)
 }
 
 /// The unwinder's own consistency checks (GCC's gcc_assert) failed.
@@ -140,15 +140,20 @@ extern "C" fn gamebridge_cxx_unwind_stopped(pc: usize) {
 
 // ----- Objective-C exceptions (ios/cxxrt/glue/objc_eh.cc) -----
 
-/// Whether `object` is an instance of the class named `class_name` or of a subclass.
+/// Whether a `@catch` of the class named `class_name` takes `object` (`objc_setExceptionMatcher`).
 #[no_mangle]
 extern "C" fn gamebridge_objc_is_kind_of(object: usize, class_name: *const c_char) -> i32 {
     let name = unsafe { CStr::from_ptr(class_name) }.to_string_lossy();
     let Some(class) = crate::apple_objects::runtime::existing_class(&name, false) else {
         return 0;
     };
-    let runtime = crate::apple_objects::runtime::lock();
-    i32::from(object != 0 && runtime.is_subclass(runtime.class_of(object), class))
+    i32::from(crate::apple_objects::hooks::catches(class, object))
+}
+
+/// What a thrown `object` becomes (`objc_setExceptionPreprocessor`).
+#[no_mangle]
+extern "C" fn gamebridge_objc_preprocess(object: usize) -> usize {
+    crate::apple_objects::hooks::preprocess(object)
 }
 
 /// The class name of a thrown object (the exception's type name), kept for the rest of the run.

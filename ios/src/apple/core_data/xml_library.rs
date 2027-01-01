@@ -13,6 +13,7 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 use crate::apple_system::heap;
+use crate::apple_system::libc::apple_files::{self, AppleFile};
 use crate::apple_system::libc::variadic;
 use crate::loader::symbols::Registry;
 use crate::loader::varargs::{self, Args};
@@ -50,6 +51,7 @@ pub fn register(registry: &mut Registry) {
         export = unsafe { export.add(1) };
     }
     register_formatted(registry);
+    register_file_wrappers(registry);
 }
 
 extern "C" fn duplicate(text: *const c_char) -> *mut c_char {
@@ -194,4 +196,144 @@ fn register_formatted(registry: &mut Registry) {
     register_writers(registry);
     registry.function("xmlStrPrintf", ios_xml_print as usize);
     registry.function("xmlStrVPrintf", ios_xml_print_impl as usize);
+}
+
+// ----- Calls taking Apple `FILE *` -----
+
+extern "C" {
+    fn htmlDocDump(file: *mut libc::FILE, document: usize) -> c_int;
+    fn htmlNodeDumpFile(file: *mut libc::FILE, document: usize, node: usize);
+    fn htmlNodeDumpFileFormat(
+        file: *mut libc::FILE,
+        document: usize,
+        node: usize,
+        encoding: *const c_char,
+        format: c_int,
+    ) -> c_int;
+    fn xmlBufferDump(file: *mut libc::FILE, buffer: usize) -> c_int;
+    fn xmlDocDump(file: *mut libc::FILE, document: usize) -> c_int;
+    fn xmlDocFormatDump(file: *mut libc::FILE, document: usize, format: c_int) -> c_int;
+    fn xmlElemDump(file: *mut libc::FILE, document: usize, node: usize);
+    fn xmlMemDisplay(file: *mut libc::FILE);
+    fn xmlMemDisplayLast(file: *mut libc::FILE, bytes: libc::c_long);
+    fn xmlMemShow(file: *mut libc::FILE, count: c_int);
+    fn xmlOutputBufferCreateFile(file: *mut libc::FILE, encoder: usize) -> usize;
+    fn xmlParserInputBufferCreateFile(file: *mut libc::FILE, encoding: c_int) -> usize;
+    fn xmlPrintURI(file: *mut libc::FILE, address: usize);
+    fn xmlRegexpPrint(file: *mut libc::FILE, expression: usize);
+}
+
+unsafe extern "C" fn html_doc_dump(file: *mut AppleFile, document: usize) -> c_int {
+    let host = apple_files::host_stream_or_null(file);
+    let result = htmlDocDump(host, document);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+    result
+}
+
+unsafe extern "C" fn html_node_dump_file(file: *mut AppleFile, document: usize, node: usize) {
+    let host = apple_files::host_stream_or_null(file);
+    htmlNodeDumpFile(host, document, node);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+}
+
+unsafe extern "C" fn html_node_dump_file_format(
+    file: *mut AppleFile,
+    document: usize,
+    node: usize,
+    encoding: *const c_char,
+    format: c_int,
+) -> c_int {
+    let host = apple_files::host_stream_or_null(file);
+    let result = htmlNodeDumpFileFormat(host, document, node, encoding, format);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+    result
+}
+
+unsafe extern "C" fn xml_buffer_dump(file: *mut AppleFile, buffer: usize) -> c_int {
+    let host = apple_files::host_stream_or_null(file);
+    let result = xmlBufferDump(host, buffer);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+    result
+}
+
+unsafe extern "C" fn xml_doc_dump(file: *mut AppleFile, document: usize) -> c_int {
+    let host = apple_files::host_stream_or_null(file);
+    let result = xmlDocDump(host, document);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+    result
+}
+
+unsafe extern "C" fn xml_doc_format_dump(file: *mut AppleFile, document: usize, format: c_int) -> c_int {
+    let host = apple_files::host_stream_or_null(file);
+    let result = xmlDocFormatDump(host, document, format);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+    result
+}
+
+unsafe extern "C" fn xml_element_dump(file: *mut AppleFile, document: usize, node: usize) {
+    let host = apple_files::host_stream_or_null(file);
+    xmlElemDump(host, document, node);
+    if !host.is_null() {
+        apple_files::sync_end_and_error(file, host);
+    }
+}
+
+unsafe extern "C" fn xml_mem_display(file: *mut AppleFile) {
+    xmlMemDisplay(apple_files::host_stream_or_null(file));
+}
+
+unsafe extern "C" fn xml_mem_display_last(file: *mut AppleFile, bytes: libc::c_long) {
+    xmlMemDisplayLast(apple_files::host_stream_or_null(file), bytes);
+}
+
+unsafe extern "C" fn xml_mem_show(file: *mut AppleFile, count: c_int) {
+    xmlMemShow(apple_files::host_stream_or_null(file), count);
+}
+
+unsafe extern "C" fn xml_output_buffer_create_file(file: *mut AppleFile, encoder: usize) -> usize {
+    xmlOutputBufferCreateFile(apple_files::host_stream_or_null(file), encoder)
+}
+
+unsafe extern "C" fn xml_parser_input_buffer_create_file(file: *mut AppleFile, encoding: c_int) -> usize {
+    xmlParserInputBufferCreateFile(apple_files::host_stream_or_null(file), encoding)
+}
+
+unsafe extern "C" fn xml_print_uri(file: *mut AppleFile, address: usize) {
+    xmlPrintURI(apple_files::host_stream_or_null(file), address);
+}
+
+unsafe extern "C" fn xml_regexp_print(file: *mut AppleFile, expression: usize) {
+    xmlRegexpPrint(apple_files::host_stream_or_null(file), expression);
+}
+
+fn register_file_wrappers(registry: &mut Registry) {
+    registry.function("htmlDocDump", html_doc_dump as usize);
+    registry.function("htmlNodeDumpFile", html_node_dump_file as usize);
+    registry.function("htmlNodeDumpFileFormat", html_node_dump_file_format as usize);
+    registry.function("xmlBufferDump", xml_buffer_dump as usize);
+    registry.function("xmlDocDump", xml_doc_dump as usize);
+    registry.function("xmlDocFormatDump", xml_doc_format_dump as usize);
+    registry.function("xmlElemDump", xml_element_dump as usize);
+    registry.function("xmlMemDisplay", xml_mem_display as usize);
+    registry.function("xmlMemDisplayLast", xml_mem_display_last as usize);
+    registry.function("xmlMemShow", xml_mem_show as usize);
+    registry.function("xmlOutputBufferCreateFile", xml_output_buffer_create_file as usize);
+    registry.function(
+        "xmlParserInputBufferCreateFile",
+        xml_parser_input_buffer_create_file as usize,
+    );
+    registry.function("xmlPrintURI", xml_print_uri as usize);
+    registry.function("xmlRegexpPrint", xml_regexp_print as usize);
 }

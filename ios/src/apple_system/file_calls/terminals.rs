@@ -21,6 +21,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("tcgetattr", ios_tcgetattr as usize);
     registry.function("tcsetattr", ios_tcsetattr as usize);
     registry.function("tcflush", ios_tcflush as usize);
+    registry.function("tcdrain", ios_tcdrain as usize);
+    registry.function("tcsendbreak", ios_tcsendbreak as usize);
 }
 
 /// Sets the error a terminal call gives: a closed descriptor, or one that is no terminal.
@@ -54,5 +56,13 @@ extern "C" fn ios_tcflush(descriptor: i32, queue: i32) -> i32 {
         set_host_errno(libc::EINVAL);
         return -1;
     }
+    refuse_terminal_call(descriptor)
+}
+
+extern "C" fn ios_tcdrain(descriptor: i32) -> i32 {
+    refuse_terminal_call(descriptor)
+}
+
+extern "C" fn ios_tcsendbreak(descriptor: i32, _duration: i32) -> i32 {
     refuse_terminal_call(descriptor)
 }

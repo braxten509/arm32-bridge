@@ -1,6 +1,6 @@
 //! Reading a compiled method list, in either of the two layouts Apple's compiler writes.
 //!
-//! Used by `super::loading`, `super` (type strings), `reflect::metadata` (protocols) and
+//! Used by `super::loading`, `super` (type strings), `reflect::protocols` and
 //! method signatures. Uses `super::read`.
 //!
 //! Older programs store three pointers per method. Programs built for iOS 14 and later

@@ -17,11 +17,12 @@ use std::sync::{Mutex, OnceLock};
 
 use super::strings_extras::{clamp_range, utf16_units};
 use super::CFRange;
-use crate::apple::core_data::{collections, data, dates, string};
+use crate::apple::core_data::{collections, dates, string};
 use crate::apple::services::extras;
 use crate::apple::services::system::time_zone as zones;
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
+use crate::apple_system::heap;
 use crate::loader::symbols::Registry;
 
 const SECONDS_BETWEEN_1970_AND_2001: f64 = 978_307_200.0;
@@ -116,6 +117,12 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFDateFormatterGetTypeID", cf_date_formatter_get_type_id as usize);
     registry.function("CFDateFormatterSetFormat", cf_date_formatter_set_format as usize);
     registry.function("CFDateFormatterSetProperty", cf_date_formatter_set_property as usize);
+    registry.function("xamarin_timezone_get_data", xamarin_timezone_get_data as usize);
+    registry.function("xamarin_timezone_get_names", xamarin_timezone_get_names as usize);
+    registry.function(
+        "xamarin_timezone_get_local_name",
+        xamarin_timezone_get_local_name as usize,
+    );
 }
 
 extern "C" fn cf_time_zone_get_type_id() -> usize {
@@ -140,8 +147,16 @@ extern "C" fn cf_time_zone_set_default(zone: Id) {
 
 extern "C" fn cf_time_zone_reset_system() {}
 
-extern "C" fn cf_time_zone_create(_allocator: usize, name: Id, _data: Id) -> Id {
-    cf_time_zone_create_with_name(0, name, true)
+extern "C" fn cf_time_zone_create(_allocator: usize, name: Id, zone_data: Id) -> Id {
+    if name == 0 {
+        return 0;
+    }
+    let class = runtime::class_named("NSTimeZone");
+    if zone_data != 0 {
+        runtime::send(class, "timeZoneWithName:data:", &[name, zone_data])
+    } else {
+        cf_time_zone_create_with_name(0, name, true)
+    }
 }
 
 extern "C" fn cf_time_zone_create_with_name(_allocator: usize, name: Id, try_abbreviation: bool) -> Id {
@@ -202,8 +217,85 @@ extern "C" fn cf_time_zone_copy_localized_name(zone: Id, style: isize, locale: I
     runtime::send(zone, "localizedName:locale:", &[style as usize, locale])
 }
 
-extern "C" fn cf_time_zone_get_data(_zone: Id) -> Id {
-    data::make(&[])
+extern "C" fn cf_time_zone_get_data(zone: Id) -> Id {
+    if zone == 0 {
+        0
+    } else {
+        runtime::send(zone, "data", &[])
+    }
+}
+
+/// Xamarin/Mono `xamarin_timezone_get_data(name, &size)`: returns heap-allocated TZif bytes.
+unsafe extern "C" fn xamarin_timezone_get_data(name: *const libc::c_char, size: *mut u32) -> *mut u8 {
+    if !size.is_null() {
+        *size = 0;
+    }
+    let zone_class = runtime::class_named("NSTimeZone");
+    let zone = if name.is_null() {
+        runtime::send(zone_class, "localTimeZone", &[])
+    } else {
+        let name_text = std::ffi::CStr::from_ptr(name).to_string_lossy();
+        runtime::send(zone_class, "timeZoneWithName:", &[string::make(&name_text)])
+    };
+    if zone == 0 {
+        return std::ptr::null_mut();
+    }
+    let bytes = zones::tzif_bytes_of(zone);
+    if bytes.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let buffer = heap::malloc(bytes.len()) as *mut u8;
+    if buffer.is_null() {
+        return std::ptr::null_mut();
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len());
+    if !size.is_null() {
+        *size = bytes.len() as u32;
+    }
+    buffer
+}
+
+/// Xamarin/Mono `xamarin_timezone_get_names(&count)`: returns a heap-allocated array of C strings.
+unsafe extern "C" fn xamarin_timezone_get_names(count: *mut u32) -> *mut *mut libc::c_char {
+    let names = dates::zone_data::names();
+    let list = heap::malloc(names.len().max(1) * std::mem::size_of::<*mut libc::c_char>()) as *mut *mut libc::c_char;
+    if list.is_null() {
+        if !count.is_null() {
+            *count = 0;
+        }
+        return std::ptr::null_mut();
+    }
+    let mut written = 0usize;
+    for name in &names {
+        let copy = heap::malloc(name.len() + 1) as *mut u8;
+        if copy.is_null() {
+            break;
+        }
+        std::ptr::copy_nonoverlapping(name.as_ptr(), copy, name.len());
+        *copy.add(name.len()) = 0;
+        *list.add(written) = copy.cast();
+        written += 1;
+    }
+    if !count.is_null() {
+        *count = written as u32;
+    }
+    list
+}
+
+/// Xamarin/Mono `xamarin_timezone_get_local_name()`: returns a heap-allocated C string.
+unsafe extern "C" fn xamarin_timezone_get_local_name() -> *mut libc::c_char {
+    let zone = runtime::send(runtime::class_named("NSTimeZone"), "localTimeZone", &[]);
+    if zone == 0 {
+        return std::ptr::null_mut();
+    }
+    let name = zones::name_of(zone);
+    let copy = heap::malloc(name.len() + 1) as *mut u8;
+    if copy.is_null() {
+        return std::ptr::null_mut();
+    }
+    std::ptr::copy_nonoverlapping(name.as_ptr(), copy, name.len());
+    *copy.add(name.len()) = 0;
+    copy.cast()
 }
 
 extern "C" fn cf_time_zone_get_name(zone: Id) -> Id {
