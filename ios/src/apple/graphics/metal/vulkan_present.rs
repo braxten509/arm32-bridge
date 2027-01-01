@@ -11,6 +11,7 @@
 use std::sync::PoisonError;
 
 use super::backend::{own_backend, MetalBackend, PresentRequest, TextureSpec};
+use super::gles_present;
 use super::vulkan_backend::{complain, VulkanBackend};
 use super::vulkan_present_android::{ShareOutcome, Shared};
 use super::vulkan_transfer::{self, Part, Rows};
@@ -101,6 +102,8 @@ fn through_memory(
     region.size.height = spec.height;
     region.size.depth = 1;
     let row_bytes = pixels.len() / spec.height.max(1);
+    // The upload replaces the frame shown last; if this one's swap fails, there is no frame to show again.
+    gles_present::texture_will_change(handle);
     gles.upload_texture(handle, &spec, region, 0, 0, &pixels, row_bytes, pixels.len());
     let shown = gles.present_texture(&PresentRequest {
         texture_handle: handle,

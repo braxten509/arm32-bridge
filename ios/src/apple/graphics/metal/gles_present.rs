@@ -6,8 +6,11 @@
 //!
 //! Uses `super::{backend, gles_backend, gles_symbols}` and `crate::apple::graphics::{eagl, opengl}`.
 //!
-//! Main parts, in order: rotated presentation shaders, `present_drawable_texture`, and
-//! `present_quad`.
+//! Main parts, in order: the watch on the texture a replay would show, rotated presentation shaders,
+//! `present_drawable_texture`, `replay_drawable_texture`, and `present_quad`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::backend::PresentRequest;
 use super::gles_backend::GlesState;
@@ -28,6 +31,36 @@ impl ReplayAttempt {
         match self {
             Self::NotDrawn(outcome) | Self::Drawn(outcome) => outcome,
         }
+    }
+}
+
+/// The texture that still holds the pixels of the last frame put in the window, 0 once they may have changed.
+///
+/// A replay holds this lock while it samples the texture, and whoever is about to draw into a texture says so
+/// first, so a replay never shows newer pixels. Only the kept frame's record (`eagl`) is locked after it.
+static KEPT_TEXTURE: Mutex<u64> = Mutex::new(0);
+/// A copy of it, so that saying so about any other texture costs one load.
+static KEPT_TEXTURE_SEEN: AtomicU64 = AtomicU64::new(0);
+
+fn kept_texture() -> MutexGuard<'static, u64> {
+    KEPT_TEXTURE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn keep_texture(handle: u64) {
+    let mut kept = kept_texture();
+    *kept = handle;
+    KEPT_TEXTURE_SEEN.store(handle, Ordering::Release);
+}
+
+/// To be called before the OpenGL ES texture `handle` is drawn into or handed out to be drawn into again.
+pub(super) fn texture_will_change(handle: u64) {
+    if handle == 0 || KEPT_TEXTURE_SEEN.load(Ordering::Acquire) != handle {
+        return;
+    }
+    let mut kept = kept_texture();
+    if *kept == handle {
+        *kept = 0;
+        KEPT_TEXTURE_SEEN.store(0, Ordering::Release);
     }
 }
 
@@ -82,6 +115,7 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
         if attempt.outcome() == ReplayOutcome::Replayed {
             shown = true;
             state.last_presented = Some(*request);
+            keep_texture(request.texture_handle);
             if let Some(lease) = lease.as_ref() {
                 eagl::record_metal_present(lease, request.layer, (request.width, request.height));
             }
@@ -124,9 +158,6 @@ pub(super) fn replay_drawable_texture(
     let Some(lease) = eagl::window_for_present() else {
         return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
     };
-    if !eagl::matches_generation(&lease, expected_generation) {
-        return ReplayAttempt::NotDrawn(ReplayOutcome::AlreadyFresh);
-    }
     let window = lease.surface;
     if window == 0 {
         return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
@@ -134,7 +165,19 @@ pub(super) fn replay_drawable_texture(
     let width = request.width.max(1) as i32;
     let height = request.height.max(1) as i32;
     let turn = eagl::turn_for_picture(eagl::layer_turn(request.layer), (width, height));
-    draw_texture_to_window(state, gl_name, srgb, width, height, turn, window)
+    // Both stay locked over the swap: nothing may draw into the texture, or take the frame's layer away.
+    let kept = kept_texture();
+    let frame = match eagl::lock_kept_frame(&lease, expected_generation) {
+        Ok(frame) => frame,
+        Err(outcome) => return ReplayAttempt::NotDrawn(outcome),
+    };
+    if *kept != request.texture_handle {
+        return ReplayAttempt::NotDrawn(ReplayOutcome::Failed);
+    }
+    let attempt = draw_texture_to_window(state, gl_name, srgb, width, height, turn, window);
+    drop(frame);
+    drop(kept);
+    attempt
 }
 
 fn draw_texture_to_window(

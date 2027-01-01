@@ -16,9 +16,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::backend::{backend, PresentRequest};
+use super::backend::{backend, vulkan, PresentRequest};
 use super::constants::PIXEL_FORMAT_BGRA8_UNORM;
 use super::device::system_default_device;
+use super::gles_present;
 use super::handlers;
 use super::layer_frames::{self, CompositePresent};
 use super::layer_pool::{
@@ -28,6 +29,7 @@ pub(crate) use super::layer_pool::{notify_surface_available, notify_surface_lost
 use super::textures::texture_info;
 use super::{define_metal_class, define_usize_property};
 use crate::apple::core_data::run_loop;
+use crate::apple::graphics::eagl;
 use crate::apple::graphics::geometry::Size;
 use crate::apple::graphics::layers;
 use crate::apple::services::small_classes;
@@ -314,6 +316,7 @@ extern "C" fn layer_set_drawable_size(this: Id, _: Sel, size: Size) {
     property_set(this, "drawableSizeSet", 1);
     if changed {
         invalidate_layer_pool(this);
+        eagl::forget_presented_layer(this);
     }
 }
 
@@ -337,6 +340,13 @@ extern "C" fn layer_next_drawable(this: Id, _: Sel) -> Id {
     }) else {
         return 0;
     };
+    // The game draws into this texture again, so the frame it holds can't be shown again. Vulkan's handles
+    // are its own: it shows copies, which its presenter keeps watch over.
+    if vulkan().is_none() {
+        if let Some((handle, _)) = texture_info(texture) {
+            gles_present::texture_will_change(handle);
+        }
+    }
 
     let drawable = runtime::alloc_instance(runtime::class_named("CAMetalDrawable"));
     let id = NEXT_DRAWABLE_ID.fetch_add(1, Ordering::Relaxed);

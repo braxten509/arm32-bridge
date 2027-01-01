@@ -20,7 +20,7 @@ use ash::vk;
 use super::backend::{own_backend, MetalBackend, PresentRequest, TextureSpec};
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_context::EglContextGuard;
-use super::gles_present::ReplayAttempt;
+use super::gles_present::{self, ReplayAttempt};
 use super::gles_symbols::glDeleteTextures;
 use super::vulkan_backend::{complain, said, State, VulkanBackend};
 use crate::apple::graphics::eagl::ReplayOutcome;
@@ -127,8 +127,6 @@ pub(super) struct Shared {
     frames: Vec<Frame>,
     size: (u32, u32),
     next: usize,
-    /// Texture handle of the most recently presented shared buffer.
-    latest_texture: Option<u64>,
     functions: Option<Functions>,
     /// Sharing was tried and did not work.
     broken: bool,
@@ -208,6 +206,8 @@ impl Shared {
         };
         self.next = index + 1;
         let frame = &mut self.frames[index];
+        // The copy replaces what the buffer holds, which may be the frame shown last.
+        gles_present::texture_will_change(frame.texture);
         let ready = copy_to(&mut backend.state(), &source, frame.image)?;
         match ready {
             Ready::File { file, number } => {
@@ -221,9 +221,7 @@ impl Shared {
             texture_handle: frame.texture,
             ..*request
         });
-        let presented_texture = frame.texture;
         frame.fence = place_fence(functions, 0)?;
-        self.latest_texture = Some(presented_texture);
         Ok(shown)
     }
 
@@ -232,14 +230,11 @@ impl Shared {
         self.frames.iter().any(|frame| frame.texture == texture)
     }
 
-    /// Replays the newest shared hardware buffer under the presenter lock and refreshes its fence.
+    /// Replays a shared hardware buffer under the presenter lock and refreshes its fence.
     ///
-    /// Skips replay (returning `Failed` so the caller requests a redraw) if `texture` is no longer
-    /// the most recently presented buffer.
+    /// The OpenGL ES replay answers `Failed`, so the caller requests a redraw, if the buffer was drawn
+    /// into since it was shown.
     pub(super) fn replay_last_frame(&mut self, texture: u64, expected_generation: u64) -> ReplayOutcome {
-        if self.latest_texture != Some(texture) {
-            return ReplayOutcome::Failed;
-        }
         let Some(functions) = self.functions else {
             return ReplayOutcome::Failed;
         };
@@ -276,7 +271,6 @@ impl Shared {
     }
 
     fn release(&mut self, backend: &VulkanBackend, functions: Functions) {
-        self.latest_texture = None;
         if self.frames.is_empty() {
             return;
         }

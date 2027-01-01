@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::chip_pictures::{forget_old_copies, show_in_window, stop_showing, ChipPicture, Targets};
+use super::gles_present;
 use crate::apple::graphics::geometry::{Size, Transform};
 use crate::apple::graphics::{drawing, layers};
 use crate::apple::screens::views;
@@ -116,7 +117,10 @@ fn next_of_size(size: (usize, usize), kept: &mut Kept) -> Option<ChipPicture> {
             count
         }
     };
-    Some(kept.in_turn[kept.next].clone())
+    let target = kept.in_turn[kept.next].clone();
+    // It may still hold the last frame the window got, if the frames after it did not reach the window.
+    gles_present::texture_will_change(target.handle());
+    Some(target)
 }
 
 fn show(frame: &ViewFrame, kept: &mut Kept, picture: &ChipPicture) {
