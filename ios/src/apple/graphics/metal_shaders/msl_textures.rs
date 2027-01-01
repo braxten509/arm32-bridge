@@ -11,6 +11,7 @@ use super::air_samplers::shifted_layer;
 use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
 use super::glsl_textures::{compared_name, read_name};
 use super::msl_scope::{convert, Term, TextureUse, Translator};
+use super::msl_texture_offsets::moved_by_pixels;
 use super::msl_types::MslExpression;
 use super::{ResourceKind, SamplerChoice, ShaderStage};
 
@@ -31,6 +32,21 @@ impl Translator<'_> {
                 return Err("multi-dimensional texture array must be indexed completely before use".to_string());
             }
             return self.method_on_choice(&names, &texture, Some(&index), method, arguments);
+        }
+        // `metal::array` knows its own length.
+        if let (
+            "size",
+            Term::Value {
+                shape: Shape::Array(_, count),
+                ..
+            }
+            | Term::Place {
+                shape: Shape::Array(_, count),
+                ..
+            },
+        ) = (method, &receiver)
+        {
+            return Ok(Term::value(format!("{count}u"), Shape::Scalar(Scalar::Uint)));
         }
         let Term::Texture { name, texture } = receiver else {
             return Err(format!("method '{method}' is only supported on textures"));
@@ -313,6 +329,8 @@ impl Translator<'_> {
             &tail
         };
         let first_option = effective_tail.first().copied().or_else(|| arguments.get(next));
+        // The slice and the depth to compare with follow the place in the picture.
+        let total = lanes + u32::from(texture.has_slices()) + u32::from(compare);
         let fragment = self.stage == ShaderStage::Fragment;
         let call = match first_option {
             // Only fragment shaders choose a mip level on their own.
@@ -335,12 +353,25 @@ impl Translator<'_> {
                 let offset = self.value_as(offset, &Shape::of(Scalar::Int, lanes))?;
                 format!("texture({name}, {})", shifted_layer(name, &coordinate, &offset))
             }
-            Some(option) => self.sample_option(name, &coordinate, lanes, option)?,
+            Some(option) => self.sample_option(name, &coordinate, (lanes, total), option)?,
         };
         let has_level = matches!(first_option, Some(MslExpression::Call { .. }));
         if has_level && effective_tail.len() == 2 && !(compare && texture.kind != ResourceKind::Texture2D) {
             // A level and then an offset in pixels.
+            let run_time = self.changes_at_run_time(effective_tail[1]);
             let offset = self.value_as(effective_tail[1], &Shape::of(Scalar::Int, lanes))?;
+            if run_time {
+                let start = format!("textureLod({name}, {coordinate}, ");
+                let level = call.strip_prefix(&start).and_then(|rest| rest.strip_suffix(')'));
+                let level = level.map_or_else(|| "0".to_string(), |level| format!("int({level})"));
+                let moved = moved_by_pixels(name, &coordinate, &offset, &level, lanes, total);
+                let call = call.replacen(&coordinate, &moved, 1);
+                return Ok(match (compare, texture.depth) {
+                    (true, _) => Term::value(call, float),
+                    (_, true) => Term::value(format!("{call}.x"), float),
+                    _ => Term::value(call, Shape::Vector(texture.sample, 4)),
+                });
+            }
             let (function, rest) = call.split_once('(').unwrap_or((&call, ")"));
             let rest = rest.strip_suffix(')').unwrap_or(rest);
             let call = match function {
@@ -427,7 +458,7 @@ impl Translator<'_> {
         &mut self,
         name: &str,
         coordinate: &str,
-        lanes: u32,
+        (lanes, total): (u32, u32),
         option: &MslExpression,
     ) -> Result<String, String> {
         let float = Shape::Scalar(Scalar::Float);
@@ -472,8 +503,16 @@ impl Translator<'_> {
                 ));
             }
         }
-        // Anything else is a constant pixel offset.
+        // Anything else is a pixel offset.
         let offset = convert(value, &shape, &Shape::of(Scalar::Int, lanes))?;
+        if self.changes_at_run_time(option) {
+            let moved = moved_by_pixels(name, coordinate, &offset, "0", lanes, total);
+            return Ok(if self.stage == ShaderStage::Fragment {
+                format!("texture({name}, {moved})")
+            } else {
+                format!("textureLod({name}, {moved}, 0.0)")
+            });
+        }
         Ok(if self.stage == ShaderStage::Fragment {
             format!("textureOffset({name}, {coordinate}, {offset})")
         } else {

@@ -148,6 +148,7 @@ pub(crate) struct MslParameter {
     pub(crate) name: String,
     pub(crate) attributes: Vec<MslAttribute>,
     pub(crate) is_const: bool,
+    pub(crate) default_value: Option<MslExpression>,
 }
 
 /// Top-level MSL function (either an entry point or a helper function).
@@ -156,6 +157,9 @@ pub(crate) struct MslFunction {
     pub(crate) stage: Option<ShaderStage>,
     /// What a `template<...>` before it leaves open.
     pub(crate) template_parameters: Vec<String>,
+    /// Names for types that follow from the open parts, in the order they are worked out: defaults
+    /// of the template and `using` lines of the body.
+    pub(crate) computed_types: Vec<(String, MslType)>,
     pub(crate) return_type: MslType,
     pub(crate) name: String,
     pub(crate) parameters: Vec<MslParameter>,

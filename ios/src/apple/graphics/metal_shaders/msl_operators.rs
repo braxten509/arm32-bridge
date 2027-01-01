@@ -119,7 +119,19 @@ impl Translator<'_> {
     ) -> Result<Term, String> {
         let infix = |first: &str, second: &str| format!("({first} {operator} {second})");
         let lanes = left_shape.lanes().max(right_shape.lanes());
-        if lanes > 1 && matches!(operator, "&&" | "||") {
+        // GLSL has no `&`, `|` or `^` for yes-or-no values: one has other spellings, several go as numbers.
+        let both_boolean = left_shape.base() == Some(Scalar::Bool) && right_shape.base() == Some(Scalar::Bool);
+        let bitwise = both_boolean && matches!(operator, "&" | "|" | "^");
+        if bitwise && lanes == 1 {
+            let spelled = match operator {
+                "&" => "&&",
+                "|" => "||",
+                _ => "^^",
+            };
+            let text = format!("({left} {spelled} {right})");
+            return Ok(Term::value(text, Shape::Scalar(Scalar::Bool)));
+        }
+        if lanes > 1 && (bitwise || matches!(operator, "&&" | "||")) {
             // Both sides are worked out, and each lane answers for itself.
             let shape = Shape::of(Scalar::Bool, lanes);
             let (left, right) = (
@@ -142,6 +154,11 @@ impl Translator<'_> {
             );
             return Ok(Term::value(text, shape));
         }
+        // GLSL compares whole structs and arrays itself, where a shader brings its own operator for that.
+        let whole = matches!(left_shape, Shape::Struct(_) | Shape::Array(..)) && left_shape == right_shape;
+        if whole && matches!(operator, "==" | "!=") {
+            return Ok(Term::value(infix(&left, &right), Shape::Scalar(Scalar::Bool)));
+        }
         if matches!(left_shape, Shape::Matrix(..)) || matches!(right_shape, Shape::Matrix(..)) {
             return matrix_operation(operator, left, &left_shape, right, &right_shape);
         }
@@ -152,7 +169,11 @@ impl Translator<'_> {
             return Ok(Term::value(infix(&left, &right), left_shape));
         }
         let comparison = matches!(operator, "==" | "!=" | "<" | "<=" | ">" | ">=");
-        let base = if left_base == Scalar::Bool && right_base == Scalar::Bool {
+        // Sums of yes-or-no values count them, as whole numbers.
+        let counts = matches!(operator, "+" | "-" | "*" | "/" | "%");
+        let base = if both_boolean && counts {
+            Scalar::Int
+        } else if both_boolean {
             Scalar::Bool
         } else {
             common_base(left_base, right_base)
@@ -458,6 +479,8 @@ fn matrix_operation(
 ) -> Result<Term, String> {
     let float = Shape::Scalar(Scalar::Float);
     let shape = match (left_shape, right_shape) {
+        // Two matrices compare as a whole, to one yes or no.
+        _ if matches!(operator, "==" | "!=") => Shape::Scalar(Scalar::Bool),
         (Shape::Matrix(element, _, rows), Shape::Matrix(_, columns, _)) if operator == "*" => {
             Shape::Matrix(*element, *columns, *rows)
         }

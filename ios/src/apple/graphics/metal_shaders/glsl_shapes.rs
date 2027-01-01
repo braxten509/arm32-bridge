@@ -337,11 +337,12 @@ pub(crate) fn header(stage: ShaderStage) -> String {
 }
 
 /// What a text says that GLSL ES 3.10 knows only with an extension.
-const EXTENSIONS: [(&str, &str); 13] = [
+const EXTENSIONS: [(&str, &str); 14] = [
     (" inout ", "GL_EXT_shader_framebuffer_fetch"),
     ("gl_SampleID", "GL_OES_sample_variables"),
     ("gl_SampleMask", "GL_OES_sample_variables"),
     ("gl_SampleMaskIn", "GL_OES_sample_variables"),
+    ("gl_NumSamples", "GL_OES_sample_variables"),
     ("gl_SamplePosition", "GL_OES_sample_variables"),
     ("gl_ClipDistance", "GL_EXT_clip_cull_distance"),
     ("gl_PrimitiveID", "GL_OES_geometry_shader"),
@@ -394,6 +395,10 @@ pub(crate) fn with_extensions(source: String) -> String {
         || rest.contains("imageAtomic")
         // Packing four bytes into a word came with 3.10.
         || rest.contains("norm4x8(")
+        // So did looking at the bits of whole numbers.
+        || ["bitfieldExtract(", "bitfieldInsert(", "bitfieldReverse(", "bitCount(", "findLSB(", "findMSB("]
+            .iter()
+            .any(|word| rest.contains(word))
         || groups.is_some();
     let version = if needs_310 { "#version 310 es" } else { version };
     let groups = groups.unwrap_or_default();

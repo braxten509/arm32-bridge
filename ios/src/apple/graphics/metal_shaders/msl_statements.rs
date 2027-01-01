@@ -5,11 +5,13 @@
 //!
 //! Main parts, in order: `ReturnStyle`, `Writer`, statement emission, variable declarations and `return`.
 
+use std::cell::RefCell;
+
 use std::fmt::Write as _;
 
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
-use super::msl_scope::{Term, Translator};
+use super::msl_scope::{convert, Term, Translator};
 use super::msl_types::{MslExpression, MslStatement, MslType, MslVariable};
 use super::{SamplerChoice, TARGET_LAYER, TARGET_VIEWPORT};
 
@@ -22,6 +24,8 @@ pub(crate) enum ReturnStyle {
     },
     /// An ordinary function returning this shape, or nothing.
     Helper(Option<Shape>),
+    /// A function declared `auto`: the first value it returns says what shape it has.
+    Inferred(RefCell<Option<Shape>>),
 }
 
 /// The GLSL being written for one function body.
@@ -553,6 +557,20 @@ impl Translator<'_> {
                 writer.line("return;");
                 writer.indent -= 1;
                 writer.line("}");
+            }
+            (ReturnStyle::Inferred(found), Some(value)) => {
+                let term = self.expression(value)?;
+                if let Term::Nothing(call) = term {
+                    self.flush(writer);
+                    writer.line(&format!("{call};"));
+                    writer.line("return;");
+                } else {
+                    let (text, given) = self.read(term)?;
+                    let shape = found.borrow_mut().get_or_insert(given.clone()).clone();
+                    let text = convert(text, &given, &shape)?;
+                    self.flush(writer);
+                    writer.line(&format!("return {text};"));
+                }
             }
             (_, Some(_)) => return Err("a value returned from a function that returns nothing".to_string()),
             (_, None) => writer.line("return;"),

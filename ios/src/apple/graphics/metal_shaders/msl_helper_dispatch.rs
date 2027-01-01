@@ -313,8 +313,9 @@ impl Translator<'_> {
                 function.stage.is_none() && function.name == name && function.parameters.len() == arguments.len()
             })
             .collect();
-        // A function without open parts goes before a template.
-        candidates.sort_by_key(|(_, function)| !function.template_parameters.is_empty());
+        // A function without open parts goes before a template, and among templates the one that says
+        // more about what it takes: `vec<T, N>` before `T`.
+        candidates.sort_by_key(|(_, function)| (!function.template_parameters.is_empty(), wholly_open(function)));
         let (first, function) = *candidates
             .first()
             .ok_or_else(|| format!("no function '{name}' takes {} arguments", arguments.len()))?;
@@ -336,14 +337,19 @@ impl Translator<'_> {
                 Ok(Term::Place { shape, .. } | Term::Pointer { element: shape, .. } | Term::Value { shape, .. }) => {
                     Some(Given::Shape(shape))
                 }
+                Ok(Term::SwizzledPlace { base, lanes, .. }) => Some(Given::Shape(Shape::of(base, lanes.len() as u32))),
                 // A list in braces has no shape of its own.
                 _ => None,
             });
             self.pending = pending;
         }
-        let mut fallback = function.template_parameters.is_empty().then(|| (first, Bounds::new()));
+        // Where several share a name, one that wants textures of other kinds is not meant.
+        let several = candidates.len() > 1;
+        let may_be = |candidate: &MslFunction| !several || takes_these_textures(candidate, &given);
+        let plain_first = function.template_parameters.is_empty() && may_be(function);
+        let mut fallback = plain_first.then(|| (first, Bounds::new()));
         for (index, candidate) in candidates {
-            let Some(bounds) = self.bounds_for(candidate, open, &given) else {
+            let Some(bounds) = self.bounds_for(candidate, open, &given).filter(|_| may_be(candidate)) else {
                 continue;
             };
             let mut exact = true;
@@ -423,6 +429,29 @@ impl Translator<'_> {
         }
         names.iter().all(|name| bounds.contains_key(name)).then_some(bounds)
     }
+}
+
+/// How many parameters are nothing but an open part of the template.
+fn wholly_open(function: &MslFunction) -> usize {
+    let open =
+        |declared: &MslType| declared.dimensions.is_empty() && function.template_parameters.contains(&declared.name);
+    function
+        .parameters
+        .iter()
+        .filter(|parameter| open(&parameter.parameter_type))
+        .count()
+}
+
+/// Whether each texture given fits the kind of texture the parameter names, if it names one.
+fn takes_these_textures(function: &MslFunction, given: &[Option<Given>]) -> bool {
+    function.parameters.iter().zip(given).all(|(parameter, given)| {
+        let Some(Given::Texture(texture) | Given::TextureList(texture, _)) = given else {
+            return true;
+        };
+        let declared = &parameter.parameter_type;
+        TextureShape::parse(&declared.name, &declared.template_arguments)
+            .is_none_or(|wanted| wanted.kind == texture.kind && wanted.depth == texture.depth)
+    })
 }
 
 /// An array handed to a pointer stands for its first element.

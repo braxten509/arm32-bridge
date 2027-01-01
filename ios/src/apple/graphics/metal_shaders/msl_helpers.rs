@@ -389,7 +389,15 @@ impl Translator<'_> {
     ) -> Result<(EmittedHelper, Option<Shape>), String> {
         let program = self.program;
         let function = &program.functions[index];
-        let returns = if function.return_type.name == "void" {
+        // Types that follow from the open parts; one that cannot be worked out matters only if used.
+        let open_parts = self.bounds.clone();
+        for (name, computed) in &function.computed_types {
+            if let Ok(shape) = self.resolve(computed) {
+                self.bounds.insert(name.clone(), Bound::Type(shape));
+            }
+        }
+        let is_inferred = matches!(function.return_type.name.as_str(), "auto" | "decltype");
+        let declared = if function.return_type.name == "void" || is_inferred {
             None
         } else {
             Some(self.resolve(&function.return_type)?)
@@ -397,7 +405,8 @@ impl Translator<'_> {
         let filled = bounds_text(&self.bounds);
         let key = (index, filled, handed.iter().map(Handed::key).collect());
         if let Some(known) = self.emitted_helpers.get(&key) {
-            return Ok((known.clone(), returns));
+            self.bounds = open_parts;
+            return Ok((known.clone(), known.returns.clone()));
         }
         if !self.helpers_in_progress.insert(index) {
             return Err(format!("'{}' calls itself", function.name));
@@ -537,7 +546,10 @@ impl Translator<'_> {
                 }
             }
         }
-        let style = ReturnStyle::Helper(returns.clone());
+        let style = match is_inferred {
+            true => ReturnStyle::Inferred(Default::default()),
+            false => ReturnStyle::Helper(declared.clone()),
+        };
         let mut writer = Writer {
             output: helper_prologue,
             indent: 1,
@@ -569,6 +581,10 @@ impl Translator<'_> {
             signature[*place] = parts.collect::<Vec<_>>().join(", ");
         }
 
+        let returns = match &style {
+            ReturnStyle::Inferred(found) => found.borrow().clone(),
+            _ => declared,
+        };
         let result = returns.as_ref().map(Shape::glsl).unwrap_or_else(|| "void".to_string());
         let mut name = identifier(&function.name);
         let is_taken = program
@@ -613,6 +629,7 @@ impl Translator<'_> {
             .collect();
         let emitted = EmittedHelper {
             name,
+            returns: returns.clone(),
             compared: looked_at(&compared),
             plain: looked_at(&plain),
             used_textures: looked_at(&used_textures),
@@ -620,6 +637,7 @@ impl Translator<'_> {
             recorded_samplers,
         };
         self.emitted_helpers.insert(key, emitted.clone());
+        self.bounds = open_parts;
         Ok((emitted, returns))
     }
 }

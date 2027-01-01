@@ -1,20 +1,18 @@
 //! Top-level recursive-descent parser for Metal Shading Language (MSL) declarations and types.
 //!
-//! Used by `compile_msl` in `metal_shaders/mod.rs` to parse structs, enums, type aliases, global
-//! constants, and function signatures into an `MslProgram`, delegating statements and expressions
-//! to `msl_statement_parser.rs`, `[[...]]` lists to `msl_attributes.rs` and constants to
+//! Used by `compile_msl` in `metal_shaders/mod.rs` to parse structs, enums, type aliases and global
+//! constants into an `MslProgram`. Functions go to `msl_function_parser.rs`, statements to
+//! `msl_statement_parser.rs`, `[[...]]` lists to `msl_attributes.rs` and constants to
 //! `msl_constants.rs`. Uses `msl_lexer`, `msl_types` and `glsl_shapes`.
 //!
 //! Main parts, in order: nesting limit and `Parser` cursor state, `parse_program`, cursor
-//! helpers, top-level `struct`/`using`/`typedef`/`enum`/function parsers, and type parsers.
+//! helpers, and the top-level `struct`/`using`/`typedef`/`enum`/function-or-variable parsers.
 
 use std::collections::{HashMap, HashSet};
 
 use super::glsl_shapes::{Shape, TextureShape};
 use super::msl_lexer::{Token, TokenKind};
-use super::msl_types::{
-    AddressSpace, MslExpression, MslField, MslFunction, MslGlobal, MslParameter, MslProgram, MslStruct, MslType,
-};
+use super::msl_types::{MslExpression, MslField, MslGlobal, MslProgram, MslStruct, MslType};
 use super::{ConstantValues, ShaderStage};
 
 /// Deepest nesting of statements and expressions that is followed, to keep the stack safe.
@@ -29,6 +27,8 @@ pub(crate) struct Parser<'a> {
     pub(super) constants: HashMap<String, i64>,
     /// What the game gave for the function constants.
     pub(super) given: &'a ConstantValues,
+    /// The `using` lines of the function body being read.
+    pub(super) local_types: Vec<(String, MslType)>,
     depth: usize,
 }
 
@@ -42,6 +42,7 @@ pub(super) fn expression_from_text(text: &str) -> Option<MslExpression> {
         known_types: HashSet::new(),
         constants: HashMap::new(),
         given: &ConstantValues::default(),
+        local_types: Vec::new(),
         depth: 0,
     };
     let read = parser.parse_expression().ok()?;
@@ -55,6 +56,7 @@ pub(crate) fn parse_program(tokens: &[Token], given: &ConstantValues) -> Result<
         known_types: HashSet::new(),
         constants: HashMap::new(),
         given,
+        local_types: Vec::new(),
         depth: 0,
     };
     let mut program = MslProgram::default();
@@ -71,6 +73,8 @@ pub(crate) fn parse_program(tokens: &[Token], given: &ConstantValues) -> Result<
             parser.skip_item();
         }
     }
+    super::msl_default_arguments::add_shorter_functions(&mut program);
+    super::msl_held_uses::lift_held_resources(&mut program);
     match first_failure {
         Some(reason) if program.functions.is_empty() => Err(reason),
         _ => Ok(program),
@@ -512,6 +516,11 @@ impl<'a> Parser<'a> {
         let TokenKind::Ident(name) = self.peek().kind.clone() else {
             return self.expect_ident().map(drop);
         };
+        // GLSL has these operators on matrices and structs itself, so the shader's own are not read.
+        if name == "operator" {
+            self.skip_item();
+            return Ok(());
+        }
         if self.peek_at(1).kind != TokenKind::LParen {
             return self.parse_global(program, item_type);
         }
@@ -537,37 +546,6 @@ impl<'a> Parser<'a> {
         self.peek().kind == TokenKind::LBracket
             && self.peek_at(1).kind == TokenKind::LBracket
             && matches!(&self.peek_at(2).kind, TokenKind::Ident(word) if word == "visible" || word == "stitchable")
-    }
-
-    /// Reads a function's parameters and body; `None` when only its shape is told.
-    pub(super) fn parse_function(
-        &mut self,
-        stage: Option<ShaderStage>,
-        return_type: MslType,
-        name: String,
-    ) -> Result<Option<MslFunction>, String> {
-        self.expect(&TokenKind::LParen)?;
-        let mut parameters = Vec::new();
-        while !self.at_eof() && !self.eat(&TokenKind::RParen) {
-            parameters.push(self.parse_parameter()?);
-            if !self.eat(&TokenKind::Comma) {
-                self.expect(&TokenKind::RParen)?;
-                break;
-            }
-        }
-        self.parse_attributes()?;
-        self.skip_plain_words();
-        if self.eat(&TokenKind::Semicolon) {
-            return Ok(None);
-        }
-        Ok(Some(MslFunction {
-            stage,
-            template_parameters: Vec::new(),
-            return_type,
-            name,
-            parameters,
-            body: self.parse_block_statements()?,
-        }))
     }
 
     fn parse_global(&mut self, program: &mut MslProgram, mut item_type: MslType) -> Result<(), String> {
@@ -599,50 +577,6 @@ impl<'a> Parser<'a> {
             initializer,
         });
         Ok(())
-    }
-
-    fn parse_qualifiers(&mut self) -> (AddressSpace, bool) {
-        let mut address_space = AddressSpace::None;
-        let mut is_const = false;
-        loop {
-            if self.eat_ident("constant") {
-                address_space = AddressSpace::Constant;
-            } else if self.eat_ident("device") {
-                address_space = AddressSpace::Device;
-            } else if self.eat_ident("thread") {
-                address_space = AddressSpace::Thread;
-            } else if self.eat_ident("threadgroup") {
-                address_space = AddressSpace::Threadgroup;
-            } else if self.eat_ident("const") {
-                is_const = true;
-            } else if !(self.eat_ident("volatile") || self.eat_ident("typename")) {
-                break;
-            }
-        }
-        (address_space, is_const)
-    }
-
-    fn parse_parameter(&mut self) -> Result<MslParameter, String> {
-        let (address_space, mut is_const) = self.parse_qualifiers();
-        // `float const& x` says the same as `const float& x`.
-        let start = self.cursor;
-        let mut parameter_type = self.parse_type()?;
-        let words = self.tokens[start..self.cursor].iter().rev();
-        let mut words = words.skip_while(|token| !matches!(token.kind, TokenKind::Star | TokenKind::Amp));
-        is_const |= words.any(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "const"));
-        self.skip_leading_marks();
-        let name = match self.peek().kind {
-            TokenKind::Ident(_) | TokenKind::LParen => self.parse_declared_name(&mut parameter_type)?,
-            _ => "unnamed_parameter".to_string(),
-        };
-        let attributes = self.parse_attributes()?;
-        Ok(MslParameter {
-            address_space,
-            parameter_type,
-            name,
-            attributes,
-            is_const,
-        })
     }
 }
 
