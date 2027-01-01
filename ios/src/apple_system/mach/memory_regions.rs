@@ -10,7 +10,7 @@
 //! shared helpers for `memory_mapping`, remap steps, and the `/proc/self/maps` reader.
 
 use super::kernel::KERN_SUCCESS;
-use crate::apple_system::near::{self, MAP_FIXED_NO_REPLACE};
+use crate::apple_system::{memory_maps, near};
 use crate::loader::symbols::Registry;
 
 extern "C" {
@@ -303,14 +303,19 @@ extern "C" fn remap(
     KERN_SUCCESS
 }
 
-/// The part of `mapping` that ends above `wanted`, leaving out the unused pages of the game's
-/// stretch (they are reserved here, but unmapped on a phone).
+/// The part of `mapping` that ends above `wanted`, leaving out unused pages in the near stretch
+/// and recently unmapped outside-stretch holes (both are `PROT_NONE` here, but unmapped on a phone).
 fn occupied_part(mapping: &Mapping, wanted: usize) -> Option<(usize, usize)> {
-    if mapping.protection != 0 || mapping.shared || !near::contains(mapping.start) {
+    if mapping.protection != 0 || mapping.shared {
         return Some((mapping.start, mapping.end));
     }
+    let next_used = if near::contains(mapping.start) {
+        near::first_used_part
+    } else {
+        memory_maps::first_outside_used_part
+    };
     let mut from = mapping.start;
-    while let Some((start, end)) = near::first_used_part(from, mapping.end) {
+    while let Some((start, end)) = next_used(from, mapping.end) {
         if end > wanted {
             return Some((start, end));
         }
@@ -330,9 +335,32 @@ pub(super) fn pieces_of(start: usize, end: usize) -> Vec<Mapping> {
         if mapping.start > next || next >= end {
             break;
         }
+        let piece_end = mapping.end.min(end);
+        if mapping.protection == 0 && !mapping.shared {
+            let used = if near::contains(mapping.start) {
+                near::first_used_part(next, piece_end)
+            } else {
+                memory_maps::first_outside_used_part(next, piece_end)
+            };
+            let Some((used_start, used_end)) = used.filter(|&(used_start, _)| used_start == next) else {
+                break;
+            };
+            let piece = Mapping {
+                start: used_start,
+                end: used_end,
+                offset: mapping.offset + (used_start - mapping.start) as u64,
+                ..mapping
+            };
+            next = piece.end;
+            pieces.push(piece);
+            if next < piece_end {
+                break;
+            }
+            continue;
+        }
         let piece = Mapping {
             start: next,
-            end: mapping.end.min(end),
+            end: piece_end,
             offset: mapping.offset + (next - mapping.start) as u64,
             ..mapping
         };
@@ -347,18 +375,7 @@ pub(super) fn reserve_at(address: usize, length: usize, overwrite: bool) -> bool
     if near::contains(address) {
         return near::claim(address, length, overwrite);
     }
-    if overwrite {
-        return true;
-    }
-    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | MAP_FIXED_NO_REPLACE;
-    let mapped = unsafe { libc::mmap(address as *mut _, length, libc::PROT_NONE, flags, -1, 0) };
-    if mapped as usize == address {
-        return true;
-    }
-    if mapped != libc::MAP_FAILED {
-        unsafe { libc::munmap(mapped, length) };
-    }
-    false
+    memory_maps::reserve_outside_at(address, length, overwrite)
 }
 
 /// Makes `to` the same memory as the writable piece.
@@ -460,4 +477,104 @@ fn mapping_of(line: &str) -> Option<Mapping> {
         shared: permissions.get(3) == Some(&b's'),
         offset,
     })
+}
+
+#[cfg(feature = "own_tests")]
+mod tests {
+    use super::*;
+    use crate::apple_system::mach::kernel::{vm_allocate, vm_deallocate, vm_protect};
+
+    /// A freed page inside an allocated pair stays free to `vm_region_64` and is not stolen by
+    /// intervening "anywhere" mappings before fixed `vm_remap` places a template page into it.
+    #[own_test]
+    fn freed_hole_survives_anywhere_mappings_and_reads_free() {
+        const MARKER_BYTE: u8 = 0x5A;
+        const INTERVENING_COUNT: usize = 8;
+        const APPLE_MAP_PRIVATE_ANONYMOUS: i32 = 0x1002;
+
+        let mut template = 0usize;
+        assert_eq!(
+            vm_allocate(0, &mut template, APPLE_PAGE_SIZE, VM_FLAGS_ANYWHERE),
+            KERN_SUCCESS
+        );
+        unsafe { *(template as *mut u8) = MARKER_BYTE };
+        assert_eq!(
+            vm_protect(0, template, APPLE_PAGE_SIZE, 0, libc::PROT_READ | libc::PROT_EXEC),
+            KERN_SUCCESS
+        );
+
+        let mut pair = 0usize;
+        assert_eq!(
+            vm_allocate(0, &mut pair, 2 * APPLE_PAGE_SIZE, VM_FLAGS_ANYWHERE),
+            KERN_SUCCESS
+        );
+        let hole = pair + APPLE_PAGE_SIZE;
+        assert_eq!(vm_deallocate(0, hole, APPLE_PAGE_SIZE), KERN_SUCCESS);
+
+        let mut query_address = hole;
+        let mut query_size = 0usize;
+        let mut info = [0u32; VM_REGION_BASIC_INFO_COUNT_64 as usize];
+        let mut info_count = VM_REGION_BASIC_INFO_COUNT_64;
+        let mut object_name = 0u32;
+        let region_status = region(
+            0,
+            &mut query_address,
+            &mut query_size,
+            VM_REGION_BASIC_INFO_64,
+            info.as_mut_ptr(),
+            &mut info_count,
+            &mut object_name,
+        );
+        assert!(
+            region_status == KERN_INVALID_ADDRESS || query_address >= hole + APPLE_PAGE_SIZE,
+            "freed hole {hole:#x} looked mapped at {query_address:#x}..+{query_size:#x}"
+        );
+
+        let mut intervening = [0usize; INTERVENING_COUNT];
+        for slot in &mut intervening {
+            let mut other = 0usize;
+            assert_eq!(
+                vm_allocate(0, &mut other, APPLE_PAGE_SIZE, VM_FLAGS_ANYWHERE),
+                KERN_SUCCESS
+            );
+            assert!(other != hole, "anywhere vm_allocate stole the just-freed hole");
+            *slot = other;
+        }
+        let extra_map = memory_maps::ios_mmap(
+            0,
+            APPLE_PAGE_SIZE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            APPLE_MAP_PRIVATE_ANONYMOUS,
+            -1,
+            0,
+        );
+        assert!(extra_map != libc::MAP_FAILED as usize && extra_map != hole);
+
+        let mut target = hole;
+        let mut current_protection = 0;
+        let mut maximum_protection = 0;
+        let remap_status = remap(
+            0,
+            &mut target,
+            APPLE_PAGE_SIZE,
+            0,
+            0,
+            0,
+            template,
+            0,
+            &mut current_protection,
+            &mut maximum_protection,
+            VM_INHERIT_COPY,
+        );
+        assert_eq!(remap_status, KERN_SUCCESS, "fixed vm_remap into freed hole failed");
+        assert_eq!(target, hole);
+        assert_eq!(unsafe { *(hole as *const u8) }, MARKER_BYTE);
+
+        memory_maps::ios_munmap(extra_map, APPLE_PAGE_SIZE);
+        for other in intervening {
+            vm_deallocate(0, other, APPLE_PAGE_SIZE);
+        }
+        vm_deallocate(0, pair, 2 * APPLE_PAGE_SIZE);
+        vm_deallocate(0, template, APPLE_PAGE_SIZE);
+    }
 }

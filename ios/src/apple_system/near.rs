@@ -186,6 +186,16 @@ pub fn map(length: usize, protection: i32, align: usize) -> Option<usize> {
 /// Returns pages to the stretch (whole pages inside it only), dropping
 /// their memory. Returns false when `address` isn't in the stretch.
 pub fn unmap(address: usize, length: usize) -> bool {
+    unmap_inner(address, length, false)
+}
+
+/// Returns pages to the stretch and keeps them out of immediate `map` reuse while a caller may
+/// remap at that exact address (for example `vm_deallocate` followed by fixed `vm_remap`).
+pub fn unmap_deferred(address: usize, length: usize) -> bool {
+    unmap_inner(address, length, true)
+}
+
+fn unmap_inner(address: usize, length: usize, defer: bool) -> bool {
     let Some(area) = area() else { return false };
     if !contains(address) {
         return false;
@@ -193,7 +203,12 @@ pub fn unmap(address: usize, length: usize) -> bool {
     let start = address & !(area.page - 1);
     let end = (address.saturating_add(length).saturating_add(area.page - 1) & !(area.page - 1)).min(area.start + SIZE);
     if end > start && reserve(start, end - start) {
-        lock_free(area).runs.join(start, end - start);
+        let mut free = lock_free(area);
+        if defer {
+            free.runs.join_deferred(start, end - start);
+        } else {
+            free.runs.join(start, end - start);
+        }
     }
     true
 }

@@ -355,7 +355,7 @@ fn allocate_aligned_range(length: usize, alignment: usize) -> Option<usize> {
     }
     let extra = alignment;
     let total = length.checked_add(extra)?;
-    let raw = unsafe {
+    let mut raw = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
             total,
@@ -365,6 +365,18 @@ fn allocate_aligned_range(length: usize, alignment: usize) -> Option<usize> {
             0,
         )
     };
+    if raw == libc::MAP_FAILED && memory_maps::drain_outside_holds() {
+        raw = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                total,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+    }
     if raw == libc::MAP_FAILED {
         return None;
     }
