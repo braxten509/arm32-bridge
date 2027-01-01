@@ -56,8 +56,9 @@ fn queue() -> MutexGuard<'static, Queue> {
     QUEUE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A finger going down or up: what moved before it is told before it.
-#[cfg(feature = "own_tests")]
+/// Stops later moves from joining the batch that already waits, as a finger going down or up does, so that what
+/// moved before is told first. Used by `delivery::cancel_all` on the phone and by the own tests.
+#[cfg(any(target_os = "android", feature = "own_tests"))]
 pub(super) fn close_batch() {
     queue().open = None;
 }
