@@ -37,6 +37,11 @@ impl Gate {
         self.opened.notify_all();
     }
 
+    /// How many times the gate has been opened so far, without waiting.
+    pub fn opened(&self) -> usize {
+        *self.opens.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Waits until the gate has been opened at least once.
     pub fn wait(&self) {
         self.wait_for_opens(1);
@@ -78,6 +83,11 @@ thread_local! {
 pub fn open_when_blocking(gate: &Arc<Gate>) {
     let gate = gate.clone();
     ON_BLOCK.with(|hook| *hook.borrow_mut() = Some(Box::new(move || gate.open())));
+}
+
+/// Clears any pending hook installed by [`open_when_blocking`] on this thread.
+pub fn clear_when_blocking() {
+    ON_BLOCK.with(|hook| *hook.borrow_mut() = None);
 }
 
 /// Called right before a thread blocks, while it still holds the lock its waker needs.

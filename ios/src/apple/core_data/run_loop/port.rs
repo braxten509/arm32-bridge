@@ -43,8 +43,8 @@ pub(super) fn register() {
             ("isValid", is_valid as usize),
             ("delegate", delegate as usize),
             ("setDelegate:", set_delegate as usize),
-            ("scheduleInRunLoop:forMode:", ignore_loop as usize),
-            ("removeFromRunLoop:forMode:", ignore_loop as usize),
+            ("scheduleInRunLoop:forMode:", schedule_in_loop as usize),
+            ("removeFromRunLoop:forMode:", remove_from_loop as usize),
             ("copyWithZone:", same_port as usize),
         ],
     );
@@ -147,7 +147,17 @@ extern "C" fn set_delegate(this: Id, _: Sel, object: Id) {
     property_set(this, DELEGATE, object as u64);
 }
 
-extern "C" fn ignore_loop(_: Id, _: Sel, _run_loop: Id, _mode: Id) {}
+extern "C" fn schedule_in_loop(this: Id, _: Sel, run_loop: Id, mode: Id) {
+    if run_loop != 0 {
+        run_loop_add_port(run_loop, 0, this, mode);
+    }
+}
+
+extern "C" fn remove_from_loop(this: Id, _: Sel, run_loop: Id, mode: Id) {
+    if run_loop != 0 {
+        run_loop_remove_port(run_loop, 0, this, mode);
+    }
+}
 
 extern "C" fn same_port(this: Id, _: Sel, _zone: usize) -> Id {
     counted::retain(this)

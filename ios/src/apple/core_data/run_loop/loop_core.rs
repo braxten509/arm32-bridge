@@ -97,6 +97,8 @@ pub struct Loop {
     wake: Condvar,
     /// Bumped under `queue` in `notify()` so wakes arriving while reading deadlines are never lost.
     wake_count: AtomicU64,
+    /// Set by explicit `CFRunLoopWakeUp`; stays pending until a wait consumes it.
+    wake_requested: AtomicBool,
     /// Set once its thread has run this loop (the main loop always counts as running).
     ran: AtomicBool,
     /// Set once its thread exits so subsequent work is discarded immediately.
@@ -124,6 +126,7 @@ impl Loop {
             timers: Mutex::new(Vec::new()),
             wake: Condvar::new(),
             wake_count: AtomicU64::new(0),
+            wake_requested: AtomicBool::new(false),
             ran: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             stops: Mutex::new(Vec::new()),
@@ -220,6 +223,14 @@ impl Loop {
         self.wake.notify_all();
     }
 
+    /// Records an explicit `CFRunLoopWakeUp` request until the next wait check consumes it.
+    pub(super) fn wake_up(&self) {
+        let guard = self.queue.lock().unwrap();
+        self.wake_requested.store(true, Ordering::SeqCst);
+        drop(guard);
+        self.wake.notify_all();
+    }
+
     /// Marks the innermost active run of this loop stopped and wakes it; ignored if idle.
     pub(super) fn stop(&self) {
         {
@@ -274,12 +285,12 @@ pub fn wake_main() {
     MAIN_LOOP.notify();
 }
 
-/// Wakes an Objective-C/CoreFoundation run-loop object (`0` targets the main loop) without queuing work.
+/// Records an explicit wake-up on a run-loop object (`0` targets the main loop) without queuing work.
 pub fn wake_object(run_loop: Id) {
     if run_loop == 0 || run_loop == main_run_loop() {
-        MAIN_LOOP.notify();
+        MAIN_LOOP.wake_up();
     } else {
-        loop_of(run_loop).notify();
+        loop_of(run_loop).wake_up();
     }
 }
 
@@ -563,7 +574,7 @@ pub(super) fn run_turns(
             main_work(main, counted::dealloc_pending);
         }
         let current = now();
-        if never_waits || until.is_some_and(|end| current >= end) {
+        if never_waits {
             tell(turn_mode, Activity::Exit);
             return End::TimedOut { handled };
         }
@@ -590,7 +601,8 @@ pub(super) fn run_turns(
             wait_until = wait_until.min(end);
         }
         let guard = run_loop.queue.lock().unwrap();
-        let woken = run_loop.wake_count.load(Ordering::SeqCst) != wake_before;
+        let explicit_wake = run_loop.wake_requested.swap(false, Ordering::SeqCst);
+        let woken = explicit_wake || run_loop.wake_count.load(Ordering::SeqCst) != wake_before;
         let marked = pictures && changes::elsewhere() != marks;
         if !woken
             && !marked
@@ -603,7 +615,14 @@ pub(super) fn run_turns(
             let seconds = (wait_until - current).min(MAX_IDLE_WAIT_SECONDS);
             #[cfg(feature = "own_tests")]
             crate::apple::shared::test_gate::about_to_block();
-            waiting(|| drop(run_loop.wake.wait_timeout(guard, Duration::from_secs_f64(seconds))));
+            waiting(|| {
+                let (guard, _) = run_loop
+                    .wake
+                    .wait_timeout(guard, Duration::from_secs_f64(seconds))
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                run_loop.wake_requested.store(false, Ordering::SeqCst);
+                drop(guard);
+            });
         } else {
             drop(guard);
         }

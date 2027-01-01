@@ -199,9 +199,14 @@ extern "C" fn task_create(
     }
 }
 
+/// Reports whether `task` is an `AsyncTaskObject` allocated by [`task_create`].
+fn is_our_task(task: *mut AsyncTaskObject) -> bool {
+    !task.is_null() && unsafe { (*task).heap_object.metadata == task_heap_metadata() }
+}
+
 /// Returns the active `TaskExecutor` preference for `task`, or `GENERIC_EXECUTOR` when none is set.
 pub(super) fn preferred_task_executor(task: *mut AsyncTaskObject) -> ExecutorReference {
-    if task.is_null() {
+    if !is_our_task(task) {
         return GENERIC_EXECUTOR;
     }
     let preferences = unsafe { &(*task).task_executor_preferences };
@@ -215,7 +220,7 @@ pub(super) fn preferred_task_executor(task: *mut AsyncTaskObject) -> ExecutorRef
 
 /// Pushes `executor` onto `task`'s task-executor preference stack and returns a pop token.
 pub(super) fn push_task_executor_preference(task: *mut AsyncTaskObject, executor: ExecutorReference) -> *mut u8 {
-    if task.is_null() {
+    if !is_our_task(task) {
         return std::ptr::null_mut();
     }
     let preferences = unsafe { &(*task).task_executor_preferences };
@@ -233,7 +238,7 @@ pub(super) fn pop_task_executor_preference(record: *mut u8) {
     }
     let (task_address, executor) = *unsafe { Box::from_raw(record as *mut (usize, ExecutorReference)) };
     let task = task_address as *mut AsyncTaskObject;
-    if task.is_null() {
+    if !is_our_task(task) {
         return;
     }
     let preferences = unsafe { &(*task).task_executor_preferences };

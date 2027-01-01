@@ -7,7 +7,7 @@
 
 use super::clock::now;
 use super::loop_core::{current_run_loop, loop_of, run_turns, End, Loop, MAIN_LOOP};
-use super::{is_common_mode, mode_name, runtime_send_f64, DEFAULT_MODE};
+use super::{mode_name, runtime_send_f64, DEFAULT_MODE};
 use crate::apple::core_data::core_foundation::has_sources_or_timers_in;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -58,7 +58,7 @@ pub(super) extern "C" fn cf_run_loop_run_in_mode(mode: Id, seconds: f64, return_
     let object = current_run_loop();
     let run_loop = loop_of(object);
     // The main loop keeps common modes alive (main dispatch queue); worker and custom modes can empty.
-    let can_empty = !std::ptr::eq(run_loop, &MAIN_LOOP) || !is_common_mode(&mode_text);
+    let can_empty = !std::ptr::eq(run_loop, &MAIN_LOOP) || !run_loop.has_common_mode(&mode_text);
     if can_empty && has_nothing_left(run_loop, object, &mode_text) {
         return FINISHED;
     }
@@ -116,7 +116,7 @@ extern "C" fn run_until(this: Id, _: Sel, date: Id) {
 extern "C" fn run_mode(this: Id, _: Sel, mode: Id, date: Id) -> bool {
     let mode_text = mode_name(mode);
     let run_loop = loop_of(this);
-    let can_empty = !std::ptr::eq(run_loop, &MAIN_LOOP) || !is_common_mode(&mode_text);
+    let can_empty = !std::ptr::eq(run_loop, &MAIN_LOOP) || !run_loop.has_common_mode(&mode_text);
     if can_empty && has_nothing_left(run_loop, this, &mode_text) {
         return false;
     }
