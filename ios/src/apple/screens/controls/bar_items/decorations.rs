@@ -96,6 +96,7 @@ fn shared_backgrounds(bar: Id, placed: &[Placed]) {
         }
         open = joins(one);
     }
+    let bar_width = frame_of(bar).size.width;
     let dark = is_dark_for(bar);
     for (above, run) in runs {
         let tall = run.size.height.max(32.0) + CAPSULE_ROOM;
@@ -104,7 +105,13 @@ fn shared_backgrounds(bar: Id, placed: &[Placed]) {
             run.origin.x + run.size.width / 2.0,
             run.origin.y + run.size.height / 2.0,
         );
-        let frame = Rect::new(middle.0 - wide / 2.0, middle.1 - tall / 2.0, wide, tall);
+        let left = middle.0 - wide / 2.0;
+        let left = if bar_width > 0.0 {
+            left.clamp(0.0, (bar_width - wide).max(0.0))
+        } else {
+            left
+        };
+        let frame = Rect::new(left, middle.1 - tall / 2.0, wide, tall);
         let view = part_under(bar, above, "UIView", frame);
         let fill = if dark {
             [0.45, 0.45, 0.47, 0.32]
@@ -177,14 +184,16 @@ fn item_looks(bar: Id, one: &Placed) {
         round(behind, frame.size.height / 2.0);
     }
     if prominent(item) {
+        let bar_width = frame_of(bar).size.width;
         let tall = frame.size.height + CAPSULE_ROOM;
         let wide = frame.size.width.max(tall) + CAPSULE_ROOM;
-        let place = Rect::new(
-            frame.origin.x - (wide - frame.size.width) / 2.0,
-            frame.origin.y - CAPSULE_ROOM / 2.0,
-            wide,
-            tall,
-        );
+        let left = frame.origin.x - (wide - frame.size.width) / 2.0;
+        let left = if bar_width > 0.0 {
+            left.clamp(0.0, (bar_width - wide).max(0.0))
+        } else {
+            left
+        };
+        let place = Rect::new(left, frame.origin.y - CAPSULE_ROOM / 2.0, wide, tall);
         let behind = part_under(bar, view, "UIView", place);
         runtime::send(behind, "setBackgroundColor:", &[tint]);
         round(behind, tall / 2.0);

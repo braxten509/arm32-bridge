@@ -14,8 +14,8 @@ use ttf_parser::GlyphId;
 
 use super::shapes::provider_bytes;
 use super::text::{
-    load_face_from_bytes, loaded_face_named, stand_in_shape, system_loaded_face, weight_of, LetterShape, LoadedFace,
-    REGULAR,
+    load_face_from_bytes, loaded_face_named, name_record, stand_in_shape, system_loaded_face, weight_of, LetterShape,
+    LoadedFace, REGULAR,
 };
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::core_text::{
@@ -128,13 +128,7 @@ fn retained(object: Id) -> Id {
 }
 
 fn face_name_for_id(loaded: LoadedFace, name_id: u16) -> Option<String> {
-    loaded
-        .face
-        .names()
-        .into_iter()
-        .find(|record| record.name_id == name_id)
-        .and_then(|record| record.to_string())
-        .filter(|text| !text.is_empty())
+    name_record(loaded, name_id)
 }
 
 fn glyph_for_char_in_face(loaded: Option<LoadedFace>, character: char) -> u16 {
@@ -430,7 +424,7 @@ extern "C" fn font_copy_table_tags(font: Id) -> Id {
     let Some(loaded) = graphics_font_state(font).and_then(|state| state.loaded) else {
         return retained(collections::array_from_raw(&[]));
     };
-    let tags: Vec<Id> = sfnt_tables(loaded.bytes)
+    let tags: Vec<Id> = sfnt_tables(loaded.bytes, loaded.face_index)
         .into_iter()
         .map(|(tag, _, _)| tag as usize)
         .collect();
@@ -441,7 +435,7 @@ extern "C" fn font_copy_table_for_tag(font: Id, tag: u32) -> Id {
     let Some(loaded) = graphics_font_state(font).and_then(|state| state.loaded) else {
         return 0;
     };
-    for (entry_tag, offset, length) in sfnt_tables(loaded.bytes) {
+    for (entry_tag, offset, length) in sfnt_tables(loaded.bytes, loaded.face_index) {
         if entry_tag == tag {
             return retained(data::make(&loaded.bytes[offset..offset + length]));
         }

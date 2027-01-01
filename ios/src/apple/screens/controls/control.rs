@@ -216,7 +216,7 @@ pub(super) fn state_set(this: Id, key: &'static str, state: usize, value: Id) {
         .insert((this, key, state), value);
 }
 
-/// Stores a retained per-state picture for `this` until replaced or cleared with nil.
+/// Stores a retained per-state object for `this` until replaced or cleared with nil.
 pub(super) fn state_set_kept(this: Id, key: &'static str, state: usize, value: Id) {
     counted::retain(value);
     let old = {
@@ -228,10 +228,21 @@ pub(super) fn state_set_kept(this: Id, key: &'static str, state: usize, value: I
             values.insert((this, key, state), value)
         }
     };
-    // Outside the lock: letting go may clean the picture up.
+    // Outside the lock: letting go may clean the object up.
     if let Some(old) = old {
         counted::release(old);
     }
+}
+
+/// Stores a copied, retained per-state object for `this` until replaced or cleared with nil.
+pub(super) fn state_set_copied(this: Id, key: &'static str, state: usize, value: Id) {
+    let copy = if value == 0 {
+        0
+    } else {
+        runtime::send(value, "copy", &[])
+    };
+    state_set_kept(this, key, state, copy);
+    counted::release(copy);
 }
 
 /// Returns the per-state value for `state`, falling back to normal state `0`.
@@ -263,7 +274,7 @@ pub(super) fn has_own(button: Id, key: &'static str, state: usize) -> bool {
         .is_some_and(|values| values.contains_key(&(button, key, state)))
 }
 
-/// Removes all state entries for `button` and returns any retained image objects.
+/// Removes all state entries for `button` and returns any retained per-state objects.
 pub(super) fn take_kept_state_values(button: Id) -> Vec<Id> {
     let mut values = STATE_VALUES.lock().unwrap();
     let mut kept = Vec::new();
@@ -272,10 +283,10 @@ pub(super) fn take_kept_state_values(button: Id) -> Vec<Id> {
             if owner != button {
                 return true;
             }
-            if key == "image"
-                || key == "backgroundImage"
-                || key == "preferredSymbolConfiguration"
-                || key.starts_with("slider")
+            if matches!(
+                key,
+                "image" | "backgroundImage" | "preferredSymbolConfiguration" | "titleColor" | "attributedTitle"
+            ) || key.starts_with("slider")
             {
                 kept.push(value);
             }

@@ -20,7 +20,7 @@ use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::button_layout::{button_picture_view, button_title_view};
 use crate::apple::screens::controls::configurations::{background_view, color_changes};
-use crate::apple::screens::controls::control::control_state;
+use crate::apple::screens::controls::control::{control_state, has_own, state_get};
 use crate::apple::screens::controls::helpers::{frame_of, get_id, new_view_named, reads_leftwards, set_frame, Insets};
 use crate::apple::screens::traits::is_dark_for;
 use crate::apple::screens::views::{image_changed, image_info};
@@ -146,6 +146,7 @@ pub(in crate::apple::screens::controls) fn configured_size(button: Id) -> Option
 
 struct Colors {
     front: Id,
+    title_front: Id,
     fill: Id,
     stroke: Option<Id>,
     glass: bool,
@@ -204,15 +205,32 @@ fn colors(button: Id, configuration: Id) -> Colors {
         GLASS | CLEAR_GLASS => system("labelColor"),
         _ => tint,
     };
+    let state_title_color = if wanted == 0 && filling == PLAIN {
+        state_get(button, "titleColor", state)
+    } else {
+        0
+    };
+    let mut title_front = if state_title_color != 0 {
+        state_title_color
+    } else {
+        front
+    };
+    let own_title_color = state_title_color != 0 && has_own(button, "titleColor", state);
     let glass = filling >= GLASS;
     if state & STATE_DISABLED != 0 {
         front = color([0.55, 0.55, 0.58, 0.6]);
+        if !own_title_color {
+            title_front = front;
+        }
         if filling != PLAIN {
             fill = color([0.47, 0.47, 0.50, 0.12]);
         }
     } else if state & STATE_HIGHLIGHTED != 0 {
         if filling == PLAIN {
             front = faded(front, 0.35);
+            if !own_title_color {
+                title_front = faded(title_front, 0.35);
+            }
         } else {
             fill = faded(fill, 0.72);
         }
@@ -220,6 +238,7 @@ fn colors(button: Id, configuration: Id) -> Colors {
     let stroke = glass.then(|| color([1.0, 1.0, 1.0, if dark { 0.16 } else { 0.65 }]));
     Colors {
         front,
+        title_front,
         fill,
         stroke,
         glass,
@@ -478,7 +497,7 @@ pub(in crate::apple::screens::controls) fn lay_out_configured(button: Id) -> boo
         hide(button, "titleLabel");
     } else {
         let label = button_title_view(button);
-        write(label, &shown.title, colors.front, text_alignment);
+        write(label, &shown.title, colors.title_front, text_alignment);
         runtime::send(label, "setHidden:", &[0]);
         set_frame(
             label,

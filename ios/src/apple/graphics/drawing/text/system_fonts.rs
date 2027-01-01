@@ -81,6 +81,57 @@ const FOOTED_WORDS: &[&str] = &[
     "superclarendon",
     "times",
 ];
+/// Words in the names of Apple's East Asian fonts, paired with the CJK language tag they serve.
+const CJK_FAMILIES: &[(&[&str], &str)] = &[
+    (&["pingfanghk", "pingfangmo"], "zh-Hant-HK"),
+    (
+        &[
+            "pingfangsc",
+            "hiraginosansgb",
+            "stheiti",
+            "heitisc",
+            "songtisc",
+            "kaitisc",
+            "yuantisc",
+            "stsong",
+            "stkaiti",
+            "stfangsong",
+        ],
+        "zh-Hans",
+    ),
+    (
+        &[
+            "pingfangtc",
+            "heititc",
+            "songtitc",
+            "kaititc",
+            "yuantitc",
+            "biaukai",
+            "lihei",
+            "lisong",
+        ],
+        "zh-Hant",
+    ),
+    (
+        &[
+            "hiraginosans",
+            "hiraginomincho",
+            "hiraginomarugothic",
+            "hirakaku",
+            "hiramin",
+            "hiramaru",
+            "yugothic",
+            "yumincho",
+            "osaka",
+            "toppanbunkyu",
+        ],
+        "ja",
+    ),
+    (
+        &["applesdgothicneo", "applegothic", "applemyungjo", "nanum", "gungseo"],
+        "ko",
+    ),
+];
 const KINDS: [&[(u16, &str)]; 3] = [FILES, EVEN_FILES, FOOTED_FILES];
 
 /// Words in names of fonts, longer ones before those they hold.
@@ -129,16 +180,34 @@ pub fn system_loaded_face(weight: u16) -> Option<LoadedFace> {
     face_of_kind(0, weight)
 }
 
-/// The face that stands in for one of Apple's fonts: with feet, or evenly wide, where that one is so too.
+/// Whether the phone or host provides a colour emoji font for `AppleColorEmoji`.
+pub fn has_emoji_font() -> bool {
+    super::letters::emoji_face().is_some()
+}
+
+/// The face that stands in for one of Apple's fonts: emoji, CJK, footed, or evenly wide, where that one is so too.
 pub(super) fn stand_in_face(name: &str) -> Option<LoadedFace> {
     let plain = super::fonts::simple(name);
+    if plain.contains("coloremoji") {
+        if let Some(face) = super::letters::emoji_face() {
+            return Some(face);
+        }
+    }
+    let weight = weight_of(name);
+    if let Some(language) = CJK_FAMILIES
+        .iter()
+        .find_map(|(words, language)| words.iter().any(|word| plain.contains(word)).then_some(*language))
+    {
+        if let Some(face) = super::letters::cjk_face(language, weight) {
+            return Some(face);
+        }
+    }
     let has = |words: &[&str]| words.iter().any(|word| plain.contains(word));
     let kind = match () {
         () if has(EVEN_WORDS) => 1,
         () if has(FOOTED_WORDS) => 2,
         () => 0,
     };
-    let weight = weight_of(name);
     face_of_kind(kind, weight).or_else(|| system_loaded_face(weight))
 }
 
@@ -163,6 +232,7 @@ fn find_face(files: &'static [(u16, &'static str)], weight: u16) -> Option<Loade
         return Some(LoadedFace {
             bytes: regular.bytes,
             face: Box::leak(Box::new(bent)),
+            face_index: regular.face_index,
         });
     }
     // Rather too bold than not bold at all.
