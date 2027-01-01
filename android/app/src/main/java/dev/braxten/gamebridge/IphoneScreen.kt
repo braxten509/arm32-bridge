@@ -5,12 +5,16 @@
 package dev.braxten.gamebridge
 
 object IphoneScreen {
-    enum class Orientation {
-        PORTRAIT,
-        PORTRAIT_UPSIDE_DOWN,
-        LANDSCAPE_RIGHT,
-        LANDSCAPE_LEFT,
+    enum class Orientation(
+        val number: Int,
+    ) {
+        PORTRAIT(1),
+        PORTRAIT_UPSIDE_DOWN(2),
+        LANDSCAPE_RIGHT(3),
+        LANDSCAPE_LEFT(4),
     }
+
+    fun orientationOf(number: Int): Orientation? = Orientation.entries.firstOrNull { it.number == number }
 
     enum class Request {
         FIXED_PORTRAIT,
@@ -19,19 +23,27 @@ object IphoneScreen {
         FIXED_LANDSCAPE,
         FIXED_REVERSE_LANDSCAPE,
         SENSOR_LANDSCAPE,
+        USER,
+        FULL_USER,
     }
 
     data class Rules(
         val legacy: Boolean,
         val orientation: Orientation,
         val request: Request,
+        val crossShape: Boolean = false,
+        val supported: Set<Orientation> = setOf(orientation),
     ) {
+        /** Whether [orientation] is among the app's declared supported orientations. */
+        fun allows(orientation: Orientation): Boolean = orientation in supported
+
         /** Whether [width] x [height] has the long side on the game's declared side. */
         fun matchesSide(
             width: Int,
             height: Int,
         ): Boolean =
             when (request) {
+                Request.USER, Request.FULL_USER -> true
                 Request.FIXED_PORTRAIT, Request.FIXED_PORTRAIT_UPSIDE_DOWN, Request.SENSOR_PORTRAIT -> height >= width
                 Request.FIXED_LANDSCAPE, Request.FIXED_REVERSE_LANDSCAPE, Request.SENSOR_LANDSCAPE -> width >= height
             }
@@ -114,12 +126,20 @@ object IphoneScreen {
     }
 
     /**
-     * Reads the orientations a game declares (`~iphone`, then the plain key, then `~ipad` for
-     * iPad-only games, then `UIInterfaceOrientation`), for old and new games alike. Like iOS, a
-     * game that declares none starts upright.
+     * Reads the orientations a game declares from its `Info.plist`.
+     *
+     * Checks `~iphone`, then the plain key, then `~ipad` (for iPad-only games), then
+     * `UIInterfaceOrientation`. Only iOS 6+ apps without `UIInterfaceOrientation` that declare both
+     * upright and sideways start in [held] (or upright first) and rotate across shapes; all others
+     * keep list order and lock to their starting side.
      */
-    fun rules(info: Map<String, Any?>): Rules {
-        val legacy = legacy(info)
+    fun rules(
+        info: Map<String, Any?>,
+        held: Orientation? = null,
+    ): Rules {
+        val sdk = sdkMajor(info)
+        val legacy = sdk != null && sdk <= 7
+        val hasInitialKey = info["UIInterfaceOrientation"] != null
         val initial = (info["UIInterfaceOrientation"] as? String)?.let(::orientation)
         // The first list naming a real orientation wins; empty or unknown-only lists are skipped.
         val supported =
@@ -133,29 +153,47 @@ object IphoneScreen {
                 .orEmpty()
                 .ifEmpty { listOfNotNull(initial) }
                 .ifEmpty { listOf(Orientation.PORTRAIT) }
-        val selected = initial?.takeIf { it in supported } ?: supported.first()
         val portraits = setOf(Orientation.PORTRAIT, Orientation.PORTRAIT_UPSIDE_DOWN)
-        // Android may only turn between the declared directions on the starting side.
-        val sameSide = supported.filter { (it in portraits) == (selected in portraits) }.toSet()
-        val upright = selected in portraits
-        val request =
-            when {
-                upright && sameSide.size == 2 -> Request.SENSOR_PORTRAIT
-                upright && Orientation.PORTRAIT_UPSIDE_DOWN in sameSide -> Request.FIXED_PORTRAIT_UPSIDE_DOWN
-                upright -> Request.FIXED_PORTRAIT
-                sameSide.size == 2 -> Request.SENSOR_LANDSCAPE
-                Orientation.LANDSCAPE_LEFT in sameSide -> Request.FIXED_REVERSE_LANDSCAPE
-                else -> Request.FIXED_LANDSCAPE
+        val bothSides = supported.any { it in portraits } && supported.any { it !in portraits }
+        val modernSdk = sdk == null || sdk >= 6
+        val crossShape = bothSides && !hasInitialKey && modernSdk
+        val selected =
+            if (crossShape) {
+                held?.takeIf { it in supported }
+                    ?: if (Orientation.PORTRAIT in supported) {
+                        Orientation.PORTRAIT
+                    } else {
+                        Orientation.PORTRAIT_UPSIDE_DOWN
+                    }
+            } else {
+                initial?.takeIf { it in supported } ?: supported.first()
             }
-        return Rules(legacy, selected, request)
+        val request =
+            if (crossShape && (held == null || held in supported)) {
+                if (Orientation.PORTRAIT_UPSIDE_DOWN in supported) {
+                    Request.FULL_USER
+                } else {
+                    Request.USER
+                }
+            } else {
+                // Android may only turn between the declared directions on the starting side.
+                val sameSide = supported.filter { (it in portraits) == (selected in portraits) }.toSet()
+                val upright = selected in portraits
+                when {
+                    upright && sameSide.size == 2 -> Request.SENSOR_PORTRAIT
+                    upright && Orientation.PORTRAIT_UPSIDE_DOWN in sameSide -> Request.FIXED_PORTRAIT_UPSIDE_DOWN
+                    upright -> Request.FIXED_PORTRAIT
+                    sameSide.size == 2 -> Request.SENSOR_LANDSCAPE
+                    Orientation.LANDSCAPE_LEFT in sameSide -> Request.FIXED_REVERSE_LANDSCAPE
+                    else -> Request.FIXED_LANDSCAPE
+                }
+            }
+        return Rules(legacy, selected, request, crossShape, supported.toSet())
     }
 
-    private fun legacy(info: Map<String, Any?>): Boolean {
-        val sdk =
-            (info["DTSDKName"] as? String)?.let(::major)
-                ?: (info["DTPlatformVersion"] as? String)?.let(::major)
-        return sdk != null && sdk <= 7
-    }
+    private fun sdkMajor(info: Map<String, Any?>): Int? =
+        (info["DTSDKName"] as? String)?.let(::major)
+            ?: (info["DTPlatformVersion"] as? String)?.let(::major)
 
     private fun major(text: String): Int? = text.removePrefix("iphoneos").substringBefore('.').toIntOrNull()
 

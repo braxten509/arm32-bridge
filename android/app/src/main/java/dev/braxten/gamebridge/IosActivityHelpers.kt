@@ -76,10 +76,13 @@ internal fun iosReportFolder(): File =
     File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Game Bridge/logs")
 
 /** Screen rules read from a game's Info.plist, or defaults when missing. */
-internal fun iosScreenRules(folderPath: String?): IphoneScreen.Rules {
+internal fun iosScreenRules(
+    folderPath: String?,
+    held: IphoneScreen.Orientation? = null,
+): IphoneScreen.Rules {
     @Suppress("UNCHECKED_CAST")
     val info = folderPath?.let { plistInfo(File(it)) } as? Map<String, Any?> ?: emptyMap()
-    return IphoneScreen.rules(info)
+    return IphoneScreen.rules(info, held)
 }
 
 /** Maps a game's requested screen orientation to an Android ActivityInfo orientation constant. */
@@ -91,6 +94,8 @@ internal fun iosActivityOrientation(request: IphoneScreen.Request): Int =
         IphoneScreen.Request.FIXED_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         IphoneScreen.Request.FIXED_REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
         IphoneScreen.Request.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        IphoneScreen.Request.USER -> ActivityInfo.SCREEN_ORIENTATION_USER
+        IphoneScreen.Request.FULL_USER -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
     }
 
 /** Starts [intent] for a result on [activity], returning false when no handler exists or access is denied. */

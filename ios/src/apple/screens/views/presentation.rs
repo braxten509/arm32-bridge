@@ -21,13 +21,14 @@ use super::modal_motion::{
 };
 pub(super) use super::modal_motion::{complete_after, next_modal_token};
 use super::passing::Passing;
-use super::screen::place_upright;
+use super::screen::{allows_cross_shape, place_upright};
 use super::state::{view_state, window_of};
 use super::window::{
     appeared_at_once, did_appear, did_disappear, disappeared_at_once, key_window, put_on_screen, take_out,
 };
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::screens::controls::presenting;
+use crate::apple::screens::scene_windows::face_an_allowed_way;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -111,14 +112,35 @@ fn show_presented_with_completion(
     } else {
         0
     };
-    let view = runtime::send(controller, "view", &[]);
-    if view == 0 {
+    let loaded_view = runtime::send(controller, "view", &[]);
+    if loaded_view == 0 {
         complete_after(0.0, copied_completion);
         if copied_completion != 0 {
             mach::block_release(copied_completion as *mut _);
         }
         return 0.0;
     }
+    let (view, covered) = if allows_cross_shape() && window == key_window() {
+        face_an_allowed_way();
+        let still_presented = property_get(presenter, "presented") == Some(controller as u64)
+            && property_get(controller, "presenting") == Some(presenter as u64);
+        let view = property_get(controller, "view").unwrap_or(loaded_view as u64) as Id;
+        if !still_presented || view == 0 {
+            complete_after(0.0, copied_completion);
+            if copied_completion != 0 {
+                mach::block_release(copied_completion as *mut _);
+            }
+            return 0.0;
+        }
+        let covered = if covered != 0 && view_state(covered).superview == window {
+            covered
+        } else {
+            0
+        };
+        (view, covered)
+    } else {
+        (loaded_view, covered)
+    };
     property_set(controller, "beingPresented", 1);
     let seconds = if animated { modal_seconds(controller) } else { 0.0 };
     let coordinator = if animated {

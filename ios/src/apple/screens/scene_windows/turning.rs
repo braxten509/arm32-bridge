@@ -8,10 +8,13 @@
 use std::sync::{Mutex, MutexGuard};
 
 use super::geometry;
+use crate::apple::core_data::system_version::sdk_of_app;
 use crate::apple::core_data::{foundation, run_loop};
 use crate::apple::graphics::geometry::{Rect, Size, Transform, IDENTITY};
+use crate::apple::screens::traits;
 use crate::apple::screens::views::{
-    key_window, old_page_accepts, screen_direction, screen_points, send_rect, turn_interface, turn_upright_views,
+    allows_cross_shape, is_legacy, key_window, old_page_accepts, place_upright, reported_screen_points,
+    screen_direction, screen_points, send_rect, turn_interface, turn_upright_views, undo_upright_turn, window_turn,
     windows,
 };
 use crate::apple::shared::asking::ask;
@@ -21,6 +24,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader};
 
 const SECONDS: f64 = 0.3;
+/// From this SDK on, iOS deprecated and ignores `shouldAutorotate` in favor of supported masks.
+const FIRST_SDK_IGNORING_AUTOROTATE: u32 = 16;
 /// The order in which a new way is chosen when several would do.
 const PREFERRED: [isize; 4] = [3, 4, 1, 2];
 const UPRIGHT: [isize; 2] = [1, 2];
@@ -95,6 +100,21 @@ pub(super) fn pick(mask: usize) -> Option<isize> {
     [now].into_iter().chain(PREFERRED).find(|way| mask & (1 << way) != 0)
 }
 
+/// The way to face for the front controller's mask, preferring its presentation orientation when
+/// allowed on cross-shape apps.
+pub(super) fn pick_for_top(mask: usize) -> Option<isize> {
+    if mask != 0 && allows_cross_shape() {
+        let top = controllers(key_window()).last().copied().unwrap_or(0);
+        if top != 0 {
+            let preferred = runtime::send(top, "preferredInterfaceOrientationForPresentation", &[]) as isize;
+            if (1..=4).contains(&preferred) && mask & (1 << preferred) != 0 {
+                return Some(preferred);
+            }
+        }
+    }
+    pick(mask)
+}
+
 // ----- Turning -----
 
 fn send_size(controller: Id, size: Size, coordinator: Id) {
@@ -130,7 +150,7 @@ pub(super) fn turn(scene: Id, way: isize) {
 /// Applies a physical phone rotation reported by Android (`nativeDisplayTurned`) if allowed.
 ///
 /// Honors the real display `orientation` (1..=4) when allowed; never disturbs games locked to one
-/// orientation when neither the allowed side nor shape changed. A half turn the game refuses also keeps
+/// orientation when neither the allowed side nor shape changed. A turn the app refuses also keeps
 /// the phone's screen where it was.
 pub fn screen_resized(width: i32, height: i32, orientation: isize) {
     if width <= 0 || height <= 0 {
@@ -143,8 +163,13 @@ pub fn screen_resized(width: i32, height: i32, orientation: isize) {
     let half_turn = orientation_fits_shape
         && orientation != current_way
         && UPRIGHT.contains(&orientation) == UPRIGHT.contains(&current_way);
-    if half_turn && (allowed_mask & (1 << orientation) == 0 || !page_accepts(orientation)) {
-        geometry::hold_screen(current_way);
+    let check_refusal = if allows_cross_shape() {
+        orientation_fits_shape && orientation != current_way
+    } else {
+        half_turn
+    };
+    if check_refusal && (allowed_mask & (1 << orientation) == 0 || !page_accepts(orientation)) {
+        geometry::hold_screen(current_way, orientation);
         return;
     }
     let target = if orientation_fits_shape && (allowed_mask & (1 << orientation) != 0) {
@@ -172,16 +197,37 @@ pub fn screen_resized(width: i32, height: i32, orientation: isize) {
     turn_inner(scene, target, false);
 }
 
-/// Whether the page on screen agrees to face `way`; only a game from before iOS 6 is asked way by way.
-fn page_accepts(way: isize) -> bool {
-    old_page_accepts(controllers(key_window()).last().copied().unwrap_or(0), way)
+/// Whether the page on screen agrees to face `way`.
+///
+/// Pre-iOS-6 games are asked way by way; cross-shape iOS 6 through iOS 15 apps may also refuse via
+/// `shouldAutorotate`. Single-side apps keep the pre-existing half-turn path.
+pub(super) fn page_accepts(way: isize) -> bool {
+    let top = controllers(key_window()).last().copied().unwrap_or(0);
+    if !old_page_accepts(top, way) {
+        return false;
+    }
+    !allows_cross_shape()
+        || top == 0
+        || sdk_of_app().is_none_or(|sdk| sdk >= FIRST_SDK_IGNORING_AUTOROTATE)
+        || runtime::send(top, "shouldAutorotate", &[]) & 0xff != 0
 }
 
 /// The phone is held `way` (as a `UIDeviceOrientation`): a screen kept there for a refusing game may turn again.
 pub fn phone_held(way: isize) {
-    // As iOS asks on every turn, an old game is asked again: some turn their own pictures as they answer.
-    if geometry::release_screen(way) {
-        page_accepts(way);
+    if !allows_cross_shape() {
+        // As iOS asks on every turn, an old game is asked again: some turn their own pictures as they answer.
+        if geometry::release_held(way) {
+            page_accepts(way);
+        }
+        return;
+    }
+    let held = geometry::held_way();
+    if held == 0 {
+        return;
+    }
+    let accepted = way == held || ((1..=4).contains(&way) && allowed() & (1 << way) != 0 && page_accepts(way));
+    if accepted && geometry::release_held(held) {
+        old_page_accepts(controllers(key_window()).last().copied().unwrap_or(0), way);
     }
 }
 
@@ -190,14 +236,22 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
     if way == from {
         return;
     }
+    let cross = allows_cross_shape();
+    let legacy = cross && is_legacy();
     let swaps = UPRIGHT.contains(&from) != UPRIGHT.contains(&way);
     let (width, height, _) = screen_points();
+    let (window_width, window_height) = if legacy {
+        let (reported_width, reported_height, _) = reported_screen_points();
+        (reported_width, reported_height)
+    } else {
+        (width, height)
+    };
     // Only windows that filled the screen keep filling it.
     let full: Vec<Id> = windows()
         .into_iter()
         .filter(|&window| {
             let bounds = ask::<Rect>(window, "bounds").size;
-            swaps && (bounds.width - width).abs() < 0.5 && (bounds.height - height).abs() < 0.5
+            swaps && (bounds.width - window_width).abs() < 0.5 && (bounds.height - window_height).abs() < 0.5
         })
         .collect();
     let size = Size {
@@ -226,6 +280,8 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
     } else {
         0
     };
+    let trait_before = (cross && swaps).then(traits::remember_device_traits);
+    let previous_turn = (legacy && swaps).then(window_turn).flatten();
     let apply = || {
         turn_interface(way);
         if !swaps {
@@ -240,11 +296,37 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
     } else {
         apply();
     }
-    for &window in &full {
-        let whole = Rect::new(0.0, 0.0, size.width, size.height);
-        send_rect(window, "setFrame:", whole);
-        for controller in controllers(window) {
-            send_rect(runtime::send(controller, "view", &[]), "setFrame:", whole);
+    if cross {
+        for &window in &full {
+            let whole = Rect::new(0.0, 0.0, size.width, size.height);
+            if !legacy {
+                send_rect(window, "setFrame:", whole);
+            }
+            for controller in controllers(window) {
+                if runtime::send(controller, "isViewLoaded", &[]) & 0xff == 0 {
+                    continue;
+                }
+                let view = runtime::send(controller, "view", &[]);
+                if legacy {
+                    if let Some(old_turn) = previous_turn {
+                        undo_upright_turn(old_turn, view);
+                    }
+                    place_upright(window, view);
+                } else {
+                    send_rect(view, "setFrame:", whole);
+                }
+            }
+        }
+        if let Some(before) = trait_before {
+            traits::tell_changes(before);
+        }
+    } else {
+        for &window in &full {
+            let whole = Rect::new(0.0, 0.0, size.width, size.height);
+            send_rect(window, "setFrame:", whole);
+            for controller in controllers(window) {
+                send_rect(runtime::send(controller, "view", &[]), "setFrame:", whole);
+            }
         }
     }
     run_alongside(coordinator);

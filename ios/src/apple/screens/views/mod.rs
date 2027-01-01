@@ -35,6 +35,7 @@ mod property_animator;
 pub mod responder;
 mod scenes;
 pub mod screen;
+mod screen_sizing;
 mod timing_parameters;
 mod transitions;
 mod update_link;
@@ -104,8 +105,8 @@ pub use scenes::{
     class_of_name, connect_launch_scene, join_scene, manifest_uses_scenes, scene_asked_by_delegate, scene_lacks_window,
     scene_of_manifest, scene_state_changed,
 };
-pub(in crate::apple::screens) use screen::screen_direction;
 pub(crate) use screen::wants_dark;
+pub(in crate::apple::screens) use screen::{allows_cross_shape, is_legacy, screen_direction, undo_upright_turn};
 pub use screen::{display, reported_screen_points, screen_points};
 pub use screen::{keeps_start_way, place_upright, turn_interface, turn_upright_views, window_turn};
 pub use state::{

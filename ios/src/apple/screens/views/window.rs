@@ -21,7 +21,7 @@ use super::appearance_queue::{forget, tell_later, uses_modern_uikit, Told};
 use super::hierarchy::{attach, detach, tell_window_move};
 use super::layout::{lay_out_tree, set_needs_layout};
 use super::presentation::close_presented;
-use super::screen::{main_screen, place_upright};
+use super::screen::{allows_cross_shape, main_screen, place_upright};
 use super::view::view_set_hidden;
 use crate::apple::core_data::{changes, foundation, string};
 use crate::apple::graphics::pictures;
@@ -435,18 +435,32 @@ fn show(this: Id, becomes_key: bool) {
     if becomes_key || key_window() == 0 {
         runtime::send(this, "makeKeyWindow", &[]);
     }
-    let joins = root_view != 0 && view_state(root_view).superview != this;
-    if joins {
-        place_upright(this, root_view);
-        attach(this, root_view, None);
+    let (attach_root, root_view) = if allows_cross_shape() && this == key_window() {
+        face_an_allowed_way();
+        let current_root = property_get(this, "rootViewController").unwrap_or(0) as Id;
+        let current_view = if root_view != 0 {
+            property_get(root, "view").unwrap_or(root_view as u64) as Id
+        } else {
+            0
+        };
+        (current_root == root, current_view)
     } else {
-        let showing_root = will_appear(root, false);
-        if showing_root {
-            appeared_at_once(root);
+        (true, root_view)
+    };
+    if attach_root {
+        let joins = root_view != 0 && view_state(root_view).superview != this;
+        if joins {
+            place_upright(this, root_view);
+            attach(this, root_view, None);
+        } else {
+            let showing_root = will_appear(root, false);
+            if showing_root {
+                appeared_at_once(root);
+            }
         }
-    }
-    if !was_shown {
-        put_on_screen(root);
+        if !was_shown {
+            put_on_screen(root);
+        }
     }
     // The other controllers whose views are in the window come on screen with it.
     let arriving = if was_shown { Vec::new() } else { appearing(this) };
@@ -501,14 +515,25 @@ pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, co
     // shows; a hidden window adds it in -makeKeyAndVisible.
     if controller != 0 && shown {
         // As UIKit: the view is loaded (viewDidLoad) before viewWillAppear:.
-        let view = runtime::send(controller, "view", &[]);
-        if view != 0 {
-            place_upright(this, view);
-            attach(this, view, None);
-        } else if will_appear(controller, false) {
-            appeared_at_once(controller);
+        let loaded_view = runtime::send(controller, "view", &[]);
+        let (still_current, view) = if allows_cross_shape() && this == key_window() {
+            face_an_allowed_way();
+            let current = property_get(this, "rootViewController") == Some(controller as u64)
+                && WINDOWS.lock().unwrap().contains(&this);
+            let view = property_get(controller, "view").unwrap_or(loaded_view as u64) as Id;
+            (current, view)
+        } else {
+            (true, loaded_view)
+        };
+        if still_current {
+            if view != 0 {
+                place_upright(this, view);
+                attach(this, view, None);
+            } else if will_appear(controller, false) {
+                appeared_at_once(controller);
+            }
+            put_on_screen(controller);
         }
-        put_on_screen(controller);
     }
     counted::release(old);
 }

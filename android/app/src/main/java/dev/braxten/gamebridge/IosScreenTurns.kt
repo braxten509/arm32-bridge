@@ -35,6 +35,19 @@ internal class IosScreenTurns(
         if (before != Triple(width, height, orientation)) turned(width, height, orientation)
     }
 
+    /** Tells the game its initial surface size and single decided starting orientation. */
+    fun start(
+        width: Int,
+        height: Int,
+        orientation: Int,
+    ) {
+        this.width = width
+        this.height = height
+        this.orientation = orientation
+        rotation = currentRotation()
+        turned(width, height, orientation)
+    }
+
     /** Watches for half turns; one made while the screen was away is told at once. */
     fun start() {
         displays?.registerDisplayListener(this, Handler(Looper.getMainLooper()))

@@ -27,6 +27,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeRebin
     replace_java_activity(environment, activity_object);
     crate::apple::graphics::pictures::screen_replaced(pictures_view_id as u64);
     crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(|| {
+        crate::apple::screens::scene_windows::rebind_screen();
         crate::apple::screens::typing::rebind_host();
         crate::apple::media::media::rebind_video_screen();
     })));
