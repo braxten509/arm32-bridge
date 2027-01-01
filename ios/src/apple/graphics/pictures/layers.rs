@@ -22,6 +22,7 @@ use crate::apple::graphics::drawing;
 use crate::apple::graphics::drawing::render::pieces;
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Size, IDENTITY_3D};
 use crate::apple::graphics::layers::{self, Child, Drawn};
+use crate::apple::graphics::metal;
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id};
 
@@ -421,6 +422,8 @@ fn layer_node_built(layer: Id, classes: &Classes, depth: usize) -> Node {
     // Its bounds as shown now (they ease after an implicit size change).
     let bounds = shown.bounds.unwrap_or_else(|| layers::bounds(layer));
     let size = bounds.size;
+    let is_gpu = classes.is_gpu_layer(layer);
+    let gpu_layer = if is_gpu { layer } else { 0 };
     let mut node = Node {
         id: layer,
         layer,
@@ -445,8 +448,14 @@ fn layer_node_built(layer: Id, classes: &Classes, depth: usize) -> Node {
             .filter(|_| !drawing::has_pattern(layers::background(layer))),
         video: crate::doors::graphics::layer_shows_video(layer),
         clips: layers::masks(layer),
-        gl: classes.is_gpu_layer(layer),
-        gl_layer: if classes.is_gpu_layer(layer) { layer } else { 0 },
+        gl: is_gpu,
+        gl_layer: gpu_layer,
+        gl_opaque: is_gpu && metal::layer_frames::layer_is_opaque(gpu_layer),
+        gl_frame: if is_gpu {
+            metal::layer_frames::frame_for(gpu_layer)
+        } else {
+            None
+        },
         children: layer_children(layer, 0, classes, depth),
         depth,
         motion: poses(motion, bounds, anchor),

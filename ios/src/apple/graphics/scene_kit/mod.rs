@@ -51,6 +51,7 @@ mod physics_queries;
 mod physics_world;
 mod primitive_meshes;
 mod primitives;
+mod program_draw;
 mod programs;
 mod quaternion;
 mod rasterizer;
@@ -74,6 +75,7 @@ mod shape_pieces;
 mod skies;
 mod solid_bodies;
 mod surface_pictures;
+mod technique_draw;
 mod texture;
 mod transaction;
 mod vehicles;
@@ -131,4 +133,5 @@ pub fn register(registry: &mut Registry) {
     runtime::on_object_finished(body_shapes::forget);
     runtime::on_object_finished(world_step::forget);
     runtime::on_object_finished(vehicles::forget);
+    runtime::on_object_finished(programs::forget);
 }

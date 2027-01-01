@@ -13,7 +13,7 @@ mod methods;
 mod symbols;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::collections;
@@ -94,9 +94,19 @@ impl Drop for SurfaceData {
 }
 
 static NEXT_SURFACE_ID: AtomicU32 = AtomicU32::new(1);
+static WRITE_EPOCH: AtomicU64 = AtomicU64::new(1);
 pub(super) static SURFACE_TYPE_ID: OnceLock<usize> = OnceLock::new();
 pub(super) static BY_ID: Mutex<Option<HashMap<u32, Id>>> = Mutex::new(None);
 pub(super) static SURFACES: Kind<Mutex<SurfaceData>> = Kind::new("IOSurface");
+
+/// Monotonic counter bumped whenever the processor writes to any `IOSurface`.
+pub(crate) fn write_epoch() -> u64 {
+    WRITE_EPOCH.load(Ordering::Acquire)
+}
+
+pub(super) fn note_cpu_write() {
+    WRITE_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
 
 /// Registers the `IOSurface` Objective-C class and all `IOSurface*` C functions.
 pub fn register(registry: &mut Registry) {
@@ -146,8 +156,133 @@ pub(crate) fn inspect(surface: Id) -> Option<(usize, usize, u32, usize, usize, V
     ))
 }
 
-/// Copies the bytes of `plane_index` from `surface` as `(bytes, width, height, bytes_per_row)`.
+/// Returns the current modification seed of `surface`, if valid.
+pub(crate) fn seed(surface: Id) -> Option<u32> {
+    let lock = SURFACES.value(surface)?;
+    Some(lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).seed)
+}
+
+/// Increments the modification seed of `surface` and returns the updated value.
+pub(crate) fn bump_seed(surface: Id) -> Option<u32> {
+    let lock = SURFACES.value(surface)?;
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.seed = state.seed.wrapping_add(1);
+    note_cpu_write();
+    Some(state.seed)
+}
+
+/// Copies a rectangle of raw pixel rows into `plane_index` of `surface` and bumps its seed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_plane_region(
+    surface: Id,
+    plane_index: usize,
+    origin_x: usize,
+    origin_y: usize,
+    copy_width: usize,
+    copy_height: usize,
+    bytes_per_pixel: usize,
+    source: &[u8],
+    source_bytes_per_row: usize,
+) -> Option<u32> {
+    write_plane_region_inner(
+        surface,
+        plane_index,
+        origin_x,
+        origin_y,
+        copy_width,
+        copy_height,
+        bytes_per_pixel,
+        source,
+        source_bytes_per_row,
+        true,
+    )
+}
+
+/// Writes GPU-rendered rows back into `plane_index` of `surface` without bumping the CPU write epoch.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_plane_from_gpu(
+    surface: Id,
+    plane_index: usize,
+    copy_width: usize,
+    copy_height: usize,
+    bytes_per_pixel: usize,
+    source: &[u8],
+    source_bytes_per_row: usize,
+) -> Option<u32> {
+    write_plane_region_inner(
+        surface,
+        plane_index,
+        0,
+        0,
+        copy_width,
+        copy_height,
+        bytes_per_pixel,
+        source,
+        source_bytes_per_row,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_plane_region_inner(
+    surface: Id,
+    plane_index: usize,
+    origin_x: usize,
+    origin_y: usize,
+    copy_width: usize,
+    copy_height: usize,
+    bytes_per_pixel: usize,
+    source: &[u8],
+    source_bytes_per_row: usize,
+    from_cpu: bool,
+) -> Option<u32> {
+    let lock = SURFACES.value(surface)?;
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (base_offset, width, height, row_bytes) = if state.planes.is_empty() {
+        (plane_index == 0).then_some((state.offset, state.width, state.height, state.bytes_per_row))?
+    } else {
+        let plane = state.planes.get(plane_index)?;
+        (plane.offset, plane.width, plane.height, plane.bytes_per_row)
+    };
+    let clipped_width = copy_width.min(width.saturating_sub(origin_x));
+    let clipped_height = copy_height.min(height.saturating_sub(origin_y));
+    if clipped_width == 0 || clipped_height == 0 {
+        return Some(state.seed);
+    }
+    let copy_row_bytes = clipped_width.checked_mul(bytes_per_pixel)?;
+    let x_offset = origin_x.checked_mul(bytes_per_pixel)?;
+    if x_offset.checked_add(copy_row_bytes)? > row_bytes {
+        return None;
+    }
+    let total_bytes = state.memory.len().saturating_mul(MEMORY_ALIGNMENT);
+    let source_stride = source_bytes_per_row.max(copy_row_bytes);
+    let target_bytes = unsafe { std::slice::from_raw_parts_mut(state.memory.as_mut_ptr() as *mut u8, total_bytes) };
+    for row in 0..clipped_height {
+        let source_start = row.checked_mul(source_stride)?;
+        let source_end = source_start.checked_add(copy_row_bytes)?;
+        let source_line = source.get(source_start..source_end)?;
+        let target_start = base_offset
+            .checked_add((origin_y + row).checked_mul(row_bytes)?)?
+            .checked_add(x_offset)?;
+        let target_end = target_start.checked_add(copy_row_bytes)?;
+        let target_line = target_bytes.get_mut(target_start..target_end)?;
+        target_line.copy_from_slice(source_line);
+    }
+    state.seed = state.seed.wrapping_add(1);
+    if from_cpu {
+        note_cpu_write();
+    }
+    Some(state.seed)
+}
+
+/// Copies the bytes of `plane_index` from `surface` after flushing any pending GPU writes.
 pub(crate) fn read_plane(surface: Id, plane_index: usize) -> Option<(Vec<u8>, usize, usize, usize)> {
+    crate::apple::graphics::metal::flush_surface_plane(surface, plane_index);
+    read_plane_raw(surface, plane_index)
+}
+
+/// Copies the current CPU bytes of `plane_index` from `surface` without triggering a GPU flush.
+pub(crate) fn read_plane_raw(surface: Id, plane_index: usize) -> Option<(Vec<u8>, usize, usize, usize)> {
     let lock = SURFACES.value(surface)?;
     let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (offset, width, height, row_bytes) = if state.planes.is_empty() {
@@ -241,6 +376,7 @@ pub(crate) fn write_rgba(
         }
     }
     state.seed = state.seed.wrapping_add(1);
+    note_cpu_write();
     true
 }
 
@@ -252,6 +388,7 @@ pub(crate) fn clear_pixels(surface: Id) -> bool {
     let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     state.memory.fill(0);
     state.seed = state.seed.wrapping_add(1);
+    note_cpu_write();
     true
 }
 
@@ -278,9 +415,14 @@ fn dictionary_bool(dictionary: Id, key: &str) -> Option<bool> {
 }
 
 fn default_bytes_per_element(format: u32) -> usize {
+    const FORMAT_LUMA8: u32 = u32::from_be_bytes(*b"L008");
+    const FORMAT_565: u32 = u32::from_be_bytes(*b"L565");
+    const FORMAT_RGBA_HALF: u32 = u32::from_be_bytes(*b"RGhA");
     match format {
-        FORMAT_YUV420_VIDEO | FORMAT_YUV420_FULL => 1,
+        FORMAT_YUV420_VIDEO | FORMAT_YUV420_FULL | FORMAT_LUMA8 => 1,
+        FORMAT_565 => 2,
         0x18 => 3,
+        FORMAT_RGBA_HALF => 8,
         _ => 4,
     }
 }

@@ -215,6 +215,38 @@ pub(super) fn function_translated(object: Id) -> Option<TranslatedFunction> {
         .map(|state| state.translated.clone())
 }
 
+/// Looks up a named translated Metal function in `library` (or the default device library if 0).
+pub(crate) fn function_from_library(library: Id, name: &str) -> Option<TranslatedFunction> {
+    if name.is_empty() {
+        return None;
+    }
+    let (target_library, release_after) = if library != 0 {
+        (library, false)
+    } else {
+        let default_lib = runtime::send(super::device::system_default_device(), "newDefaultLibrary", &[]);
+        if default_lib == 0 {
+            return None;
+        }
+        (default_lib, true)
+    };
+    let found = libraries()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&target_library)
+        .and_then(|state| {
+            state
+                .library
+                .functions
+                .iter()
+                .find(|function| function.name == name)
+                .cloned()
+        });
+    if release_after {
+        counted::release(target_library);
+    }
+    found
+}
+
 fn store_library(device: Id, library: ShaderLibrary) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("MTLLibrary"));
     libraries().lock().unwrap().insert(

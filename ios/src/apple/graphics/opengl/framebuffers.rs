@@ -15,6 +15,7 @@ use super::constants::{
     RENDERBUFFER_WIDTH, RENDERER, TEXTURE, TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_HEIGHT, TEXTURE_TWO_DIMENSIONAL,
     TEXTURE_WIDTH,
 };
+use super::es1_multisample;
 use super::extensions::system_has_extension;
 use super::library::{
     eglGetCurrentContext, eglGetCurrentDisplay, eglQueryContext, glBindTexture, glBlitFramebuffer,
@@ -82,7 +83,8 @@ framebuffer_system! {
 /// Forgets drawable metadata before the driver can reuse a renderbuffer name.
 pub(super) extern "C" fn delete_renderbuffers(count: i32, names: *const u32) {
     if count > 0 && !names.is_null() {
-        eagl::delete_renderbuffers(unsafe { std::slice::from_raw_parts(names, count as usize) });
+        let slice = unsafe { std::slice::from_raw_parts(names, count as usize) };
+        eagl::delete_renderbuffers(slice);
     }
     unsafe { glDeleteRenderbuffers(count, names) };
 }
@@ -97,7 +99,10 @@ pub fn framebuffer_function(name: &'static str) -> usize {
 
 pub(super) extern "C" fn storage_multisample_apple(target: Enum, samples: i32, format: Enum, width: i32, height: i32) {
     if eagl::current_is_es1() {
-        super::errors::report_error(0x0502); // GL_INVALID_OPERATION
+        es1_multisample::storage_multisample(target, samples, format, width, height);
+        trace_setup(format_args!(
+            "ES 1 multisampled renderbuffer {format:#x} {width}x{height}, {samples} samples (single-sample backing)"
+        ));
         return;
     }
     let mut most = 0;
@@ -123,7 +128,13 @@ pub(super) extern "C" fn framebuffer_renderbuffer(
     renderbuffer_target: Enum,
     renderbuffer: u32,
 ) {
-    unsafe { glFramebufferRenderbuffer(target, attachment, renderbuffer_target, renderbuffer) };
+    if eagl::current_is_es1() {
+        es1_multisample::with_target(target, |mapped| unsafe {
+            glFramebufferRenderbuffer(mapped, attachment, renderbuffer_target, renderbuffer);
+        });
+    } else {
+        unsafe { glFramebufferRenderbuffer(target, attachment, renderbuffer_target, renderbuffer) };
+    }
     trace_setup(format_args!(
         "framebuffer attachment {attachment:#x} = renderbuffer {renderbuffer}"
     ));
@@ -136,10 +147,41 @@ pub(super) extern "C" fn framebuffer_texture_two_dimensional(
     texture: u32,
     level: i32,
 ) {
-    unsafe { glFramebufferTexture2D(target, attachment, texture_target, texture, level) };
+    if eagl::current_is_es1() {
+        es1_multisample::with_target(target, |mapped| unsafe {
+            glFramebufferTexture2D(mapped, attachment, texture_target, texture, level);
+        });
+    } else {
+        unsafe { glFramebufferTexture2D(target, attachment, texture_target, texture, level) };
+    }
     trace_setup(format_args!(
         "framebuffer attachment {attachment:#x} = texture {texture} level {level}"
     ));
+}
+
+pub(super) extern "C" fn get_renderbuffer_parameteriv(target: Enum, name: Enum, out: *mut i32) {
+    if eagl::current_is_es1() && name == es1_multisample::RENDERBUFFER_SAMPLES_APPLE {
+        if !out.is_null() {
+            unsafe { *out = es1_multisample::current_renderbuffer_samples() };
+        }
+        return;
+    }
+    unsafe { glGetRenderbufferParameteriv(target, name, out) };
+}
+
+pub(super) extern "C" fn get_framebuffer_attachment_parameteriv(
+    target: Enum,
+    attachment: Enum,
+    name: Enum,
+    out: *mut i32,
+) {
+    if eagl::current_is_es1() {
+        es1_multisample::with_target(target, |mapped| unsafe {
+            glGetFramebufferAttachmentParameteriv(mapped, attachment, name, out);
+        });
+    } else {
+        unsafe { glGetFramebufferAttachmentParameteriv(target, attachment, name, out) };
+    }
 }
 
 #[inline(never)]
@@ -161,9 +203,14 @@ pub(super) extern "C" fn gen_framebuffers(count: i32, out: *mut u32) {
 }
 
 pub(super) extern "C" fn delete_framebuffers(count: i32, names: *const u32) {
-    for i in 0..count.max(0) as usize {
-        let name = unsafe { *names.add(i) };
-        trace_setup(format_args!("framebuffer {name} deleted"));
+    if count > 0 && !names.is_null() {
+        let slice = unsafe { std::slice::from_raw_parts(names, count as usize) };
+        if eagl::current_is_es1() {
+            es1_multisample::forget_framebuffers(slice);
+        }
+        for &name in slice {
+            trace_setup(format_args!("framebuffer {name} deleted"));
+        }
     }
     unsafe { glDeleteFramebuffers(count, names) };
 }
@@ -185,11 +232,19 @@ pub(super) extern "C" fn bind_framebuffer(target: Enum, framebuffer: u32) {
             describe_address(caller)
         ));
     }
-    unsafe { glBindFramebuffer(target, framebuffer) };
+    if eagl::current_is_es1() {
+        es1_multisample::bind_framebuffer(target, framebuffer);
+    } else {
+        unsafe { glBindFramebuffer(target, framebuffer) };
+    }
 }
 
 pub(super) extern "C" fn check_framebuffer_status(target: Enum) -> Enum {
-    let status = unsafe { glCheckFramebufferStatus(target) };
+    let status = if eagl::current_is_es1() {
+        es1_multisample::with_target(target, |mapped| unsafe { glCheckFramebufferStatus(mapped) })
+    } else {
+        unsafe { glCheckFramebufferStatus(target) }
+    };
     if status != FRAMEBUFFER_COMPLETE {
         trace_setup(format_args!(
             "the game checked its framebuffer: not complete ({status:#x})"
@@ -203,7 +258,7 @@ pub(super) extern "C" fn check_framebuffer_status(target: Enum) -> Enum {
 /// The active scissor box limits the blit, matching Apple's extension behavior.
 pub(super) extern "C" fn resolve_multisample_apple() {
     if eagl::current_is_es1() {
-        super::errors::report_error(0x0502); // GL_INVALID_OPERATION
+        es1_multisample::resolve_multisample();
         return;
     }
     match attachment_size(DRAW_FRAMEBUFFER) {

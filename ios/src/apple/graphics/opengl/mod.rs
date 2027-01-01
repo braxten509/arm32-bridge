@@ -13,6 +13,7 @@
 mod constants;
 mod errors;
 pub mod es1;
+mod es1_multisample;
 pub mod extensions;
 pub mod framebuffers;
 pub mod library;
@@ -39,6 +40,9 @@ pub use constants::{
     VIEWPORT,
 };
 pub(crate) use errors::check_operation;
+pub(crate) use es1_multisample::{
+    destroy_context as destroy_es1_multisample_context, has_copy_texture as has_es1_multisample_texture,
+};
 pub use extensions::{extension_names, standard_name, system_has_extension};
 pub(crate) use framebuffers::glBindVertexArray as bind_vertex_array_for_context;
 pub use framebuffers::{
@@ -101,6 +105,14 @@ pub fn register(registry: &mut Registry) {
     registry.function(
         "glCheckFramebufferStatus",
         framebuffers::check_framebuffer_status as usize,
+    );
+    registry.function(
+        "glGetRenderbufferParameteriv",
+        framebuffers::get_renderbuffer_parameteriv as usize,
+    );
+    registry.function(
+        "glGetFramebufferAttachmentParameteriv",
+        framebuffers::get_framebuffer_attachment_parameteriv as usize,
     );
     registry.function("glGenFramebuffers", framebuffers::gen_framebuffers as usize);
     registry.function("glDeleteFramebuffers", framebuffers::delete_framebuffers as usize);

@@ -72,6 +72,11 @@ pub(crate) struct Features {
     pub subgroup_operations: u32,
     /// `textureCompressionASTC_HDR`.
     pub astc_hdr_textures: bool,
+    /// Supported `VkResolveModeFlags` for depth and stencil multisample resolve.
+    pub depth_resolve_modes: u32,
+    pub stencil_resolve_modes: u32,
+    pub independent_resolve_none: bool,
+    pub independent_resolve: bool,
 }
 
 /// Every structure of switches, chained for asking and for making the device.
@@ -157,8 +162,11 @@ pub(super) fn read(instance: &ash::Instance, physical: vk::PhysicalDevice, versi
         wanted.core = asked.features;
     }
     let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+    let mut depth_resolve = vk::PhysicalDeviceDepthStencilResolveProperties::default();
     let mut placing = vk::PhysicalDeviceSampleLocationsPropertiesEXT::default();
-    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+    let mut properties = vk::PhysicalDeviceProperties2::default()
+        .push_next(&mut subgroup)
+        .push_next(&mut depth_resolve);
     if sample_locations {
         properties = properties.push_next(&mut placing);
     }
@@ -217,6 +225,10 @@ pub(super) fn read(instance: &ash::Instance, physical: vk::PhysicalDevice, versi
         non_uniform_storage: yes(wanted.twelve.shader_storage_image_array_non_uniform_indexing),
         subgroup_operations: subgroup.supported_operations.as_raw(),
         astc_hdr_textures: newer && yes(wanted.thirteen.texture_compression_astc_hdr),
+        depth_resolve_modes: depth_resolve.supported_depth_resolve_modes.as_raw(),
+        stencil_resolve_modes: depth_resolve.supported_stencil_resolve_modes.as_raw(),
+        independent_resolve_none: yes(depth_resolve.independent_resolve_none),
+        independent_resolve: yes(depth_resolve.independent_resolve),
     };
     let missing = what_is_missing(&wanted, newer, maintenance);
     Offer {

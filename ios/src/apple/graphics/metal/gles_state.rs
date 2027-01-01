@@ -468,8 +468,8 @@ pub(super) fn resolve_target(attachment: &RenderAttachmentSpec) -> Option<u64> {
     attachment.resolve_handle.filter(|_| resolves)
 }
 
-/// Copies resolved color attachments at `layer_offset` into their destination textures at pass end.
-pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec, layer_offset: usize) {
+/// Copies resolved color, depth, and stencil attachments at `layer_offset` into their destination textures.
+pub(super) fn resolve_attachments(state: &mut GlesState, pass: &RenderPassSpec, layer_offset: usize) {
     for attachment in pass.color_attachments.iter().flatten() {
         let Some(resolve_handle) = resolve_target(attachment) else {
             continue;
@@ -517,4 +517,5 @@ pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec, laye
             opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, 0);
         }
     }
+    super::gles_depth_resolve::resolve_depth_and_stencil(state, pass, layer_offset);
 }

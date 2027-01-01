@@ -12,7 +12,7 @@
 //! deferred swap entry (`shown_frame_layer`, `show_waiting_frame`, `frames_shown`), sibling buffer
 //! registration and `presentRenderbuffer:` handler, and private arbitration and gap-timing helpers.
 
-use super::capture::{layer_turn, turn_for_picture};
+use super::capture::{capture_renderbuffer_bitmap, layer_turn, turn_for_picture};
 use super::context::{current_context_id, make_hidden_current, state_of, this_thread};
 use super::display::{egl, eglGetCurrentSurface, eglGetError, eglMakeCurrent, eglSwapBuffers, Egl, Surface, EGL_DRAW};
 use super::drawables::Drawable;
@@ -50,11 +50,18 @@ static LAST_FRAME_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// with live presents.
 static LAST_PRESENTED: Mutex<PresentRecord> = Mutex::new(PresentRecord {
     generation: 0,
+    layer: 0,
+    size: (0, 0),
     last: None,
 });
+/// The layer of the last presented frame, so that the end of any other object costs one load.
+static PRESENTED_LAYER: AtomicUsize = AtomicUsize::new(0);
 
 struct PresentRecord {
     generation: u64,
+    /// The layer whose frame `last` is, and that frame's size in pixels.
+    layer: Id,
+    size: (usize, usize),
     last: Option<LastPresented>,
 }
 
@@ -90,6 +97,17 @@ pub fn shown_frame_layer() -> Option<Id> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .front()?;
     (renderbuffer == 0 && layers::view_of(layer) != 0).then_some(layer)
+}
+
+/// Expires a view-backed window owner when the picture walk replaced or hid it.
+pub(crate) fn expire_hidden_frame_layer(direct_layer: Id) {
+    let mut sources = SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((layer, renderbuffer)) = sources.front() else {
+        return;
+    };
+    if renderbuffer == 0 && layers::view_of(layer) != 0 && layer != direct_layer {
+        sources.let_go((layer, 0));
+    }
 }
 
 /// Swaps a deferred main-thread frame once its hold window expires, returning the next due time.
@@ -141,10 +159,26 @@ pub(crate) fn begin_metal_frame(layer: Id) -> Option<usize> {
 }
 
 /// Publishes a completed Metal window present while the caller holds the `WINDOW` lock.
-pub(crate) fn record_metal_present(_window: &Window) {
+pub(crate) fn record_metal_present(_window: &Window, layer: Id, size: (usize, usize)) {
+    record_present(layer, size, LastPresented::Metal);
+}
+
+fn record_present(layer: Id, size: (usize, usize), last: LastPresented) {
     let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     record.generation = record.generation.wrapping_add(1);
-    record.last = Some(LastPresented::Metal);
+    (record.layer, record.size, record.last) = (layer, size, Some(last));
+    PRESENTED_LAYER.store(layer, Ordering::Release);
+}
+
+/// Drops the kept frame of a layer that composites or is destroyed, so it is never shown again.
+pub(crate) fn forget_presented_layer(layer: Id) {
+    if layer == 0 || PRESENTED_LAYER.load(Ordering::Acquire) != layer {
+        return;
+    }
+    let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if record.layer == layer {
+        record.last = None;
+    }
 }
 
 /// Returns the current present generation while the caller holds the `WINDOW` lock.
@@ -168,17 +202,17 @@ fn record_gl_present(
     _window: &Window,
     context: Id,
     renderbuffer: u32,
-    drawable: Weak<Drawable>,
+    drawable: &Arc<Drawable>,
     turn: Option<(f64, f64, f64, f64)>,
 ) {
-    let mut record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    record.generation = record.generation.wrapping_add(1);
-    record.last = Some(LastPresented::Gl {
+    let (width, height) = drawable.size;
+    let frame = LastPresented::Gl {
         context,
         renderbuffer,
-        drawable,
+        drawable: Arc::downgrade(drawable),
         turn,
-    });
+    };
+    record_present(drawable.layer, (width.max(1) as usize, height.max(1) as usize), frame);
 }
 
 /// Records slow-frame timing, periodic logs, and `IOS_FRAME_LIMIT` after a Metal frame presents.
@@ -236,14 +270,15 @@ pub(super) fn schedule_replay_last_frame(generation: u64) {
 }
 
 fn replay_last_frame_if_stale(generation: u64) {
-    let last = {
+    let (layer, size, last) = {
         let record = LAST_PRESENTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if record.generation != generation {
             return;
         }
-        record.last.clone()
+        (record.layer, record.size, record.last.clone())
     };
-    let outcome = match last {
+    // A layer no longer on the direct route, or of another size, gets no old frame: its views draw anew.
+    let outcome = match last.filter(|_| metal::layer_frames::may_show_again(layer, size)) {
         Some(LastPresented::Metal) => metal::replay_last_frame(generation),
         Some(LastPresented::Gl {
             context,
@@ -292,8 +327,6 @@ fn replay_gl_frame(
         // `doors::request_redraw()` instead.
         if state.egl == 0
             || state.present_framebuffer == 0
-            || state.present_source != renderbuffer
-            || !std::ptr::eq(state.present_storage.as_ptr(), Arc::as_ptr(&drawable))
             || !state
                 .drawables
                 .get(renderbuffer)
@@ -415,6 +448,15 @@ pub(super) extern "C" fn present(this: Id, _: Sel, target: opengl::Enum) -> bool
     let Some(drawable) = state_of(this).lock().unwrap().drawables.get(renderbuffer) else {
         return false;
     };
+    if crate::apple::graphics::metal::layer_frames::should_composite(drawable.layer) {
+        let opaque = crate::apple::graphics::metal::layer_frames::layer_is_opaque(drawable.layer);
+        let bitmap = {
+            let mut state = state_of(this).lock().unwrap();
+            capture_renderbuffer_bitmap(&mut state, renderbuffer, &drawable, opaque)
+        };
+        crate::apple::graphics::metal::layer_frames::submit_bitmap(drawable.layer, bitmap);
+        return true;
+    }
     let (source, on_screen) = frame_source((this, renderbuffer), drawable.layer);
     let turn = turn_for_picture(layer_turn(drawable.layer), drawable.size);
     {
@@ -509,7 +551,7 @@ pub(super) extern "C" fn present(this: Id, _: Sel, target: opengl::Enum) -> bool
     };
     if let Some(lease) = lease.as_mut() {
         if shown {
-            record_gl_present(lease, this, renderbuffer, Arc::downgrade(&drawable), turn);
+            record_gl_present(lease, this, renderbuffer, &drawable, turn);
         }
         if keep_window {
             lease.main_bound = true;

@@ -24,7 +24,7 @@ use super::transitions::LAST_SCREEN;
 use super::types::{Node, Sampling};
 use super::verify::{always_changing, commit_needed};
 use crate::apple::core_data::{changes, run_loop};
-use crate::apple::graphics::animation;
+use crate::apple::graphics::{animation, metal};
 use crate::apple_objects::runtime::Id;
 
 /// How far ahead coming frames are worked out: moving pictures keep moving
@@ -426,10 +426,14 @@ pub(super) fn sampling_now(now: f64, fresh: bool) -> Option<Sampling> {
     (count > 1).then_some(Sampling { start, step, count })
 }
 
-/// The GL layers in `nodes` (`CAEAGLLayer`s whose frames the GL picture shows).
+/// The GL layers in `nodes` (`CAEAGLLayer`s / `CAMetalLayer`s using the direct bottom window).
 pub(super) fn gl_layers(nodes: &[Arc<Node>]) -> Vec<Id> {
     fn walk(node: &Node, out: &mut Vec<Id>) {
-        if node.gl && node.gl_layer != 0 && !out.contains(&node.gl_layer) {
+        if node.gl
+            && node.gl_layer != 0
+            && !metal::layer_frames::is_composited_layer(node.gl_layer)
+            && !out.contains(&node.gl_layer)
+        {
             out.push(node.gl_layer);
         }
         node.children.iter().for_each(|child| walk(child, out));
@@ -546,7 +550,11 @@ fn gl_shown_at(nodes: &[Arc<Node>], frame: Option<Id>, video: bool, frame_index:
         if node.hidden || alpha <= 0.01 {
             return 0.0;
         }
-        let own = if node.gl && node.gl_layer == frame { alpha } else { 0.0 };
+        let own = if node.gl && node.gl_layer == frame && !metal::layer_frames::is_composited_layer(frame) {
+            alpha
+        } else {
+            0.0
+        };
         node.children
             .iter()
             .map(|child| shown(child, alpha, frame, frame_index))

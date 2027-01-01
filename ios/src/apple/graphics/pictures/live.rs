@@ -21,12 +21,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 #[cfg(any(target_os = "android", feature = "own_tests"))]
 use super::encode::seam_layer;
-use super::resolve::{box_path, color_path, compose_groups, parts, resolve, resolve_each};
+use super::resolve::{box_path, color_path, compose_groups, parts, resolve, resolve_each, CG_IMAGE_PREFIX};
 use super::transitions::TRANSITIONS;
 use super::types::{mark_picture, LiveAnim, Node, Picture, Proj, Sampling, Shown, LIVE_AT, MARKED, PHONE_ANIM};
 #[cfg(any(target_os = "android", feature = "own_tests"))]
 use super::types::{Corner, CUT_MARK, END_MARK, GROUP_MARK, MASK_MARK, TRANSITION_MARK, UNCUT_MARK};
-use super::walk::{flatten_at, walk, with_still, StillPictures, FACING_VIEWER, STILL};
+use super::walk::{begin_gpu_walk, flatten_at, walk, with_still, StillPictures, FACING_VIEWER, STILL};
 #[cfg(any(target_os = "android", feature = "own_tests"))]
 use super::walk::{inner_step, own_place};
 use crate::apple::core_data::run_loop;
@@ -259,6 +259,7 @@ impl Scene {
             MARKED.with(|marked| marked.replace(Vec::new())),
         );
         let mut out = Vec::new();
+        begin_gpu_walk();
         with_still(Some(self.still.clone()), || {
             for (node, area) in &self.windows {
                 walk(
@@ -607,10 +608,19 @@ fn every_picture(node: &Node, out: &mut Vec<Picture>) {
             color_path(color)
         })
     });
+    let gpu_picture = node
+        .gl_frame
+        .as_ref()
+        .map(|frame| over_bounds(format!("{CG_IMAGE_PREFIX}{:x}", frame.image_id())));
     let border = node
         .border
         .map(|border| over_bounds(box_path(node, size, [0.0; 4], Some(border))));
-    for shown in background.iter().chain(&node.pictures).chain(border.iter()) {
+    for shown in background
+        .iter()
+        .chain(gpu_picture.iter())
+        .chain(&node.pictures)
+        .chain(border.iter())
+    {
         for (path, _, _, _) in parts(shown) {
             if !out
                 .iter()

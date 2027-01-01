@@ -12,6 +12,7 @@
 //! and `MTLBuffer` Objective-C method handlers.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::backend::backend;
@@ -30,6 +31,30 @@ use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 /// Largest buffer a device hands out; a bigger request returns `nil`.
 pub(super) const MAX_BUFFER_LENGTH_BYTES: usize = 256 * 1024 * 1024;
 const PURGEABLE_STATE_NON_VOLATILE: usize = 2;
+
+/// Lock-free total of standalone buffers, standalone textures, and heaps currently alive.
+static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Adds `bytes` to `MTLDevice.currentAllocatedSize`.
+pub(super) fn add_allocated_bytes(bytes: usize) {
+    if bytes > 0 {
+        ALLOCATED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+/// Subtracts `bytes` from `MTLDevice.currentAllocatedSize` without underflow.
+pub(super) fn sub_allocated_bytes(bytes: usize) {
+    if bytes > 0 {
+        let _ = ALLOCATED_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            Some(current.saturating_sub(bytes))
+        });
+    }
+}
+
+/// Returns the current device allocation total in bytes without locking.
+pub(super) fn current_allocated_bytes() -> usize {
+    ALLOCATED_BYTES.load(Ordering::Relaxed)
+}
 
 /// The bytes behind a buffer. Owned memory is kept as a raw pointer because the game writes to it.
 enum BufferMemory {
@@ -92,6 +117,7 @@ struct BufferState {
     device: Id,
     handle: u64,
     length: usize,
+    counted_bytes: usize,
     storage_mode: usize,
     cpu_cache_mode: usize,
     resource_options: usize,
@@ -174,6 +200,7 @@ pub(super) fn make_buffer_with_length(device: Id, length: usize, options: usize)
         device,
         handle,
         length,
+        counted_bytes: length,
         storage_mode,
         cpu_cache_mode,
         resource_options: options,
@@ -198,6 +225,7 @@ pub(super) fn make_buffer_with_bytes(device: Id, pointer: *const u8, length: usi
         device,
         handle,
         length,
+        counted_bytes: length,
         storage_mode,
         cpu_cache_mode,
         resource_options: options,
@@ -230,6 +258,7 @@ pub(super) fn make_buffer_with_bytes_no_copy(
         device,
         handle,
         length,
+        counted_bytes: length,
         storage_mode,
         cpu_cache_mode,
         resource_options: options,
@@ -239,6 +268,18 @@ pub(super) fn make_buffer_with_bytes_no_copy(
         },
         label: String::new(),
     })
+}
+
+/// Stops counting `object` as a standalone buffer once it belongs to an `MTLHeap`.
+pub(super) fn move_buffer_to_heap(object: Id) {
+    let removed = {
+        let mut guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get_mut(&object)
+            .map(|state| std::mem::take(&mut state.counted_bytes))
+            .unwrap_or(0)
+    };
+    sub_allocated_bytes(removed);
 }
 
 /// Returns `(backend_handle, length)` for an `MTLBuffer`, if valid.
@@ -324,11 +365,13 @@ pub(super) fn sync_buffer_from_gpu(object: Id) {
 }
 
 fn store_buffer(state: BufferState) -> Id {
+    let counted_bytes = state.counted_bytes;
     let object = runtime::alloc_instance(runtime::class_named("MTLBuffer"));
     buffers()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(object, state);
+    add_allocated_bytes(counted_bytes);
     counted::track(object, free_buffer);
     object
 }
@@ -339,6 +382,7 @@ fn free_buffer(object: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object);
     if let Some(state) = removed {
+        sub_allocated_bytes(state.counted_bytes);
         backend().destroy_buffer(state.handle);
         if let BufferMemory::External { pointer, deallocator } = state.memory {
             if deallocator != 0 {

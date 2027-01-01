@@ -20,6 +20,7 @@ pub(super) struct Settings {
     winding: usize,
     /// The bias, its slope scale and its clamp.
     depth_bias: [f32; 3],
+    depth_clamp: bool,
     blend_color: [f32; 4],
     /// How often anything was set, to see whether a group set something.
     pub(super) changes: usize,
@@ -44,6 +45,7 @@ impl Settings {
             cull_mode: CULL_NONE,
             winding: WINDING_CLOCKWISE,
             depth_bias: [0.0; 3],
+            depth_clamp: false,
             blend_color: [0.0; 4],
             changes: 0,
         }
@@ -63,6 +65,7 @@ impl Settings {
                 slope_scale,
                 clamp,
             } => self.depth_bias = [*bias, *slope_scale, *clamp],
+            RenderAction::SetDepthClamp(wanted) => self.depth_clamp = *wanted,
             RenderAction::SetBlendColor(color) => self.blend_color = *color,
             _ => return,
         }
@@ -70,7 +73,7 @@ impl Settings {
     }
 
     /// The actions that set all of it again.
-    pub(super) fn again(&self) -> [RenderAction; 6] {
+    pub(super) fn again(&self) -> [RenderAction; 7] {
         let [bias, slope_scale, clamp] = self.depth_bias;
         [
             RenderAction::SetViewports(self.viewports.clone()),
@@ -82,6 +85,7 @@ impl Settings {
                 slope_scale,
                 clamp,
             },
+            RenderAction::SetDepthClamp(self.depth_clamp),
             RenderAction::SetBlendColor(self.blend_color),
         ]
     }

@@ -88,6 +88,11 @@ pub(super) fn replace_window(surface: Surface) -> u64 {
     }
     let generation = super::present::generation_under_window(&window);
     let old = std::mem::replace(&mut window.surface, surface);
+    if surface == 0 {
+        crate::apple::graphics::metal::notify_surface_lost();
+    } else {
+        crate::apple::graphics::metal::notify_surface_available();
+    }
     if old == 0 || old == surface {
         return generation;
     }

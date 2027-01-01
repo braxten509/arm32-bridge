@@ -130,8 +130,6 @@ const ADDED: &[Described] = &[
             ("clearCoat", Part("SCNMaterialProperty")),
             ("clearCoatRoughness", Part("SCNMaterialProperty")),
             ("clearCoatNormal", Part("SCNMaterialProperty")),
-            ("handleBindingOfSymbol:usingBlock:", Nothing),
-            ("handleUnbindingOfSymbol:usingBlock:", Nothing),
         ],
         ..BARE
     },

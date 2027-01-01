@@ -91,8 +91,8 @@ pub(crate) use glsl_shapes::{stage_prefix, PIXEL_SAMPLER, STRAIGHT_MARK};
 pub(crate) use glsl_words::{has_name, replace_names};
 pub use linking::{function_number, signatures, Signature, TABLE_HEADER_BYTES};
 pub use reflection::{
-    ReflectedArgument, ReflectedArgumentKind, ReflectedArray, ReflectedMember, ReflectedStruct, DATA_TYPE_ARRAY,
-    DATA_TYPE_NONE, DATA_TYPE_POINTER, DATA_TYPE_STRUCT,
+    ReflectedArgument, ReflectedArgumentKind, ReflectedArray, ReflectedMember, ReflectedStruct, ACCESS_READ_ONLY,
+    DATA_TYPE_ARRAY, DATA_TYPE_NONE, DATA_TYPE_POINTER, DATA_TYPE_STRUCT,
 };
 pub use spirv::{
     keep_shaders_without_glsl, root_table, LinkedFunction, SpirvGeometry, SpirvNeeds, SpirvOptions, SpirvShader,

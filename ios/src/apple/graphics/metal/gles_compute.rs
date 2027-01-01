@@ -125,6 +125,11 @@ impl ComputeLimits {
         self.get_multisample
     }
 
+    /// Required byte offset alignment for `GL_SHADER_STORAGE_BUFFER` ranges.
+    pub(super) fn storage_alignment(&self) -> usize {
+        self.storage_alignment
+    }
+
     /// Issues a GLES memory barrier for the requested reader domains.
     pub(super) fn memory_barrier(&self, bits: u32) {
         if bits != 0 {

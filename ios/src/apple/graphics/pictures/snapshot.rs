@@ -25,7 +25,7 @@ use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::graphics::layers;
+use crate::apple::graphics::{layers, metal};
 use crate::apple::screens::views::{self, property_get, view_state};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -288,6 +288,8 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
                 .collect(),
         )
     };
+    let is_gpu = state.layer != 0 && classes.is_gpu_layer(state.layer);
+    let gpu_layer = if is_gpu { state.layer } else { 0 };
     let mut node = Node {
         id: view,
         layer: state.layer,
@@ -308,11 +310,13 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
         pictures,
         video: doors::shows_video(view),
         changing,
-        gl: state.layer != 0 && classes.is_gpu_layer(state.layer),
-        gl_layer: if state.layer != 0 && classes.is_gpu_layer(state.layer) {
-            state.layer
+        gl: is_gpu,
+        gl_layer: gpu_layer,
+        gl_opaque: is_gpu && metal::layer_frames::layer_is_opaque(gpu_layer),
+        gl_frame: if is_gpu {
+            metal::layer_frames::frame_for(gpu_layer)
         } else {
-            0
+            None
         },
         background: shown.background,
         clips: property_get(view, "clips").unwrap_or(0) != 0,

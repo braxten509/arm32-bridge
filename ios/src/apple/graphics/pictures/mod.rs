@@ -14,6 +14,7 @@
 
 mod cache;
 pub mod encode;
+mod gpu_layers;
 mod layers;
 pub mod live;
 mod resolve;

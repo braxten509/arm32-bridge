@@ -16,17 +16,21 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::backend::{backend, PresentRequest, TextureSpec};
-use super::constants::{
-    PIXEL_FORMAT_BGRA8_UNORM, TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_USAGE_RENDER_TARGET, TEXTURE_USAGE_SHADER_READ,
-};
+use super::backend::{backend, PresentRequest};
+use super::constants::PIXEL_FORMAT_BGRA8_UNORM;
 use super::device::system_default_device;
 use super::handlers;
-use super::textures::{create_texture_with_spec, texture_info};
+use super::layer_frames::{self, CompositePresent};
+use super::layer_pool::{
+    self, acquire_pool_texture, invalidate_layer_pool, mark_slots_finishing, release_pool_slot, PoolRequest,
+};
+pub(crate) use super::layer_pool::{notify_surface_available, notify_surface_lost, wake_layer_waiters};
+use super::textures::texture_info;
 use super::{define_metal_class, define_usize_property};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Size;
 use crate::apple::graphics::layers;
+use crate::apple::services::small_classes;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
@@ -36,31 +40,18 @@ use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 const LAYER_INSTANCE_SIZE: usize = 8;
 const DEFAULT_MAX_DRAWABLES: usize = 3;
 
-struct MetalLayerPool {
-    width: usize,
-    height: usize,
-    pixel_format: usize,
-    framebuffer_only: bool,
-    textures: Vec<Id>,
-    next_index: usize,
-}
-
 struct DrawableState {
     texture: Id,
     layer: Id,
     drawable_id: usize,
     presented_time: f64,
     presented: bool,
+    slot_released: bool,
     presented_handlers: Vec<usize>,
 }
 
 static NEXT_DRAWABLE_ID: AtomicUsize = AtomicUsize::new(1);
-static LAYER_POOLS: OnceLock<Mutex<HashMap<Id, MetalLayerPool>>> = OnceLock::new();
 static DRAWABLES: OnceLock<Mutex<HashMap<Id, DrawableState>>> = OnceLock::new();
-
-fn layer_pools() -> &'static Mutex<HashMap<Id, MetalLayerPool>> {
-    LAYER_POOLS.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 fn drawables() -> &'static Mutex<HashMap<Id, DrawableState>> {
     DRAWABLES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -68,6 +59,8 @@ fn drawables() -> &'static Mutex<HashMap<Id, DrawableState>> {
 
 /// Registers `CAMetalLayer` and `CAMetalDrawable`.
 pub(super) fn register() {
+    runtime::on_object_finished(layer_frames::object_finished);
+    runtime::on_object_finished(layer_pool::object_finished);
     let layer = define_class("CAMetalLayer", "CALayer", LAYER_INSTANCE_SIZE);
     methods(
         layer,
@@ -122,25 +115,63 @@ pub(super) fn drawable_present_request(drawable: Id) -> Option<PresentRequest> {
         .get(&drawable)
         .map(|state| (state.texture, state.layer))?;
     let (texture_handle, spec) = texture_info(texture)?;
+    let transaction_id = if presents_with_transaction(layer) {
+        small_classes::current_transaction_id()
+    } else {
+        None
+    };
     Some(PresentRequest {
         texture_handle,
         width: spec.width,
         height: spec.height,
+        pixel_format: spec.pixel_format,
         layer,
+        transaction_id,
     })
 }
 
-/// Marks `drawable` as presented and has its `addPresentedHandler:` blocks called.
-pub(super) fn drawable_mark_presented(drawable: Id) {
-    let blocks = {
+/// Reports whether `layer` has `presentsWithTransaction` enabled.
+pub(super) fn presents_with_transaction(layer: Id) -> bool {
+    layer != 0 && layer_presents_with_transaction(layer, 0)
+}
+
+/// Marks drawables whose presenting command buffer is running its last piece, so a `nextDrawable`
+/// on another thread may wait for their places.
+pub(super) fn mark_drawables_finishing(drawable_ids: impl Iterator<Item = Id>) {
+    let finishing: Vec<(Id, Id)> = {
+        let guard = drawables().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        drawable_ids
+            .filter_map(|drawable| guard.get(&drawable))
+            .filter(|state| !state.presented && !state.slot_released)
+            .map(|state| (state.layer, state.texture))
+            .collect()
+    };
+    mark_slots_finishing(&finishing);
+}
+
+/// Marks `drawable` as presented (with `presentedTime = 0` when dropped) and calls its handlers once.
+pub(super) fn drawable_mark_presented(drawable: Id, shown: bool) {
+    let (blocks, slot_to_free) = {
         let mut guard = drawables().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(state) = guard.get_mut(&drawable) else {
             return;
         };
+        if state.presented {
+            return;
+        }
         state.presented = true;
-        state.presented_time = run_loop::media_time();
-        std::mem::take(&mut state.presented_handlers)
+        state.presented_time = if shown { run_loop::media_time() } else { 0.0 };
+        let slot = if !state.slot_released {
+            state.slot_released = true;
+            Some((state.layer, state.texture))
+        } else {
+            None
+        };
+        (std::mem::take(&mut state.presented_handlers), slot)
     };
+    if let Some((layer, texture)) = slot_to_free {
+        release_pool_slot(layer, texture);
+    }
     let when = handlers::When::Completed(backend().completion_mark());
     handlers::call_later(drawable, blocks, Vec::new(), when);
 }
@@ -180,17 +211,31 @@ pub(super) fn texture_for_drawable(drawable: Id) -> Id {
 define_property!(layer_device, layer_set_device, "metalDevice", id, 0);
 define_usize_property!(
     layer_pixel_format,
-    layer_set_pixel_format,
+    layer_set_pixel_format_raw,
     "pixelFormat",
     PIXEL_FORMAT_BGRA8_UNORM
 );
 define_property!(
     layer_framebuffer_only,
-    layer_set_framebuffer_only,
+    layer_set_framebuffer_only_raw,
     "framebufferOnly",
     bool,
     true
 );
+extern "C" fn layer_set_pixel_format(this: Id, selector: Sel, value: super::MetalUnsigned) {
+    let changed = layer_pixel_format(this, 0) != value;
+    layer_set_pixel_format_raw(this, selector, value);
+    if changed {
+        invalidate_layer_pool(this);
+    }
+}
+extern "C" fn layer_set_framebuffer_only(this: Id, selector: Sel, value: u8) {
+    let changed = layer_framebuffer_only(this, 0) != (value != 0);
+    layer_set_framebuffer_only_raw(this, selector, value);
+    if changed {
+        invalidate_layer_pool(this);
+    }
+}
 define_property!(
     layer_presents_with_transaction,
     layer_set_presents_with_transaction,
@@ -223,7 +268,12 @@ extern "C" fn layer_max_drawable_count(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn layer_set_max_drawable_count(this: Id, _: Sel, count: usize) {
-    property_set(this, "maximumDrawableCount", count.clamp(2, 3) as u64);
+    let clamped = count.clamp(2, 3);
+    let changed = layer_max_drawable_count(this, 0) != clamped;
+    property_set(this, "maximumDrawableCount", clamped as u64);
+    if changed {
+        invalidate_layer_pool(this);
+    }
 }
 
 extern "C" fn layer_drawable_size(this: Id, _: Sel) -> Size {
@@ -250,98 +300,75 @@ fn resolved_drawable_size(layer: Id) -> Size {
     }
 }
 
+/// The size in pixels of the drawables `layer` hands out now.
+pub(super) fn drawable_pixels(layer: Id) -> (usize, usize) {
+    let size = resolved_drawable_size(layer);
+    let pixels = |length: f64| (length.round() as usize).max(1);
+    (pixels(size.width), pixels(size.height))
+}
+
 extern "C" fn layer_set_drawable_size(this: Id, _: Sel, size: Size) {
+    let changed = property_get(this, "drawableSizeSet").is_none() || layer_drawable_size(this, 0) != size;
     property_set(this, "drawableWidth", size.width.to_bits());
     property_set(this, "drawableHeight", size.height.to_bits());
     property_set(this, "drawableSizeSet", 1);
+    if changed {
+        invalidate_layer_pool(this);
+    }
 }
 
 extern "C" fn layer_next_drawable(this: Id, _: Sel) -> Id {
-    let size = resolved_drawable_size(this);
-    let width = (size.width.round() as usize).max(1);
-    let height = (size.height.round() as usize).max(1);
-    let pixel_format = layer_pixel_format(this, 0);
-    let framebuffer_only = layer_framebuffer_only(this, 0);
-    let max_count = layer_max_drawable_count(this, 0).clamp(2, 3);
-    let device = {
+    let Some((texture, slot_released)) = acquire_pool_texture(this, || {
+        let (width, height) = drawable_pixels(this);
         let assigned = layer_device(this, 0);
-        if assigned != 0 {
-            assigned
-        } else {
-            system_default_device()
-        }
-    };
-
-    let mut old_textures = Vec::new();
-    let texture = {
-        let mut pools = layer_pools().lock().unwrap();
-        let pool = pools.entry(this).or_insert_with(|| MetalLayerPool {
-            width: 0,
-            height: 0,
-            pixel_format: 0,
-            framebuffer_only,
-            textures: Vec::new(),
-            next_index: 0,
-        });
-        if pool.width != width
-            || pool.height != height
-            || pool.pixel_format != pixel_format
-            || pool.framebuffer_only != framebuffer_only
-            || pool.textures.len() != max_count
-        {
-            old_textures = std::mem::take(&mut pool.textures);
-            pool.width = width;
-            pool.height = height;
-            pool.pixel_format = pixel_format;
-            pool.framebuffer_only = framebuffer_only;
-            pool.next_index = 0;
-            let usage = if framebuffer_only {
-                TEXTURE_USAGE_RENDER_TARGET
+        PoolRequest {
+            device: if assigned != 0 {
+                assigned
             } else {
-                TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SHADER_READ
-            };
-            for _ in 0..max_count {
-                let spec = TextureSpec {
-                    texture_type: TEXTURE_TYPE_TWO_DIMENSIONAL,
-                    pixel_format,
-                    width,
-                    height,
-                    usage,
-                    ..TextureSpec::default()
-                };
-                pool.textures
-                    .push(create_texture_with_spec(device, spec, framebuffer_only));
-            }
+                system_default_device()
+            },
+            width,
+            height,
+            pixel_format: layer_pixel_format(this, 0),
+            framebuffer_only: layer_framebuffer_only(this, 0),
+            max_count: layer_max_drawable_count(this, 0).clamp(2, 3),
+            allows_timeout: layer_allows_timeout(this, 0),
         }
-        let chosen = pool.textures[pool.next_index % pool.textures.len()];
-        pool.next_index = (pool.next_index + 1) % pool.textures.len();
-        counted::retain(chosen)
+    }) else {
+        return 0;
     };
-    for old in old_textures {
-        counted::release(old);
-    }
 
     let drawable = runtime::alloc_instance(runtime::class_named("CAMetalDrawable"));
     let id = NEXT_DRAWABLE_ID.fetch_add(1, Ordering::Relaxed);
-    drawables().lock().unwrap().insert(
-        drawable,
-        DrawableState {
-            texture,
-            layer: this,
-            drawable_id: id,
-            presented_time: 0.0,
-            presented: false,
-            presented_handlers: Vec::new(),
-        },
-    );
+    drawables()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            drawable,
+            DrawableState {
+                texture,
+                layer: this,
+                drawable_id: id,
+                presented_time: 0.0,
+                presented: false,
+                slot_released,
+                presented_handlers: Vec::new(),
+            },
+        );
     counted::track(drawable, free_drawable);
     counted::autorelease(drawable)
 }
 
 fn free_drawable(object: Id) {
     // Letting go of a game's blocks may end other pictures, so nothing stays locked meanwhile.
-    let gone = drawables().lock().unwrap().remove(&object);
+    let gone = drawables()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&object);
     if let Some(state) = gone {
+        if !state.slot_released {
+            release_pool_slot(state.layer, state.texture);
+        }
         counted::release(state.texture);
         for block in state.presented_handlers {
             block_release(block as *mut BlockHeader);
@@ -387,8 +414,14 @@ extern "C" fn drawable_presented_time(this: Id, _: Sel) -> f64 {
 
 extern "C" fn drawable_present(this: Id, _: Sel) {
     if let Some(request) = drawable_present_request(this) {
-        backend().present_texture(&request);
-        drawable_mark_presented(this);
+        if layer_frames::should_composite(request.layer) {
+            if let CompositePresent::Done(shown) = layer_frames::present_composited_metal(&request, this) {
+                drawable_mark_presented(this, shown);
+            }
+        } else {
+            let shown = backend().present_texture(&request);
+            drawable_mark_presented(this, shown);
+        }
     }
 }
 

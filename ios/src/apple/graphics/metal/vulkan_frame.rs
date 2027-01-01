@@ -12,13 +12,13 @@
 use ash::vk;
 
 use super::backend::{RenderAction, RenderAttachmentSpec, RenderPassSpec};
-use super::constants::{
-    LOAD_ACTION_DONT_CARE, STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE,
-    STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE,
-};
+use super::constants::{LOAD_ACTION_DONT_CARE, STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE};
 use super::gles_visibility::VisibilityTarget;
 use super::vulkan_backend::{said, State};
-use super::vulkan_joined::{carry, joined_format, Joined, JoinedKey, Side};
+use super::vulkan_joined::{
+    empty_joined_targets, fill_joined_targets, joined_format, resolve_split_plan, resolves_attachment, side_of, Joined,
+    JoinedKey,
+};
 use super::vulkan_passes::{aspects_of, ColorKey, DepthKey, PassKey};
 use super::vulkan_queries::Queries;
 use super::vulkan_states::{sample_info, sample_spots};
@@ -50,6 +50,8 @@ pub(super) struct Targets {
     deep: Option<Deep>,
     /// Depth and stencil come from two textures, which are drawn into as one picture.
     apart: Option<JoinedKey>,
+    /// Shared MSAA depth/stencil resolving into different targets or a mismatched format.
+    resolve_split: Option<(JoinedKey, usize)>,
     joined: Joined,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -67,14 +69,6 @@ fn lies_at(state: &State, target: &RenderAttachmentSpec) -> Option<(u64, u32, u3
         texture.base_level + target.level as u32,
         texture.base_layer + target.slice as u32,
     ))
-}
-
-fn side_of(target: &RenderAttachmentSpec) -> Side {
-    Side {
-        handle: target.texture_handle,
-        level: target.level,
-        slice: target.slice,
-    }
 }
 
 impl Targets {
@@ -154,6 +148,23 @@ impl Targets {
             layers,
             samples,
         });
+        let resolve_split = if apart.is_none() && samples > 1 {
+            deep.and_then(|deep_info| {
+                resolve_split_plan(
+                    state,
+                    pass,
+                    deep_info.format,
+                    deep_info.has_depth,
+                    deep_info.has_stencil,
+                    width,
+                    height,
+                    layers,
+                    samples,
+                )
+            })
+        } else {
+            None
+        };
         let features = &state.device.features;
         let placed = features.sample_locations
             && features.sample_location_counts & samples != 0
@@ -169,6 +180,7 @@ impl Targets {
             colors,
             deep,
             apart,
+            resolve_split,
             joined: Joined::default(),
             width,
             height,
@@ -223,12 +235,7 @@ impl Targets {
     }
 
     fn resolves(&self, target: &RenderAttachmentSpec) -> bool {
-        self.samples > 1
-            && target.resolve_handle.is_some()
-            && matches!(
-                target.store_action,
-                STORE_ACTION_MULTISAMPLE_RESOLVE | STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE
-            )
+        resolves_attachment(self.samples, target)
     }
 
     /// The pass of an instance; `first` keeps the game's load actions, `keep` stores everything.
@@ -263,7 +270,10 @@ impl Targets {
             } else {
                 (LOAD_ACTION_DONT_CARE, false)
             };
-            let other = stencil.is_some_and(|stencil| self.apart.is_some() && self.resolves(stencil));
+            let resolve_depth = deep.has_depth && self.resolves(main);
+            let resolve_stencil = stencil.is_some_and(|target| self.resolves(target));
+            let depth_resolve_filter = if deep.has_depth { main.resolve_filter } else { 0 };
+            let stencil_resolve_filter = stencil.map_or(0, |target| target.resolve_filter);
             let stencil = match stencil {
                 Some(target) => (load(target.load_action), stores(target.store_action)),
                 None if aspects.contains(vk::ImageAspectFlags::STENCIL) => unnamed,
@@ -275,7 +285,11 @@ impl Targets {
                 depth_store: depth.1,
                 stencil_load: stencil.0,
                 stencil_store: stencil.1,
-                resolve: self.resolves(main) || other,
+                resolve: resolve_depth || resolve_stencil,
+                resolve_depth,
+                resolve_stencil,
+                depth_resolve_filter,
+                stencil_resolve_filter,
             })
         });
         PassKey {
@@ -288,6 +302,7 @@ impl Targets {
 
     /// The textures the depth attachment shows, and the one its resolve goes to.
     fn deep_views(&self, first: usize) -> Option<DeepViews> {
+        let deep = self.deep?;
         let spec = self.depth_spec()?;
         if self.apart.is_some() {
             return Some(DeepViews {
@@ -295,80 +310,56 @@ impl Targets {
                 resolved: (self.joined.resolve != 0).then_some((self.joined.resolve, 0, first)),
             });
         }
+        let resolved = if self.resolve_split.is_some() {
+            (self.joined.resolve != 0).then_some((self.joined.resolve, 0, first))
+        } else {
+            let resolving_target = self
+                .pass
+                .depth_attachment
+                .as_ref()
+                .filter(|_| deep.has_depth)
+                .filter(|target| self.resolves(target))
+                .or_else(|| {
+                    self.pass
+                        .stencil_attachment
+                        .as_ref()
+                        .filter(|_| deep.has_stencil)
+                        .filter(|target| self.resolves(target))
+                });
+            resolving_target.and_then(|target| {
+                target
+                    .resolve_handle
+                    .map(|handle| (handle, target.resolve_level, target.resolve_slice + first))
+            })
+        };
         Some(DeepViews {
             drawn: (spec.texture_handle, spec.level, spec.slice + first),
-            resolved: spec
-                .resolve_handle
-                .map(|handle| (handle, spec.resolve_level, spec.resolve_slice + first)),
+            resolved,
         })
     }
 
     /// Fills the joined picture from the two textures, for the parts the pass loads.
     fn fill_joined(&mut self, state: &mut State) -> Result<(), String> {
-        let Some(key) = self.apart else {
-            return Ok(());
-        };
-        let depth = self.pass.depth_attachment.as_ref();
-        let stencil = self.pass.stencil_attachment.as_ref();
-        let resolving = [depth, stencil]
-            .into_iter()
-            .flatten()
-            .any(|target| self.resolves(target));
-        self.joined = state.joined(&key, resolving)?;
-        if self.samples > 1 {
-            return Ok(());
-        }
-        let joined = Side {
-            handle: self.joined.texture,
-            level: 0,
-            slice: 0,
-        };
-        for (target, is_stencil) in [(depth, false), (stencil, true)] {
-            if let Some(target) = target.filter(|target| target.load_action == LOAD_ACTION_LOAD) {
-                carry(state, side_of(target), joined, is_stencil, &key)?;
-            }
-        }
-        Ok(())
+        fill_joined_targets(
+            state,
+            &self.pass,
+            self.samples,
+            self.apart,
+            self.resolve_split,
+            &mut self.joined,
+        )
     }
 
     /// Writes what the pass stores of the joined picture back into the two textures.
     fn empty_joined(&self, state: &mut State) -> Result<(), String> {
-        let Some(key) = self.apart else {
-            return Ok(());
-        };
-        let targets = [
-            (self.pass.depth_attachment.as_ref(), false),
-            (self.pass.stencil_attachment.as_ref(), true),
-        ];
-        for (target, is_stencil) in targets {
-            let Some(target) = target else {
-                continue;
-            };
-            let kept = matches!(target.store_action, STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE)
-                || stores(target.store_action);
-            if kept && self.samples == 1 {
-                let joined = Side {
-                    handle: self.joined.texture,
-                    level: 0,
-                    slice: 0,
-                };
-                carry(state, joined, side_of(target), is_stencil, &key)?;
-            }
-            if let (true, Some(handle)) = (self.resolves(target), target.resolve_handle) {
-                let from = Side {
-                    handle: self.joined.resolve,
-                    level: 0,
-                    slice: 0,
-                };
-                let into = Side {
-                    handle,
-                    level: target.resolve_level,
-                    slice: target.resolve_slice,
-                };
-                carry(state, from, into, is_stencil, &key)?;
-            }
-        }
-        Ok(())
+        empty_joined_targets(
+            state,
+            &self.pass,
+            self.samples,
+            self.apart,
+            self.resolve_split,
+            self.joined,
+        )
     }
 }
 

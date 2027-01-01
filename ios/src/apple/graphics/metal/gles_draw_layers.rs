@@ -103,7 +103,11 @@ pub(super) fn set_first_vertex(pipeline: &CompiledRenderPipeline, first: i32) {
     }
 }
 
-/// Queries the bound framebuffer's active hardware MSAA sample positions, flipping Y to Metal's top-left origin.
+/// Queries the bound framebuffer's active hardware MSAA sample positions in Metal's top-left pixel space.
+///
+/// Because `rewrite_vertex_y_flip` negates `gl_Position.y`, GL window Y (`gl_FragCoord.y`) increases
+/// downward just like Metal's pixel Y, so `glGetMultisamplefv(GL_SAMPLE_POSITION)` already matches
+/// Metal's `[0, 1]` top-left sample coordinates without flipping Y again.
 pub(super) fn read_sample_positions(state: &GlesState) -> [[f32; 4]; 16] {
     let mut positions = [[0.5f32, 0.5, 0.0, 0.0]; 16];
     let mut samples = 0i32;
@@ -118,7 +122,7 @@ pub(super) fn read_sample_positions(state: &GlesState) -> [[f32; 4]; 16] {
     for (index, slot) in positions.iter_mut().take(count).enumerate() {
         let mut position = [0.5f32, 0.5];
         unsafe { get_multisample(GL_SAMPLE_POSITION, index as u32, position.as_mut_ptr()) };
-        *slot = [position[0], 1.0 - position[1], 0.0, 0.0];
+        *slot = [position[0], position[1], 0.0, 0.0];
     }
     positions
 }

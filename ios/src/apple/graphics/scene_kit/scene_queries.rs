@@ -26,6 +26,8 @@ const DEFAULT_CAMERA_Z: f32 = 5.0;
 #[derive(Clone, Copy)]
 pub struct CameraMatrices {
     pub eye: ScnVector3,
+    pub view: ScnMatrix4,
+    pub projection: ScnMatrix4,
     pub view_projection: ScnMatrix4,
     /// The camera's own directions in the world.
     pub right: ScnVector3,
@@ -59,6 +61,8 @@ pub fn resolve_camera_matrices(root_node: Id, point_of_view: Id, width: f32, hei
         |x: f32, y: f32| vector3_normalize(matrix4_transform_direction(camera_world, ScnVector3 { x, y, z: 0.0 }));
     CameraMatrices {
         eye,
+        view,
+        projection,
         view_projection,
         right: direction(1.0, 0.0),
         up: direction(0.0, 1.0),

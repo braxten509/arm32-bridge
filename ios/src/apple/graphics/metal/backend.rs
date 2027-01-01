@@ -246,6 +246,7 @@ pub(super) struct RenderAttachmentSpec {
     pub resolve_handle: Option<u64>,
     pub resolve_level: usize,
     pub resolve_slice: usize,
+    pub resolve_filter: usize,
     pub load_action: usize,
     pub store_action: usize,
     pub clear_color: MetalClearColor,
@@ -263,6 +264,7 @@ impl Default for RenderAttachmentSpec {
             resolve_handle: None,
             resolve_level: 0,
             resolve_slice: 0,
+            resolve_filter: 0,
             load_action: LOAD_ACTION_DONT_CARE,
             store_action: STORE_ACTION_DONT_CARE,
             clear_color: MetalClearColor::default(),
@@ -542,7 +544,10 @@ pub(super) struct PresentRequest {
     pub texture_handle: u64,
     pub width: usize,
     pub height: usize,
+    pub pixel_format: usize,
     pub layer: Id,
+    /// Open `CATransaction` captured on the submitting thread when `presentsWithTransaction` is enabled.
+    pub transaction_id: Option<u64>,
 }
 
 /// Abstract GPU execution backend consumed by the Metal Objective-C layer.
@@ -591,7 +596,7 @@ pub(super) trait MetalBackend: Send + Sync {
         output: &mut [u8],
         bytes_per_row: usize,
         bytes_per_image: usize,
-    );
+    ) -> bool;
     fn destroy_texture(&self, handle: u64);
 
     fn create_sampler(&self, spec: &SamplerSpec) -> u64;
@@ -610,8 +615,8 @@ pub(super) trait MetalBackend: Send + Sync {
         None
     }
 
-    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String>;
-    fn present_texture(&self, request: &PresentRequest);
+    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<Vec<bool>, String>;
+    fn present_texture(&self, request: &PresentRequest) -> bool;
     /// Returns once the chip has finished everything it was given.
     fn wait_until_done(&self);
 

@@ -12,7 +12,7 @@ use std::sync::PoisonError;
 
 use super::backend::{own_backend, MetalBackend, PresentRequest, TextureSpec};
 use super::vulkan_backend::{complain, VulkanBackend};
-use super::vulkan_present_android::Shared;
+use super::vulkan_present_android::{ShareOutcome, Shared};
 use super::vulkan_transfer::{self, Part, Rows};
 use super::{texture_spec_2d, MetalRegion};
 use crate::apple::graphics::eagl::ReplayOutcome;
@@ -25,13 +25,19 @@ pub(super) struct Presenter {
     pub(super) shared: Shared,
 }
 
-pub(super) fn present(backend: &VulkanBackend, request: &PresentRequest) {
+pub(super) fn present(backend: &VulkanBackend, request: &PresentRequest) -> bool {
     let mut presenter = backend.presenter.lock().unwrap_or_else(PoisonError::into_inner);
-    if presenter.shared.present(backend, request) {
-        return;
+    match presenter.shared.present(backend, request) {
+        ShareOutcome::Shown => return true,
+        ShareOutcome::Dropped => return false,
+        ShareOutcome::Unavailable => {}
     }
-    if let Err(message) = through_memory(backend, &mut presenter, request) {
-        complain("a frame was not shown", &message);
+    match through_memory(backend, &mut presenter, request) {
+        Ok(shown) => shown,
+        Err(message) => {
+            complain("a frame was not shown", &message);
+            false
+        }
     }
 }
 
@@ -48,11 +54,15 @@ pub(super) fn replay_last_frame(backend: &VulkanBackend, expected_generation: u6
     }
 }
 
-fn through_memory(backend: &VulkanBackend, presenter: &mut Presenter, request: &PresentRequest) -> Result<(), String> {
+fn through_memory(
+    backend: &VulkanBackend,
+    presenter: &mut Presenter,
+    request: &PresentRequest,
+) -> Result<bool, String> {
     let (spec, pixels) = {
         let mut state = backend.state();
         let Some(texture) = state.textures.get(&request.texture_handle) else {
-            return Ok(());
+            return Ok(false);
         };
         let spec = texture_spec_2d(texture.spec.pixel_format, texture.spec.width, texture.spec.height);
         let mut region = MetalRegion::default();
@@ -92,9 +102,9 @@ fn through_memory(backend: &VulkanBackend, presenter: &mut Presenter, request: &
     region.size.depth = 1;
     let row_bytes = pixels.len() / spec.height.max(1);
     gles.upload_texture(handle, &spec, region, 0, 0, &pixels, row_bytes, pixels.len());
-    gles.present_texture(&PresentRequest {
+    let shown = gles.present_texture(&PresentRequest {
         texture_handle: handle,
         ..*request
     });
-    Ok(())
+    Ok(shown)
 }

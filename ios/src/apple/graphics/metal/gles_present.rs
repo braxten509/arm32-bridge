@@ -56,30 +56,34 @@ void main() {\n\
 }\n";
 
 /// Presents a `CAMetalDrawable` texture to the Android EGL window or headless PC PNG dump.
-pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentRequest) {
+///
+/// Returns `true` when the frame was actually shown (or saved headlessly) and `false` when dropped.
+pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentRequest) -> bool {
     state.sync_writes(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     let Some(frame) = eagl::begin_metal_frame(request.layer) else {
-        return;
+        return false;
     };
     let Some((gl_name, srgb)) = state
         .textures
         .get(&request.texture_handle)
         .map(|texture| (texture.gl_name, texture.srgb))
     else {
-        return;
+        return false;
     };
     let width = request.width.max(1) as i32;
     let height = request.height.max(1) as i32;
     let turn = eagl::turn_for_picture(eagl::layer_turn(request.layer), (width, height));
     let lease = eagl::window_for_present();
     let window = lease.as_ref().map_or(0, |lease| lease.surface);
+    let mut shown = false;
 
     if window != 0 {
         let attempt = draw_texture_to_window(state, gl_name, srgb, width, height, turn, window);
         if attempt.outcome() == ReplayOutcome::Replayed {
+            shown = true;
             state.last_presented = Some(*request);
             if let Some(lease) = lease.as_ref() {
-                eagl::record_metal_present(lease);
+                eagl::record_metal_present(lease, request.layer, (request.width, request.height));
             }
         }
     } else if !state.egl.has_window {
@@ -95,9 +99,13 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
             eagl::save_top_down_frame_if_asked(frame, width, height, turn);
             opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
         }
+        shown = true;
     }
     drop(lease);
-    eagl::finish_metal_frame(frame, width, height);
+    if shown {
+        eagl::finish_metal_frame(frame, width, height);
+    }
+    shown
 }
 
 /// Re-presents a previously presented `CAMetalDrawable` texture onto a replacement or resized window.

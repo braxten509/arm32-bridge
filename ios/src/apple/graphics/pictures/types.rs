@@ -18,6 +18,7 @@ use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, Transform3D, IDENTITY, IDENTITY_3D};
 use crate::apple::graphics::layers::{self, Effects, BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT};
+use crate::apple::graphics::metal::HeldLayerFrame;
 use crate::apple_objects::runtime::Id;
 
 /// Starts a group of pictures drawn together (see `Group`).
@@ -257,8 +258,12 @@ pub struct Node {
     /// It shows the GL picture, which is drawn under every UIKit picture:
     /// what is behind it is covered.
     pub gl: bool,
-    /// Its `CAEAGLLayer`, when `gl` (whose frames the GL picture may hold).
+    /// Its `CAEAGLLayer` or `CAMetalLayer`, when `gl`.
     pub gl_layer: Id,
+    /// Whether this GPU layer is opaque (`opaque` on layer or backing view).
+    pub gl_opaque: bool,
+    /// Latest composited frame when this GPU layer draws in true order instead of the bottom window.
+    pub(crate) gl_frame: Option<HeldLayerFrame>,
     /// Its background colour (straight red, green, blue, alpha).
     pub background: Option<[f64; 4]>,
     /// It clips what it holds to its bounds (`clipsToBounds`, `masksToBounds`).

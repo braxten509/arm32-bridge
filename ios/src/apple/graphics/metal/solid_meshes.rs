@@ -26,6 +26,7 @@ use super::constants::{
     STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL, WINDING_CLOCKWISE,
 };
 use super::lamp_pictures::{lamp_pass, numbers_of, pictures_for, readable, LampView};
+use super::solid_custom::{bind_custom_resources, modified_pipeline, record_program_draw, CustomDraw};
 use super::solid_shaders::{shaders_for, Looks};
 use super::MetalClearColor;
 use crate::apple::graphics::metal_shaders::{compile_msl, ShaderLibrary, TranslatedFunction};
@@ -145,6 +146,8 @@ pub(crate) struct SolidDraw {
     pub(crate) mirrored: bool,
     /// Whether fully clear places must leave no depth.
     pub(crate) has_holes: bool,
+    /// Optional custom `SCNProgram` or shader-modifier pipeline and bindings.
+    pub(crate) custom: Option<CustomDraw>,
 }
 
 /// One frame of a scene.
@@ -252,7 +255,7 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
         }
         let pass = pass_of(frame, target, smoothed.as_ref(), &depth);
         commands.push(RecordedCommand::RenderPass { pass, actions });
-        own_backend().execute_commands(&commands, &[])
+        own_backend().execute_commands(&commands, &[]).map(|_| ())
     });
     own_backend().destroy_buffer(buffer);
     if let Err(problem) = &done {
@@ -341,6 +344,11 @@ fn record(
     look_for_colors: BoundBuffer,
     actions: &mut Vec<RenderAction>,
 ) -> Result<(), String> {
+    if let Some(custom) = &draw.custom {
+        if let Some(program_pipeline) = custom.program_pipeline {
+            return record_program_draw(draw, custom, program_pipeline, actions);
+        }
+    }
     let (picture, sampler) = match &draw.covering {
         Some(covering) => (covering.picture.handle(), sampler_of(covering)),
         None => (white()?, plain_sampler()),
@@ -360,16 +368,29 @@ fn record(
                      writes_depth: bool,
                      actions: &mut Vec<RenderAction>|
      -> Result<(), String> {
+        let looks = Looks {
+            has_holes: draw.has_holes,
+            has_layers: draw.layers.is_some(),
+            lamps,
+            channel_mask,
+        };
+        let pipeline = match draw
+            .custom
+            .as_ref()
+            .and_then(|custom| custom.modifiers.as_ref())
+            .filter(|modifiers| !modifiers.is_empty())
+        {
+            Some(modifiers) => match modified_pipeline(mixing, looks, modifiers) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    crate::log!("SceneKit: shader modifier compile failed, using standard shader: {error}");
+                    pipeline_of(mixing, looks)?
+                }
+            },
+            None => pipeline_of(mixing, looks)?,
+        };
         actions.extend([
-            RenderAction::SetPipeline(pipeline_of(
-                mixing,
-                Looks {
-                    has_holes: draw.has_holes,
-                    has_layers: draw.layers.is_some(),
-                    lamps,
-                    channel_mask,
-                },
-            )?),
+            RenderAction::SetPipeline(pipeline),
             RenderAction::SetDepthStencil(DepthStencilSpec {
                 depth_compare: compare,
                 depth_write_enabled: writes_depth,
@@ -402,21 +423,24 @@ fn record(
                 index: 0,
                 handle: sampler,
             },
-            RenderAction::DrawIndexedPrimitives {
-                primitive_type: match draw.shape {
-                    Shape::Triangles => PRIMITIVE_TRIANGLE,
-                    Shape::Lines => PRIMITIVE_LINE,
-                    Shape::Points => PRIMITIVE_POINT,
-                },
-                index_count: draw.part.len(),
-                index_type: INDEX_TYPE_UINT32,
-                index_buffer_handle: draw.mesh.order,
-                index_buffer_offset: draw.part.start * NUMBER_BYTES,
-                instance_count: 1,
-                base_vertex: 0,
-                base_instance: 0,
-            },
         ]);
+        if let Some(custom) = &draw.custom {
+            bind_custom_resources(custom, actions)?;
+        }
+        actions.push(RenderAction::DrawIndexedPrimitives {
+            primitive_type: match draw.shape {
+                Shape::Triangles => PRIMITIVE_TRIANGLE,
+                Shape::Lines => PRIMITIVE_LINE,
+                Shape::Points => PRIMITIVE_POINT,
+            },
+            index_count: draw.part.len(),
+            index_type: INDEX_TYPE_UINT32,
+            index_buffer_handle: draw.mesh.order,
+            index_buffer_offset: draw.part.start * NUMBER_BYTES,
+            instance_count: 1,
+            base_vertex: 0,
+            base_instance: 0,
+        });
         Ok(())
     };
     if draw.mixing == SolidMixing::ChannelAlpha {
@@ -432,7 +456,7 @@ fn record(
 
 // ----- Pipelines and samplers, kept for good -----
 
-fn white() -> Result<u64, String> {
+pub(super) fn white() -> Result<u64, String> {
     static WHITE: OnceLock<Option<ChipPicture>> = OnceLock::new();
     WHITE
         .get_or_init(white_picture)
@@ -441,11 +465,11 @@ fn white() -> Result<u64, String> {
         .ok_or_else(|| "no picture could be made".into())
 }
 
-fn plain_sampler() -> u64 {
+pub(super) fn plain_sampler() -> u64 {
     sampler([SAMPLER_ADDRESS_CLAMP_TO_EDGE; 2], false, false, true)
 }
 
-fn sampler_of(covering: &Covering) -> u64 {
+pub(super) fn sampler_of(covering: &Covering) -> u64 {
     let picture = &covering.picture;
     sampler(
         covering.beyond,
@@ -456,7 +480,7 @@ fn sampler_of(covering: &Covering) -> u64 {
 }
 
 /// `is_solid` pictures have solid black beyond a border, other ones nothing.
-fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool, is_solid: bool) -> u64 {
+pub(super) fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool, is_solid: bool) -> u64 {
     type Known = HashMap<([usize; 2], bool, bool, bool), u64>;
     static SAMPLERS: Mutex<Option<Known>> = Mutex::new(None);
     let mut samplers = SAMPLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -499,7 +523,7 @@ fn pipeline_of(mixing: SolidMixing, looks: Looks) -> Result<u64, String> {
     cell.get_or_init(|| make_pipeline(mixing, looks)).clone()
 }
 
-fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
+pub(super) fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
     let over = ColorAttachmentBlend {
         blending_enabled: true,
         source_rgb_factor: BLEND_FACTOR_ONE,

@@ -10,6 +10,7 @@
 use ash::vk;
 
 use super::constants::pixel_format_info;
+use super::transfer_layout::TransferLayout;
 use super::vulkan_backend::State;
 use super::vulkan_formats::{open_packed, Opening, Stored};
 use super::vulkan_textures::TEXTURE_TYPE_THREE_DIMENSIONAL;
@@ -116,46 +117,53 @@ pub(super) struct Layout {
     pub(super) row_bytes: usize,
     pub(super) rows: usize,
     pub(super) images: usize,
-    pub(super) row_stride: usize,
-    pub(super) image_stride: usize,
+    shared: TransferLayout,
 }
 
 impl Layout {
     pub(super) fn new(pixel_format: usize, part: Part, given: Rows) -> Self {
-        let format = pixel_format_info(pixel_format);
-        let size = part.region.size;
-        let row_bytes = size.width.div_ceil(format.block_width) * format.bytes_per_block;
-        let rows = size.height.div_ceil(format.block_height);
-        let row_stride = if given.bytes_per_row > 0 {
-            given.bytes_per_row
-        } else {
-            row_bytes
-        };
-        let image_stride = if given.bytes_per_image > 0 {
-            given.bytes_per_image
-        } else {
-            row_stride.saturating_mul(rows)
-        };
+        let shared = TransferLayout::new(
+            pixel_format,
+            part.region.size,
+            given.bytes_per_row,
+            given.bytes_per_image,
+        );
         Self {
-            row_bytes,
-            rows,
-            images: size.depth.max(1),
-            row_stride,
-            image_stride,
+            row_bytes: shared.row_bytes,
+            rows: shared.rows,
+            images: shared.images,
+            shared,
         }
+    }
+
+    pub(super) fn checked(pixel_format: usize, part: Part, given: Rows) -> Result<Self, String> {
+        let shared = TransferLayout::checked(
+            pixel_format,
+            part.region.size,
+            given.bytes_per_row,
+            given.bytes_per_image,
+        )
+        .ok_or_else(|| "Vulkan: invalid buffer-texture copy stride or size".to_string())?;
+        Ok(Self {
+            row_bytes: shared.row_bytes,
+            rows: shared.rows,
+            images: shared.images,
+            shared,
+        })
     }
 
     pub(super) fn tight_bytes(&self) -> usize {
         self.row_bytes * self.rows * self.images
     }
 
-    /// Where a row starts in the game's memory, by its number among all rows.
+    pub(super) fn span_bytes(&self) -> Result<usize, String> {
+        self.shared
+            .span_bytes()
+            .ok_or_else(|| "Vulkan: copy span exceeds slice limit".to_string())
+    }
+
     pub(super) fn start_of(&self, row: usize) -> usize {
-        let image = row / self.rows.max(1);
-        let within = row % self.rows.max(1);
-        image
-            .saturating_mul(self.image_stride)
-            .saturating_add(within.saturating_mul(self.row_stride))
+        self.shared.start_of(row)
     }
 }
 
@@ -163,7 +171,7 @@ impl Layout {
 fn gather(bytes: &[u8], layout: &Layout) -> Vec<u8> {
     let mut tight = vec![0u8; layout.tight_bytes()];
     for (row, into) in tight.chunks_exact_mut(layout.row_bytes.max(1)).enumerate() {
-        let from = bytes.get(layout.start_of(row)..).unwrap_or_default();
+        let from = bytes.get(layout.shared.start_of(row)..).unwrap_or_default();
         let length = from.len().min(into.len());
         into[..length].copy_from_slice(&from[..length]);
     }
@@ -172,7 +180,7 @@ fn gather(bytes: &[u8], layout: &Layout) -> Vec<u8> {
 
 pub(super) fn scatter(tight: &[u8], output: &mut [u8], layout: &Layout) {
     for (row, from) in tight.chunks_exact(layout.row_bytes.max(1)).enumerate() {
-        let Some(into) = output.get_mut(layout.start_of(row)..) else {
+        let Some(into) = output.get_mut(layout.shared.start_of(row)..) else {
             break;
         };
         let length = into.len().min(from.len());

@@ -48,6 +48,7 @@ const MAX_RENDER_DIMENSION: usize = 1024;
 
 /// Inputs configuring one software 3D render pass.
 pub struct RenderOptions {
+    pub renderer: Id,
     pub root_node: Id,
     pub point_of_view: Id,
     pub background_property: Id,
@@ -56,12 +57,16 @@ pub struct RenderOptions {
     pub fallback_clear_color: [f32; 4],
     pub auto_default_lighting: bool,
     pub fog: FogSettings,
+    pub time: f64,
+    pub technique: Id,
     pub width: usize,
     pub height: usize,
 }
 
 /// One node's geometry and how it stands in the world.
 pub(super) struct DrawItem {
+    pub(super) node_id: Id,
+    pub(super) geometry_id: Id,
     pub(super) mesh: Arc<DecodedMesh>,
     /// At least one; the parts of the mesh take turns with them.
     pub(super) materials: Vec<ResolvedMaterial>,
@@ -91,6 +96,8 @@ impl DrawItem {
 #[derive(Default)]
 pub(super) struct SceneItems {
     pub(super) eye: ScnVector3,
+    pub(super) view: ScnMatrix4,
+    pub(super) projection: ScnMatrix4,
     pub(super) view_projection: ScnMatrix4,
     pub(super) lights: Vec<ResolvedLight>,
     pub(super) draws: Vec<DrawItem>,
@@ -192,6 +199,8 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
 
     SceneItems {
         eye: camera.eye,
+        view: camera.view,
+        projection: camera.projection,
         view_projection: camera.view_projection,
         lights,
         draws,
@@ -201,6 +210,8 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
 
 fn sky_item(sky: Sky) -> (DrawItem, ScnMatrix4) {
     let item = DrawItem {
+        node_id: 0,
+        geometry_id: 0,
         mesh: sky.mesh,
         materials: sky.materials,
         world_matrix: MATRIX4_IDENTITY,
@@ -260,6 +271,8 @@ fn lamp_at(eye: ScnVector3) -> ResolvedLight {
 fn item_of(cloud: Cloud, eye: ScnVector3) -> DrawItem {
     let away = vector3_sub(cloud.middle, eye);
     DrawItem {
+        node_id: 0,
+        geometry_id: 0,
         mesh: cloud.mesh,
         materials: vec![cloud.material],
         world_matrix: MATRIX4_IDENTITY,
@@ -323,6 +336,8 @@ fn gather_scene_items(root_node: Id, camera: &CameraMatrices) -> (Vec<ResolvedLi
             let (mesh, elsewhere) = mesh_now(node, state.geometry, world_matrix, camera.eye);
             let world_matrix = elsewhere.unwrap_or(world_matrix);
             draws.push(DrawItem {
+                node_id: node,
+                geometry_id: state.geometry,
                 mesh,
                 materials,
                 world_matrix,

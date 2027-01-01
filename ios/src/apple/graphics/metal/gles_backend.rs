@@ -8,7 +8,8 @@
 //! `std::sync::Mutex`.
 //!
 //! Main parts, in order: shader constants, compiled pipeline and `GlesState` types,
-//! `GlesBackend` implementing `MetalBackend`, and shader compile/link helpers.
+//! `GlesBackend` implementing `MetalBackend`, and shader compile/link helpers. `super::gles_setup` makes and
+//! destroys the state.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,13 +18,14 @@ use super::backend::{
     ColorAttachmentBlend, ComputePipelineSpec, MetalBackend, PresentRequest, RecordedCommand, RenderPipelineSpec,
     SamplerSpec, TextureSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
-use super::gles_compile_pool::{driver_takes_several_threads, CompileInfo, CompilePool};
+use super::gles_compile_pool::{CompileInfo, CompilePool};
 use super::gles_compute::{
     CompiledComputePipeline, ComputeLimits, GL_BUFFER_UPDATE_BARRIER_BIT, GL_FRAMEBUFFER_BARRIER_BIT,
     GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT,
 };
 use super::gles_context::EglContextGuard;
 use super::gles_corners::TurnedDraws;
+use super::gles_depth_resolve::DepthResolvers;
 use super::gles_framebuffers::{delete_texture, Framebuffers};
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
@@ -33,22 +35,20 @@ use super::gles_samplers::{PixelFlag, Samplers};
 use super::gles_shaders::UnitLimits;
 use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
-    glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glGenBuffers, EGL_CONTEXT_CLIENT_VERSION,
-    EGL_HEIGHT, EGL_NONE, EGL_WIDTH, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW, GL_MAJOR_VERSION,
-    GL_MAP_READ_BIT, GL_MINOR_VERSION, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+    glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glGenBuffers, GL_ARRAY_BUFFER,
+    GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW, GL_MAP_READ_BIT,
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, upload_texture_with_current_context};
 use super::gles_uniforms::UniformStream;
-use super::gles_views::{add_mirror, add_shared, make_view, refresh, written, ViewPlace, Views};
-use super::gles_visibility::Visibility;
-use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
-use crate::apple::graphics::eagl::{
-    self, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetError, SharedEgl,
+use super::gles_views::{
+    add_mirror, add_shared, keep_compressed_blocks, make_view, refresh, written, ViewPlace, Views,
 };
+use super::gles_visibility::Visibility;
+use super::transfer_layout::CompressedBlocks;
+use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
+use crate::apple::graphics::eagl::{self, SharedEgl};
 use crate::apple::graphics::metal_shaders::{HeldResource, SamplerChoice, ShaderStage};
 use crate::apple::graphics::opengl::{self, Enum};
-
-const DEFAULT_UBO_ALIGNMENT: usize = 256;
 
 /// Cached GLES 3 UBO/SSBO binding for one Metal stage buffer slot.
 pub(super) struct BoundBlockInfo {
@@ -106,6 +106,8 @@ pub(super) struct CompiledRenderPipeline {
     pub clip_planes: u32,
     /// For shaders that write textures, whose pixel formats their source has to name.
     pub images: Option<RenderImages>,
+    /// Original pipeline specification kept for lazy counting-visibility shader variants.
+    pub counting_spec: Option<Box<RenderPipelineSpec>>,
 }
 
 /// Metadata stored per backend GLES 3 texture object.
@@ -159,6 +161,8 @@ pub(super) struct GlesState {
     pub pending_barrier_bits: u32,
     pub number_reader: NumberReader,
     pub depth_pairs: DepthPairs,
+    pub depth_resolvers: DepthResolvers,
+    pub compressed_blocks: CompressedBlocks,
     pub turned_draws: TurnedDraws,
     pub held_copies: HeldCopies,
     pub views: Views,
@@ -173,125 +177,6 @@ pub(super) struct GlesState {
     pub present_vao: u32,
     /// Metadata of the last presented drawable texture, reused on surface replacement without copying.
     pub last_presented: Option<PresentRequest>,
-}
-
-impl GlesState {
-    fn initialize() -> Self {
-        let egl = eagl::shared_egl();
-        let attributes = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
-        let context = unsafe { eglCreateContext(egl.display, egl.config, 0, attributes.as_ptr()) };
-        if context == 0 {
-            crate::log!("Metal: failed to create EGL ES 3 context (error {:#x})", unsafe {
-                eglGetError()
-            });
-        }
-        let pbuffer = if !egl.surfaceless && context != 0 {
-            unsafe {
-                eglCreatePbufferSurface(
-                    egl.display,
-                    egl.config,
-                    [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE].as_ptr(),
-                )
-            }
-        } else {
-            0
-        };
-        let mut state = Self {
-            egl,
-            context,
-            pbuffer,
-            gles_major: 3,
-            gles_minor: 0,
-            ubo_alignment: DEFAULT_UBO_ALIGNMENT,
-            next_handle: 1,
-            buffers: HashMap::new(),
-            textures: HashMap::new(),
-            samplers: Samplers::default(),
-            render_pipelines: HashMap::new(),
-            compute_pipelines: HashMap::new(),
-            framebuffers: Framebuffers::default(),
-            read_fbo: 0,
-            draw_fbo: 0,
-            draw_vao: 0,
-            draw_abilities: DrawAbilities::default(),
-            compute_limits: ComputeLimits::default(),
-            unit_limits: UnitLimits::default(),
-            threaded_driver: false,
-            pending_barrier_bits: 0,
-            number_reader: NumberReader::default(),
-            depth_pairs: DepthPairs::default(),
-            turned_draws: TurnedDraws::default(),
-            held_copies: HeldCopies::default(),
-            views: Views::default(),
-            visibility: Visibility::default(),
-            scratch_ubos: Vec::new(),
-            uniform_stream: UniformStream::default(),
-            scratch_vbos: Vec::new(),
-            present_program: 0,
-            present_turn_uniform: -1,
-            present_sampler_uniform: -1,
-            present_encode_uniform: -1,
-            present_vao: 0,
-            last_presented: None,
-        };
-        if let Some(_guard) = EglContextGuard::enter(&state) {
-            unsafe {
-                let (mut major, mut minor, mut align) = (3, 0, DEFAULT_UBO_ALIGNMENT as i32);
-                opengl::glGetIntegerv(GL_MAJOR_VERSION, &mut major);
-                opengl::glGetIntegerv(GL_MINOR_VERSION, &mut minor);
-                opengl::glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &mut align);
-                state.gles_major = major;
-                state.gles_minor = minor;
-                state.ubo_alignment = align.max(1) as usize;
-                opengl::glGenFramebuffers(1, &mut state.read_fbo);
-                opengl::glGenFramebuffers(1, &mut state.draw_fbo);
-                opengl::glGenVertexArrays(1, &mut state.draw_vao);
-            }
-            state.draw_abilities = DrawAbilities::find((state.gles_major, state.gles_minor));
-            state.unit_limits = UnitLimits::read((state.gles_major, state.gles_minor));
-            state.threaded_driver = driver_takes_several_threads();
-            if (state.gles_major, state.gles_minor) >= (3, 1) {
-                state.compute_limits = ComputeLimits::read();
-            }
-            crate::log!(
-                "Metal: GLES {}.{} backend ready (UBO alignment {} bytes, textures {}/{}/{}/{} combined, images {})",
-                state.gles_major,
-                state.gles_minor,
-                state.ubo_alignment,
-                state.unit_limits.vertex_textures,
-                state.unit_limits.fragment_textures,
-                state.unit_limits.compute_textures,
-                state.unit_limits.combined_textures,
-                state.unit_limits.image_units
-            );
-        }
-        state
-    }
-
-    pub(super) fn alloc_handle(&mut self) -> u64 {
-        let handle = self.next_handle;
-        self.next_handle += 1;
-        handle
-    }
-
-    pub(super) fn offscreen_surface(&self) -> usize {
-        if self.egl.surfaceless {
-            0
-        } else {
-            self.pbuffer
-        }
-    }
-}
-
-impl Drop for GlesState {
-    fn drop(&mut self) {
-        if self.context != 0 {
-            unsafe { eglDestroyContext(self.egl.display, self.context) };
-        }
-        if self.pbuffer != 0 {
-            unsafe { eglDestroySurface(self.egl.display, self.pbuffer) };
-        }
-    }
 }
 
 /// Process-wide OpenGL ES 3 Metal backend with shared compile contexts and one drawing state mutex.
@@ -527,6 +412,17 @@ impl MetalBackend for GlesBackend {
                 bytes_per_row,
                 bytes_per_image,
             );
+            keep_compressed_blocks(
+                state,
+                handle,
+                spec,
+                region,
+                level,
+                slice,
+                bytes,
+                bytes_per_row,
+                bytes_per_image,
+            );
             written(state, handle);
         });
     }
@@ -540,17 +436,27 @@ impl MetalBackend for GlesBackend {
         slice: usize,
         output: &mut [u8],
         bytes_per_row: usize,
-        _bytes_per_image: usize,
-    ) {
+        bytes_per_image: usize,
+    ) -> bool {
         self.with_state(|state| {
-            if let Some(_guard) = EglContextGuard::enter(state) {
-                state.sync_writes(
-                    GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT,
-                );
-                refresh(state, handle);
-                read_texture(state, handle, spec, region, level, slice, output, bytes_per_row);
-            }
-        });
+            let Some(_guard) = EglContextGuard::enter(state) else {
+                return false;
+            };
+            state
+                .sync_writes(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+            refresh(state, handle);
+            read_texture(
+                state,
+                handle,
+                spec,
+                region,
+                level,
+                slice,
+                output,
+                bytes_per_row,
+                bytes_per_image,
+            )
+        })
     }
 
     fn destroy_texture(&self, handle: u64) {
@@ -565,6 +471,7 @@ impl MetalBackend for GlesBackend {
             if guard.is_some() {
                 give_back_stencils(state, handle);
             }
+            state.compressed_blocks.forget(handle);
             if let Some(texture) = state.textures.remove(&handle) {
                 if guard.is_some() {
                     state.views.forget(handle);
@@ -601,6 +508,7 @@ impl MetalBackend for GlesBackend {
         self.with_state(|state| {
             if let Some(pipeline) = state.render_pipelines.remove(&handle) {
                 if let Some(_guard) = EglContextGuard::enter(state) {
+                    state.visibility.forget_pipeline(handle);
                     if pipeline.program != 0 {
                         unsafe { glDeleteProgram(pipeline.program) };
                     }
@@ -642,7 +550,7 @@ impl MetalBackend for GlesBackend {
         });
     }
 
-    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {
+    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<Vec<bool>, String> {
         self.with_state(|state| {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return Err("Metal EGL context unavailable".to_string());
@@ -658,18 +566,21 @@ impl MetalBackend for GlesBackend {
                     RecordedCommand::Processor(_) => {}
                 }
             }
-            for request in presents {
-                gles_present::present_drawable_texture(state, request);
-            }
-            Ok(())
+            let shown = presents
+                .iter()
+                .map(|request| gles_present::present_drawable_texture(state, request))
+                .collect();
+            Ok(shown)
         })
     }
 
-    fn present_texture(&self, request: &PresentRequest) {
+    fn present_texture(&self, request: &PresentRequest) -> bool {
         self.with_state(|state| {
             if let Some(_guard) = EglContextGuard::enter(state) {
-                gles_present::present_drawable_texture(state, request);
+                gles_present::present_drawable_texture(state, request)
+            } else {
+                false
             }
-        });
+        })
     }
 }

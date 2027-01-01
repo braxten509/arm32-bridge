@@ -12,8 +12,9 @@
 //! private surface, handoff, and ObjC message utilities.
 
 use super::display::{
-    egl, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetError, eglMakeCurrent,
-    Config, Context, Egl, Surface, EGL_CONTEXT_CLIENT_VERSION, EGL_HEIGHT, EGL_NONE, EGL_WIDTH,
+    egl, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetCurrentSurface,
+    eglGetError, eglMakeCurrent, Config, Context, Egl, Surface, EGL_CONTEXT_CLIENT_VERSION, EGL_DRAW, EGL_HEIGHT,
+    EGL_NONE, EGL_READ, EGL_WIDTH,
 };
 use super::drawables::{Drawable, Drawables};
 use super::present_es1::Es1Features;
@@ -431,14 +432,32 @@ fn set_current_record(context: Id, api: usize) {
     CURRENT_API.with(|cell| cell.set(api));
 }
 
+/// Forgets the ES 1 resolve state of a context that is going, deleting its scratch texture on that
+/// context and then giving this thread its own context back.
+fn forget_resolve_state(egl: &Egl, context: Context, pbuffer: Surface) {
+    let previous = unsafe { opengl::eglGetCurrentContext() };
+    if previous == context || !opengl::has_es1_multisample_texture(context) {
+        opengl::destroy_es1_multisample_context(context, previous == context);
+        return;
+    }
+    let (draw, read) = unsafe { (eglGetCurrentSurface(EGL_DRAW), eglGetCurrentSurface(EGL_READ)) };
+    let bound = (egl.surfaceless && unsafe { eglMakeCurrent(egl.display, 0, 0, context) } != 0)
+        || (pbuffer != 0 && unsafe { eglMakeCurrent(egl.display, pbuffer, pbuffer, context) } != 0);
+    opengl::destroy_es1_multisample_context(context, bound);
+    if bound {
+        unsafe { eglMakeCurrent(egl.display, draw, read, previous) };
+    }
+}
+
 /// Destroys the EGL context and private pbuffer when the `EAGLContext`'s final reference drops.
 fn free_context(this: Id) {
     super::present::forget_context(this);
     let members = lock_groups();
-    let (context, pbuffer, share_with, group, drawables) = {
+    let (context, es1, pbuffer, share_with, group, drawables) = {
         let mut state = state_of(this).lock().unwrap();
         (
             std::mem::take(&mut state.egl),
+            state.es1,
             std::mem::take(&mut state.pbuffer),
             std::mem::take(&mut state.share_with),
             std::mem::take(&mut state.group),
@@ -447,6 +466,9 @@ fn free_context(this: Id) {
     };
     let egl = egl();
     if context != 0 {
+        if es1 {
+            forget_resolve_state(egl, context, pbuffer);
+        }
         if unsafe { eglDestroyContext(egl.display, context) } != 0 {
             if let Some(observer) = CONTEXT_DESTROYED.get() {
                 observer(context);

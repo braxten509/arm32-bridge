@@ -145,30 +145,43 @@ struct Source {
     height: u32,
 }
 
+/// Result of trying to present a Vulkan frame through an Android hardware buffer.
+pub(super) enum ShareOutcome {
+    Shown,
+    Dropped,
+    Unavailable,
+}
+
 impl Shared {
-    /// Shows the frame through a shared buffer; `false` when that cannot be done here.
-    pub(super) fn present(&mut self, backend: &VulkanBackend, request: &PresentRequest) -> bool {
+    /// Shows the frame through a shared buffer; `Unavailable` when hardware-buffer sharing cannot run.
+    pub(super) fn present(&mut self, backend: &VulkanBackend, request: &PresentRequest) -> ShareOutcome {
         if self.broken || !backend.device.features.android_memory {
-            return false;
+            return ShareOutcome::Unavailable;
         }
         if self.functions.is_none() {
             self.functions = Functions::find();
         }
         let Some(functions) = self.functions else {
             self.broken = true;
-            return false;
+            return ShareOutcome::Unavailable;
         };
         match self.share(backend, functions, request) {
-            Ok(()) => true,
+            Ok(true) => ShareOutcome::Shown,
+            Ok(false) => ShareOutcome::Dropped,
             Err(message) => {
                 complain("pictures cannot be shared with OpenGL ES, so they are copied", &message);
                 self.broken = true;
-                false
+                ShareOutcome::Unavailable
             }
         }
     }
 
-    fn share(&mut self, backend: &VulkanBackend, functions: Functions, request: &PresentRequest) -> Result<(), String> {
+    fn share(
+        &mut self,
+        backend: &VulkanBackend,
+        functions: Functions,
+        request: &PresentRequest,
+    ) -> Result<bool, String> {
         let source = {
             let state = backend.state();
             let found = state.textures.get(&request.texture_handle).and_then(|texture| {
@@ -181,7 +194,7 @@ impl Shared {
                 })
             });
             let Some(source) = found else {
-                return Ok(());
+                return Ok(false);
             };
             source
         };
@@ -190,8 +203,8 @@ impl Shared {
             self.size = (source.width, source.height);
         }
         let Some(index) = self.free_frame(backend, functions)? else {
-            // OpenGL ES still reads all of them: this picture is not shown.
-            return Ok(());
+            // OpenGL ES still reads all of them: this picture is dropped.
+            return Ok(false);
         };
         self.next = index + 1;
         let frame = &mut self.frames[index];
@@ -204,14 +217,14 @@ impl Shared {
             }
             Ready::Number(number) => backend.wait_mark(number),
         }
-        own_backend().present_texture(&PresentRequest {
+        let shown = own_backend().present_texture(&PresentRequest {
             texture_handle: frame.texture,
             ..*request
         });
         let presented_texture = frame.texture;
         frame.fence = place_fence(functions, 0)?;
         self.latest_texture = Some(presented_texture);
-        Ok(())
+        Ok(shown)
     }
 
     /// Reports whether `texture` is one of this ring's shared hardware-buffer textures.

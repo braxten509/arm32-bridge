@@ -19,11 +19,12 @@ use std::sync::OnceLock;
 use super::argument_encoders::{layout_of, make_encoder};
 use super::backend::chip_features;
 use super::buffers::{
-    make_buffer_with_bytes, make_buffer_with_bytes_no_copy, make_buffer_with_length, MAX_BUFFER_LENGTH_BYTES,
+    current_allocated_bytes, make_buffer_with_bytes, make_buffer_with_bytes_no_copy, make_buffer_with_length,
+    MAX_BUFFER_LENGTH_BYTES,
 };
 use super::commands::make_command_queue;
 use super::constants::{
-    pixel_format_info, BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE, BINARY_ARCHIVE_ERROR_DOMAIN, LIBRARY_ERROR_DOMAIN,
+    BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE, BINARY_ARCHIVE_ERROR_DOMAIN, LIBRARY_ERROR_DOMAIN,
     PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS, PIPELINE_OPTION_REFLECTION_MASK,
 };
 use super::device_async::{
@@ -45,7 +46,7 @@ use super::pipelines::{
 use super::reflection::{make_compute_reflection, make_render_reflection};
 use super::samplers_sync::{make_fence, make_heap, make_sampler};
 use super::texture_descriptor::texture_descriptor_spec;
-use super::textures::make_texture_from_descriptor;
+use super::textures::{make_texture_from_descriptor, texture_byte_size};
 use super::{define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::methods;
@@ -243,7 +244,7 @@ extern "C" fn device_recommended_working_set(_this: Id, _selector: Sel) -> u64 {
 }
 
 extern "C" fn device_current_allocated_size(_this: Id, _selector: Sel) -> usize {
-    0
+    current_allocated_bytes()
 }
 
 extern "C" fn device_max_buffer_length(_this: Id, _selector: Sel) -> usize {
@@ -632,16 +633,10 @@ extern "C" fn device_heap_buffer_size_align(
 
 extern "C" fn device_heap_texture_size_align(_this: Id, _selector: Sel, descriptor: Id) -> MetalSizeAndAlign {
     let spec = texture_descriptor_spec(descriptor);
-    let format = pixel_format_info(spec.pixel_format);
-    let blocks_x = spec.width.max(1).div_ceil(format.block_width);
-    let blocks_y = spec.height.max(1).div_ceil(format.block_height);
-    let base_bytes = blocks_x * blocks_y * spec.depth.max(1) * spec.array_length.max(1) * format.bytes_per_block;
-    let total = if spec.mipmap_level_count > 1 {
-        base_bytes + base_bytes / 2
-    } else {
-        base_bytes
-    };
-    let aligned = total.max(HEAP_ALIGNMENT_BYTES).div_ceil(HEAP_ALIGNMENT_BYTES) * HEAP_ALIGNMENT_BYTES;
+    let aligned = texture_byte_size(&spec)
+        .max(HEAP_ALIGNMENT_BYTES)
+        .div_ceil(HEAP_ALIGNMENT_BYTES)
+        * HEAP_ALIGNMENT_BYTES;
     MetalSizeAndAlign {
         size: aligned,
         align: HEAP_ALIGNMENT_BYTES,
