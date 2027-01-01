@@ -1,4 +1,4 @@
-//! Root Objective-C classes (`NSObject` and `NSProxy`), class helpers, and exception builders.
+//! Root Objective-C classes (`NSObject`, `NSProxy` and `Object`), class helpers, and exception builders.
 //!
 //! Used by `crate::apple::register` at startup and by every Apple framework module to define classes,
 //! attach instance/class methods, observe key paths (KVO), and access keys/ivars (KVC). Uses
@@ -157,6 +157,32 @@ pub fn define(_: &mut Registry) -> Class {
     );
     super::sweeper::sweep_releasing_class(object_class, |_| {});
     object_class
+}
+
+/// Defines `Object`, the old root class `libobjc` still has beside `NSObject`.
+///
+/// It answers only what Apple's does. Programs made with RoboVM (Java) look it up for the base class
+/// of all their Objective-C types.
+pub fn define_old_root() {
+    let old_root = lock().define_class("Object", 0, ROOT_INSTANCE_SIZE);
+    methods(
+        old_root,
+        &[
+            ("retain", retain as usize),
+            ("release", release as usize),
+            ("autorelease", autorelease as usize),
+        ],
+    );
+    class_methods(
+        old_root,
+        &[
+            ("initialize", return_self as usize),
+            ("class", return_self as usize),
+            ("retain", return_self as usize),
+            ("release", nothing as usize),
+            ("autorelease", return_self as usize),
+        ],
+    );
 }
 
 /// Defines `NSProxy`, the alternate root class that forwards everything outside `NSObject` bookkeeping.
