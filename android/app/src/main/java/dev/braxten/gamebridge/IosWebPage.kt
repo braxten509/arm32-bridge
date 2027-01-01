@@ -1,6 +1,7 @@
 // One web page of an iPhone game in Android's web viewer.
-// Used by IosWebPages.kt. Uses IosWebTouches.kt for the fingers and IosWebAnswers.kt for what the page loads and asks.
-// Main parts: Viewer (it tells how large the page is), the settings, command, scripts, scrolling, pictures of the page.
+// Used by IosWebPages.kt. Uses IosWebTouches.kt for touches, IosWebFrames.kt for per-frame worlds
+// and authenticated body staging, and IosWebAnswers.kt for loading, streaming, and chrome callbacks.
+// Main parts: Viewer, settings, scripts and worlds, media controls, scrolling, cookies, and snapshots.
 
 package dev.braxten.gamebridge
 
@@ -14,25 +15,20 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.CookieManagerCompat
-import androidx.webkit.JavaScriptExecutionException
 import androidx.webkit.JavaScriptExecutionWorld
-import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
-import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import androidx.webkit.WebViewOutcomeReceiver
-import org.json.JSONArray
 import java.io.File
 import kotlin.concurrent.thread
 
 /**
- * Page `token`, made with the words of its first "open" command (web_pages/mod.rs `set_up`).
+ * Page `token`, made with the words of its first "open" command (`web_pages/setup.rs`).
  *
  * The world "0" is the page's own; the app's scripts may run in others, which see the same page and
- * none of its names. Androids too old for that run them in the page's own.
+ * none of its names. Frame tracking, origin verification, and staged uploads live in `IosWebFrames`.
  */
 internal class IosWebPage(
     context: Context,
@@ -41,15 +37,14 @@ internal class IosWebPage(
     screen: ViewGroup,
     words: List<String>,
     private val density: Float,
+    internal val hostPages: IosWebPages,
     ended: (IosWebPage) -> Unit,
 ) {
     private companion object {
-        const val PRIVATE_PROFILE = "private"
-        const val OWN_WORLD = "0"
-        const val LOST = "{\"e\":\"The page is gone\"}"
-        const val UNREADABLE = "{\"e\":\"The script can't run\"}"
+        const val OWN_WORLD = IosWebFrames.OWN_WORLD
         const val HOST = "gamebridgeHost"
         const val PICTURE_QUALITY = 100
+        const val MEDIA_AUDIO_AND_VIDEO = 3
     }
 
     /** The viewer; its inherited scroll ranges are the page's whole size. */
@@ -61,12 +56,14 @@ internal class IosWebPage(
     }
 
     val viewer = Viewer(context)
+    val profileName: String
     private val cookies: CookieManager
     private val touches = IosWebTouches(viewer, density)
-    private val answers = IosWebAnswers(this, news, screen, ended)
+    private val answers = IosWebAnswers(this, news, screen, hostPages, ended)
     private val hasWorlds = WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
     private val hasStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     private val hasMessages = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+    private val frames = IosWebFrames(this, news, answers, hasWorlds, hasMessages)
 
     /** The scripts that run by themselves in each page, let go when the game sends new ones. */
     private val startScripts = ArrayList<ScriptHandler>()
@@ -74,34 +71,27 @@ internal class IosWebPage(
     /** The same for a viewer that can't keep them: run as a page begins and has come in. */
     val lateScripts = ArrayList<Pair<Boolean, String>>()
     private val listening = HashSet<String>()
+    private var told = emptyList<Int>()
+    private var nextMediaQuery = 0L
+    private val pendingMedia = HashMap<Long, PendingMedia>()
 
-    /** The way into each other world of the page shown now. */
-    private val worlds = HashMap<String, JavaScriptReplyProxy>()
-
-    /** The page now in each world by the name start.js gives it, and all there have been. */
-    private val documents = HashMap<String, String>()
-    private val begunPages = HashSet<String>()
-
-    /** A script that answers later by itself: where it runs, and the page it runs in once that is known. */
-    private class Wait(
-        val world: String,
-        var page: String? = null,
+    private class PendingMedia(
+        val number: String,
+        var remaining: Int,
+        var bestState: Int = 0,
     )
 
-    private val waiting = HashMap<String, Wait>()
-    private var told = emptyList<Int>()
-
     init {
-        val isPrivate =
-            words.getOrNull(5) == "1" && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        val requestedProfile = words.getOrNull(5).orEmpty()
+        val useProfile =
+            requestedProfile.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        profileName = if (useProfile) requestedProfile else ""
         cookies =
-            if (isPrivate) {
-                val profile = ProfileStore.getInstance().getOrCreateProfile(PRIVATE_PROFILE)
-                WebViewCompat.setProfile(viewer, PRIVATE_PROFILE)
-                profile.cookieManager.also {
-                    it.removeAllCookies(null)
-                    profile.webStorage.deleteAllData()
-                }
+            if (useProfile) {
+                hostPages.markProfileLoaded(requestedProfile)
+                val profile = ProfileStore.getInstance().getOrCreateProfile(requestedProfile)
+                WebViewCompat.setProfile(viewer, requestedProfile)
+                profile.cookieManager
             } else {
                 CookieManager.getInstance()
             }
@@ -129,6 +119,10 @@ internal class IosWebPage(
                 addScript(words[0], words[1] == "1", words[2])
             }
 
+            "world" -> {
+                addScript(words[0], atEnd = false, source = words[1])
+            }
+
             "cookie" -> {
                 cookies.setCookie(words[0], words[1])
             }
@@ -144,7 +138,11 @@ internal class IosWebPage(
             }
 
             "run" -> {
-                run(words[0], words[1], words[2], waits = words[3] == "1")
+                frames.run(words[0], words[1], words[2], words[3], waits = words[4] == "1")
+            }
+
+            "media" -> {
+                runMediaControl(words[0], words[1])
             }
 
             "answer" -> {
@@ -176,26 +174,38 @@ internal class IosWebPage(
     // ----- Settings -----
 
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     private fun set(words: List<String>) {
-        val on = words.map { it == "1" }
-        viewer.setBackgroundColor(if (on[0]) Color.TRANSPARENT else Color.WHITE)
-        answers.ownSchemes = words[8].split(',').filter { it.isNotEmpty() }.toSet()
+        val flagAt = { index: Int -> words.getOrNull(index) == "1" }
+        val mediaMask = words.getOrNull(3)?.toIntOrNull() ?: 0
+        viewer.setBackgroundColor(if (flagAt(0)) Color.TRANSPARENT else Color.WHITE)
+        answers.ownSchemes =
+            words
+                .getOrNull(8)
+                .orEmpty()
+                .split(',')
+                .filter { it.isNotEmpty() }
+                .toSet()
         viewer.settings.apply {
-            javaScriptEnabled = on[1]
-            mediaPlaybackRequiresUserGesture = on[3]
+            javaScriptEnabled = flagAt(1)
+            // Enforce Android gesture gating only when both audio and video require a tap;
+            // single-kind masks (audio-only or video-only) are enforced in page_media.js.
+            mediaPlaybackRequiresUserGesture = (mediaMask and MEDIA_AUDIO_AND_VIDEO) == MEDIA_AUDIO_AND_VIDEO
             // A page that isn't to be made to fit is as wide as its view, whatever it says itself.
-            useWideViewPort = on[4]
-            loadWithOverviewMode = on[4]
-            setSupportZoom(on[4])
-            builtInZoomControls = on[4]
+            useWideViewPort = flagAt(4)
+            loadWithOverviewMode = flagAt(4)
+            setSupportZoom(flagAt(4))
+            builtInZoomControls = flagAt(4)
             displayZoomControls = false
-            userAgentString = words[7]
+            userAgentString = words.getOrNull(7).orEmpty()
             domStorageEnabled = true
             textZoom = 100
             setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             // Each file a page asks for is given or refused by the game's side; none are read here.
             allowFileAccess = true
+            allowFileAccessFromFileURLs = flagAt(9)
+            allowUniversalAccessFromFileURLs = flagAt(10)
             allowContentAccess = false
             setGeolocationEnabled(false)
             if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
@@ -210,10 +220,13 @@ internal class IosWebPage(
         lateScripts.clear()
     }
 
-    // ----- Scripts -----
+    // ----- Scripts and worlds -----
 
-    private fun inWorld(world: String) =
-        if (hasWorlds && world != OWN_WORLD) WebViewCompat.getExecutionWorld(viewer, "app-$world") else null
+    private fun worldObject(world: String): JavaScriptExecutionWorld? {
+        if (!hasWorlds) return null
+        val name = if (world == OWN_WORLD) JavaScriptExecutionWorld.PAGE_WORLD_NAME else "app-$world"
+        return WebViewCompat.getExecutionWorld(viewer, name)
+    }
 
     private fun addScript(
         world: String,
@@ -222,9 +235,8 @@ internal class IosWebPage(
     ) {
         listen(world)
         val everywhere = setOf("*")
-        if (hasWorlds) {
-            val place =
-                inWorld(world) ?: WebViewCompat.getExecutionWorld(viewer, JavaScriptExecutionWorld.PAGE_WORLD_NAME)
+        val place = worldObject(world)
+        if (place != null) {
             val time =
                 if (atEnd) WebViewCompat.INJECTION_EVENT_DOCUMENT_END else WebViewCompat.INJECTION_EVENT_DOCUMENT_START
             startScripts.add(WebViewCompat.addJavaScriptOnEvent(viewer, source, time, everywhere, place))
@@ -235,14 +247,14 @@ internal class IosWebPage(
         }
     }
 
-    /** Hears the messages of a world's scripts, from before its first page on. */
+    /** Hears the messages of a world's scripts across all frames, from before its first page on. */
     private fun listen(world: String) {
         if (!hasMessages || !listening.add(world)) return
         val listener =
-            WebViewCompat.WebMessageListener { _, message, _, isMainFrame, reply ->
-                heard(world, message, isMainFrame, reply)
+            WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, reply ->
+                frames.heard(world, message, sourceOrigin, isMainFrame, reply)
             }
-        val place = inWorld(world)
+        val place = worldObject(world)
         if (place != null) {
             WebViewCompat.addWebMessageListener(viewer, HOST, setOf("*"), place, listener)
         } else if (world == OWN_WORLD) {
@@ -250,105 +262,69 @@ internal class IosWebPage(
         }
     }
 
-    /** What start.js and the game's scripts post: "hello", "message" and its JSON, or "result" and its JSON. */
-    private fun heard(
-        world: String,
-        message: WebMessageCompat,
-        isMainFrame: Boolean,
-        reply: JavaScriptReplyProxy,
-    ) {
-        val text = message.data ?: return
-        when {
-            text.startsWith("hello") -> {
-                if (isMainFrame) begun(world, text.removePrefix("hello"), reply)
-            }
+    // ----- Frame queries for IosWebAnswers -----
 
-            text.startsWith("message") -> {
-                val own = text.removePrefix("message").substringBefore(':')
-                val number = answers.owe { reply.postMessage("$own:${it.orEmpty()}") }
-                tell("message", number, world, text.substringAfter(':'))
-            }
+    fun certainSubframeFor(referer: String?): String = frames.certainSubframeFor(referer)
 
-            text.startsWith("result") -> {
-                // Any script of the page can post this too, so only what is waited for counts.
-                val parts = runCatching { JSONArray(text.removePrefix("result")) }.getOrNull() ?: return
-                val number = parts.optLong(0).toString()
-                val told = parts.optJSONObject(1) ?: return
-                if (!isMainFrame || waiting[number]?.world != world) return
-                waiting.remove(number)
-                tell("result", number, told.toString())
-            }
-        }
-    }
+    fun emptySubframe(frameKey: String) = frames.emptySubframe(frameKey)
 
-    /** A new page began in `world`, so that nothing the pages before it owed comes any more. */
-    private fun begun(
-        world: String,
-        document: String,
-        reply: JavaScriptReplyProxy,
-    ) {
-        worlds[world] = reply
-        documents[world] = document
-        begunPages.add(document)
-        val lost = waiting.filterValues { it.world == world && it.page != null && it.page != document }
-        lost.keys.forEach { lose(it) }
-    }
+    fun findFrameForOrigin(origin: String): IosWebFrames.FrameMatch = frames.findFrameForOrigin(origin)
 
-    private fun lose(
+    // ----- Media controls and app pause/resume -----
+
+    private fun runMediaControl(
+        action: String,
         number: String,
-        why: String = LOST,
     ) {
-        if (waiting.remove(number) != null) tell("result", number, why)
-    }
-
-    /** What a script that `waits` came to at once: its page's own name, or nothing if it could not run. */
-    private fun started(
-        number: String,
-        value: String?,
-    ) {
-        val wait = waiting[number] ?: return
-        val document = value?.trim('"')
-        wait.page = document
-        val isOver = document in begunPages && documents[wait.world] != document
-        if (document == null || document == "null") {
-            lose(number, UNREADABLE)
-        } else if (isOver) {
-            lose(number)
-        }
-    }
-
-    private fun run(
-        number: String,
-        world: String,
-        script: String,
-        waits: Boolean,
-    ) {
-        if (waits) {
-            waiting[number] = Wait(if (hasWorlds) world else OWN_WORLD)
-            if (!hasMessages) return lose(number, UNREADABLE)
-        }
-        val done = { value: String? ->
-            when {
-                waits -> started(number, value)
-                number != "0" -> tell("result", number, value ?: "null")
-            }
-        }
-        if (world == OWN_WORLD || !hasWorlds) {
-            viewer.evaluateJavascript(script) { done(it) }
+        if (action == "close") answers.closeFilm()
+        val targets = frames.ownWorldHandles()
+        if (targets.isEmpty()) {
+            if (number != "0") tell("result", number, "0")
             return
         }
-        val place = worlds[world] ?: return done(null)
-        place.executeJavaScript(
-            script,
-            object : WebViewOutcomeReceiver<String, JavaScriptExecutionException> {
-                override fun onResult(result: String?) = done(result)
-
-                override fun onError(error: JavaScriptExecutionException) = done(null)
-            },
-        )
+        if (number == "0") {
+            for (handle in targets) handle.reply.postMessage("media:0:$action")
+            return
+        }
+        val requestId = ++nextMediaQuery
+        pendingMedia[requestId] = PendingMedia(number, targets.size)
+        for (handle in targets) handle.reply.postMessage("media:$requestId:$action")
     }
 
-    // ----- Where the page is, and pictures of it -----
+    /** Combines one frame's authenticated media playback state answer into an in-flight query. */
+    fun onMediaState(
+        requestId: Long,
+        state: Int,
+    ) {
+        val entry = pendingMedia[requestId] ?: return
+        entry.bestState = mergeMediaState(entry.bestState, state)
+        entry.remaining -= 1
+        if (entry.remaining <= 0) {
+            pendingMedia.remove(requestId)
+            tell("result", entry.number, entry.bestState.toString())
+        }
+    }
+
+    /** Priority: Playing (1) > Suspended (3) > Paused (2) > None (0). */
+    private fun mergeMediaState(
+        current: Int,
+        next: Int,
+    ): Int {
+        fun rank(state: Int) =
+            when (state) {
+                1 -> 3
+                3 -> 2
+                2 -> 1
+                else -> 0
+            }
+        return if (rank(next) > rank(current)) next else current
+    }
+
+    fun onAppPause() = runMediaControl("appPause", "0")
+
+    fun onAppResume() = runMediaControl("appResume", "0")
+
+    // ----- Where the page is, cookies, and pictures -----
 
     /** Tells the game where the page is scrolled to and how large it is, when that changed. */
     fun tellPlace() {
@@ -398,6 +374,9 @@ internal class IosWebPage(
     }
 
     fun close() {
+        for (entry in pendingMedia.values) tell("result", entry.number, entry.bestState.toString())
+        pendingMedia.clear()
+        frames.close()
         answers.close()
         viewer.stopLoading()
         viewer.destroy()

@@ -1,19 +1,18 @@
-//! The app's own schemes: handlers on the configuration and the task each load hands them.
+//! The app's own schemes: handlers on the configuration and the streaming task each load hands them.
 //!
-//! Used by `super::loading` and `super` for registration. Uses `core_data::{collections, data, string}`
-//! and `super::loading` to show what a handler gave.
+//! Used by `super::loading` and `super::pages`, and by `super` for registration. Uses
+//! `core_data::{collections, data, string}`, `screens::web_pages::{schemes, streams}` for streaming
+//! with back-pressure and cancellation, and `super::loading` for main-frame loads.
 //!
 //! Main parts, in order: `register`, the configuration's handlers, starting and stopping tasks, and
-//! the task's answers.
+//! the task's streaming/completion callbacks.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::screens::controls::{later, tell};
-use crate::apple::screens::web_pages::{self, Given, Part};
+use crate::apple::screens::web_pages::{self, rewriting, schemes, streams, Part, Reply};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
@@ -22,18 +21,53 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use super::loading::{self, Answer, Load};
 
 const HANDLERS: &str = "schemeHandlers";
-/// How long part of a page waits for the app.
-const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The schemes WebKit keeps for itself.
 const OWN_SCHEMES: [&str; 9] = ["http", "https", "file", "ftp", "about", "data", "blob", "ws", "wss"];
+
+/// Maximum buffered size for HTML/CSS/JS pre-delivery rewriting before falling back to passthrough.
+const MAX_REWRITE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RewriteKind {
+    None,
+    Css,
+    Html,
+    JavaScript,
+}
+
+fn rewrite_kind_for(mime: &str, own_schemes: &[String]) -> RewriteKind {
+    if own_schemes.is_empty() {
+        return RewriteKind::None;
+    }
+    let lower = mime.to_ascii_lowercase();
+    if lower.starts_with("text/css") {
+        RewriteKind::Css
+    } else if lower.starts_with("text/html") || lower.starts_with("application/xhtml+xml") {
+        RewriteKind::Html
+    } else if lower.starts_with("text/javascript")
+        || lower.starts_with("application/javascript")
+        || lower.starts_with("application/x-javascript")
+        || lower.starts_with("text/ecmascript")
+        || lower.starts_with("application/ecmascript")
+    {
+        RewriteKind::JavaScript
+    } else {
+        RewriteKind::None
+    }
+}
 
 /// What a task gets its content for.
 enum For {
     Load(Load),
-    /// Part of a real page, whose viewer waits for it on a thread of its own.
-    Part {
+    /// Part of a real page, streamed to Android's loader thread as `didReceiveResponse:` and
+    /// `didReceiveData:` arrive.
+    Stream {
         view: Id,
-        waiting: Sender<Given>,
+        sink: streams::StreamSink,
+        /// HTML, CSS, and JS files buffer until `didFinish` so own-scheme URLs, CSP, and imports rewrite.
+        rewrite: RewriteKind,
+        buffered_head: Option<streams::StreamHead>,
+        own_schemes: Vec<String>,
     },
 }
 
@@ -41,7 +75,7 @@ impl For {
     fn view(&self) -> Id {
         match self {
             For::Load(load) => load.view,
-            For::Part { view, .. } => *view,
+            For::Stream { view, .. } => *view,
         }
     }
 }
@@ -121,7 +155,7 @@ extern "C-unwind" fn set_handler(this: Id, _: Sel, handler: Id, scheme: Id) {
     }
     let held = collections::dictionary_from(&pairs);
     property_set_object(this, HANDLERS, held);
-    crate::apple::shared::counted::release(held);
+    counted::release(held);
 }
 
 extern "C" fn handler(this: Id, _: Sel, scheme: Id) -> Id {
@@ -144,18 +178,41 @@ pub(super) fn schemes_of(configuration: Id) -> Vec<String> {
     pairs.into_iter().map(|(scheme, _)| string::get(scheme)).collect()
 }
 
-/// Hands a load to its scheme's handler.
+/// Hands a main-frame load to its scheme's handler.
 pub(super) fn begin(load: Load) {
     let request = load.request;
     start(For::Load(load), request);
 }
 
-/// The content the app has for part of a page. Waits for the app, so never call it on the main thread.
-pub(super) fn part(view: Id, part: &Part) -> Option<Given> {
-    let (waiting, answer) = channel();
-    let (address, method, headers) = (part.address.clone(), part.method.clone(), part.headers.clone());
+/// Streams a subresource from the app's scheme handler; blocks only until `didReceiveResponse:` or error.
+///
+/// Must run on Android's loader thread, never the game's main thread. If Android closes the stream
+/// before `didFinish` / `didFailWithError:`, `webView:stopURLSchemeTask:` is invoked on the main thread.
+pub(super) fn part(view: Id, part: &Part) -> Reply {
+    let (address, method, headers, body) = (
+        part.address.clone(),
+        part.method.clone(),
+        part.headers.clone(),
+        part.body.clone(),
+    );
+    let task_id_slot = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancel_slot = task_id_slot.clone();
+    let Some((stream_id, sink)) = streams::open_stream(part.token, move || {
+        later(move || {
+            let task = cancel_slot.load(std::sync::atomic::Ordering::Acquire);
+            if task != 0 {
+                cancel_task(task);
+            }
+        });
+    }) else {
+        return Reply::Failed;
+    };
     counted::retain(view);
     later(move || {
+        if sink.is_closed() {
+            counted::release(view);
+            return;
+        }
         let request = runtime::send(
             runtime::class_named("NSMutableURLRequest"),
             "requestWithURL:",
@@ -166,13 +223,37 @@ pub(super) fn part(view: Id, part: &Part) -> Option<Given> {
             let words = [super::text(value), super::text(name)];
             runtime::send(request, "setValue:forHTTPHeaderField:", &words);
         }
-        start(For::Part { view, waiting }, request);
+        if !body.is_empty() {
+            let payload = data::make(&body);
+            runtime::send(request, "setHTTPBody:", &[payload]);
+            counted::release(payload);
+        }
+        let configuration = runtime::send(view, "configuration", &[]);
+        let own_schemes = schemes_of(configuration);
+        let close_check = sink.clone();
+        let task = start(
+            For::Stream {
+                view,
+                sink,
+                rewrite: RewriteKind::None,
+                buffered_head: None,
+                own_schemes,
+            },
+            request,
+        );
+        task_id_slot.store(task, std::sync::atomic::Ordering::Release);
+        if close_check.is_closed() {
+            cancel_task(task);
+        }
         counted::release(view);
     });
-    answer.recv_timeout(LONGEST_WAIT).ok()
+    match streams::wait_for_head(stream_id) {
+        streams::HeadOutcome::Ready(id, head) => Reply::Stream(id, head),
+        streams::HeadOutcome::Failed(_) | streams::HeadOutcome::Cancelled => Reply::Failed,
+    }
 }
 
-fn start(wanted: For, request: Id) {
+fn start(wanted: For, request: Id) -> Id {
     let url = runtime::send(request, "URL", &[]);
     let scheme = super::address_of(url);
     let scheme = scheme.split(':').next().unwrap_or("");
@@ -190,11 +271,26 @@ fn start(wanted: For, request: Id) {
         },
     );
     tell(handler, "webView:startURLSchemeTask:", &[view, task]);
+    task
+}
+
+/// Cancels a single still-active task on the main thread when Android closes its stream early.
+fn cancel_task(task_id: Id) {
+    let removed = tasks().as_mut().and_then(|tasks| tasks.remove(&task_id));
+    let Some(task) = removed else {
+        return;
+    };
+    let view = task.wanted.view();
+    if task.response != 0 {
+        counted::release(task.response);
+    }
+    tell(task.handler, "webView:stopURLSchemeTask:", &[view, task_id]);
+    runtime::send(task_id, "release", &[]);
 }
 
 /// Tells handlers to stop the tasks of a view that moved on; their answers no longer count.
 pub(super) fn stop_all(view: Id) {
-    let stopped: Vec<(Id, Id)> = {
+    let stopped: Vec<(Id, Task)> = {
         let mut tasks = tasks();
         let Some(tasks) = tasks.as_mut() else {
             return;
@@ -205,12 +301,18 @@ pub(super) fn stop_all(view: Id) {
             .map(|(&id, _)| id)
             .collect();
         gone.into_iter()
-            .filter_map(|id| tasks.remove(&id).map(|task| (id, task.handler)))
+            .filter_map(|id| tasks.remove(&id).map(|task| (id, task)))
             .collect()
     };
-    for (task, handler) in stopped {
-        tell(handler, "webView:stopURLSchemeTask:", &[view, task]);
-        runtime::send(task, "release", &[]);
+    for (task_id, task) in stopped {
+        if let For::Stream { sink, .. } = &task.wanted {
+            sink.cancel_from_host();
+        }
+        if task.response != 0 {
+            counted::release(task.response);
+        }
+        tell(task.handler, "webView:stopURLSchemeTask:", &[view, task_id]);
+        runtime::send(task_id, "release", &[]);
     }
 }
 
@@ -224,36 +326,106 @@ fn stopped_task(wrong: &str) {
 }
 
 extern "C-unwind" fn received_response(this: Id, _: Sel, response: Id) {
-    let known = {
+    let head = if response != 0 {
+        Some(web_pages::head_from(response))
+    } else {
+        None
+    };
+    let retained = if response != 0 {
+        runtime::send(response, "retain", &[])
+    } else {
+        0
+    };
+    let (known, stream_action) = {
         let mut tasks = tasks();
         match tasks.as_mut().and_then(|tasks| tasks.get_mut(&this)) {
             Some(task) => {
-                let old = std::mem::replace(&mut task.response, runtime::send(response, "retain", &[]));
-                Some(old)
+                let old = std::mem::replace(&mut task.response, retained);
+                let action = match (&mut task.wanted, head) {
+                    (
+                        For::Stream {
+                            sink,
+                            rewrite,
+                            buffered_head,
+                            own_schemes,
+                            ..
+                        },
+                        Some(head),
+                    ) => {
+                        let kind = rewrite_kind_for(&head.kind, own_schemes);
+                        if kind != RewriteKind::None {
+                            *rewrite = kind;
+                            *buffered_head = Some(head);
+                            None
+                        } else {
+                            Some((sink.clone(), head))
+                        }
+                    }
+                    _ => None,
+                };
+                (Some(old), action)
             }
-            None => None,
+            None => (None, None),
         }
     };
+    if let Some((sink, head)) = stream_action {
+        sink.send_head(head);
+    }
     match known {
         Some(0) => {}
-        Some(old) => crate::apple::shared::counted::release(old),
-        None => stopped_task("This task has already been stopped"),
+        Some(old) => counted::release(old),
+        None => {
+            if retained != 0 {
+                counted::release(retained);
+            }
+            stopped_task("This task has already been stopped");
+        }
     }
 }
 
 extern "C-unwind" fn received_data(this: Id, _: Sel, payload: Id) {
     let bytes = if payload == 0 { Vec::new() } else { data::bytes(payload) };
-    let wrong = {
+    let (wrong, stream_flush) = {
         let mut tasks = tasks();
         match tasks.as_mut().and_then(|tasks| tasks.get_mut(&this)) {
-            Some(task) if task.response == 0 => Some("No response has been sent for this task"),
-            Some(task) => {
-                task.bytes.extend_from_slice(&bytes);
-                None
-            }
-            None => Some("This task has already been stopped"),
+            Some(task) if task.response == 0 => (Some("No response has been sent for this task"), None),
+            Some(task) => match &mut task.wanted {
+                For::Stream {
+                    sink,
+                    rewrite: RewriteKind::None,
+                    ..
+                } => (None, Some((sink.clone(), None, bytes))),
+                For::Stream {
+                    sink,
+                    rewrite,
+                    buffered_head,
+                    ..
+                } => {
+                    if task.bytes.len().saturating_add(bytes.len()) > MAX_REWRITE_BYTES {
+                        *rewrite = RewriteKind::None;
+                        let head = buffered_head.take();
+                        let mut existing = std::mem::take(&mut task.bytes);
+                        existing.extend_from_slice(&bytes);
+                        (None, Some((sink.clone(), head, existing)))
+                    } else {
+                        task.bytes.extend_from_slice(&bytes);
+                        (None, None)
+                    }
+                }
+                For::Load(_) => {
+                    task.bytes.extend_from_slice(&bytes);
+                    (None, None)
+                }
+            },
+            None => (Some("This task has already been stopped"), None),
         }
     };
+    if let Some((sink, head, chunk)) = stream_flush {
+        if let Some(head) = head {
+            sink.send_head(head);
+        }
+        sink.push_bytes(chunk);
+    }
     if let Some(wrong) = wrong {
         stopped_task(wrong);
     }
@@ -270,17 +442,46 @@ extern "C-unwind" fn finished(this: Id, _: Sel) {
     if task.response == 0 {
         return stopped_task("No response has been sent for this task");
     }
-    let response = crate::apple::shared::counted::autorelease(task.response);
-    super::soon(&[response], move || {
-        let bytes = task.bytes;
-        match task.wanted {
-            For::Load(load) => loading::respond(load, Answer { response, bytes }),
-            For::Part { waiting, .. } => {
-                let _ = waiting.send(web_pages::given_from(response, bytes));
-            }
+    match task.wanted {
+        For::Load(load) => {
+            let response = counted::autorelease(task.response);
+            let bytes = task.bytes;
+            super::soon(&[response], move || {
+                loading::respond(load, Answer { response, bytes });
+                runtime::send(this, "release", &[]);
+            });
         }
-        runtime::send(this, "release", &[]);
-    });
+        For::Stream {
+            sink,
+            rewrite,
+            buffered_head,
+            own_schemes,
+            ..
+        } => {
+            if rewrite != RewriteKind::None {
+                if let Some(mut head) = buffered_head {
+                    let text = String::from_utf8_lossy(&task.bytes);
+                    let rewritten = match rewrite {
+                        RewriteKind::Css => schemes::rewrite_css_urls(&text, &own_schemes).into_bytes(),
+                        RewriteKind::Html => rewriting::rewrite_html(&text, &own_schemes, true).into_bytes(),
+                        RewriteKind::JavaScript => rewriting::rewrite_js_imports(&text, &own_schemes).into_bytes(),
+                        RewriteKind::None => task.bytes,
+                    };
+                    head.headers
+                        .retain(|(name, _)| !name.eq_ignore_ascii_case("Content-Length"));
+                    head.headers
+                        .push(("Content-Length".to_string(), rewritten.len().to_string()));
+                    sink.send_head(head);
+                    sink.push_bytes(rewritten);
+                }
+            }
+            sink.finish();
+            counted::release(task.response);
+            super::soon(&[], move || {
+                runtime::send(this, "release", &[]);
+            });
+        }
+    }
 }
 
 extern "C-unwind" fn failed(this: Id, _: Sel, error: Id) {
@@ -288,16 +489,23 @@ extern "C-unwind" fn failed(this: Id, _: Sel, error: Id) {
         return stopped_task("This task has already been stopped");
     };
     if task.response != 0 {
-        crate::apple::shared::counted::release(task.response);
+        counted::release(task.response);
     }
     let domain = string::get(runtime::send(error, "domain", &[]));
     let code = runtime::send(error, "code", &[]) as isize;
     let text = string::get(runtime::send(error, "localizedDescription", &[]));
-    super::soon(&[], move || {
-        // A part of a page hears of it as its sender goes.
-        if let For::Load(load) = task.wanted {
-            loading::fail(load, &domain, code, &text);
+    match task.wanted {
+        For::Load(load) => {
+            super::soon(&[], move || {
+                loading::fail(load, &domain, code, &text);
+                runtime::send(this, "release", &[]);
+            });
         }
-        runtime::send(this, "release", &[]);
-    });
+        For::Stream { sink, .. } => {
+            sink.fail(text);
+            super::soon(&[], move || {
+                runtime::send(this, "release", &[]);
+            });
+        }
+    }
 }

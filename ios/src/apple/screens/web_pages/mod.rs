@@ -4,14 +4,22 @@
 //! mean), `screens::pickers` (where the page is drawn) and `loader::android_web` (the phone app).
 //! On the PC there is no viewer: `is_available` says no and pages stay text.
 //!
-//! Main parts, in order: `PageScreen` and `News`, the open pages, `load`, settings and scripts, running
-//! scripts, answers, touches, and what the app tells (`told`).
+//! Main parts, in order: `PageScreen` and `News`, open pages and lifecycle, `load`, profile deletion,
+//! running scripts and media control, and incoming events (`told`).
 
+pub mod bodies;
 mod cookies;
+mod files;
 mod requests;
+pub mod rewriting;
+pub mod schemes;
+mod setup;
+pub mod streams;
 mod touches;
+#[cfg(feature = "own_tests")]
+mod web_pages_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -25,8 +33,10 @@ use crate::apple::shared::object::define_class;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 
-pub use cookies::{cookies_from, lines_for};
-pub use requests::{answer, bytes_of, file_bytes, given_from, Given, Part, Reply};
+pub use cookies::{cookies_from, forget_profile, lines_for};
+pub use files::{file_bytes, file_bytes_within, path_is_allowed_within};
+pub use requests::{bytes_of, given_from, head_from, open_request, Given, Part, Reply};
+pub use setup::{names_changed, quoted};
 pub(in crate::apple::screens) use touches::{register_touches, scroll_view};
 
 /// What the phone app does for page `token`: a command and its words. Says whether it was taken.
@@ -46,12 +56,45 @@ pub fn is_available() -> bool {
     SCREEN.get().is_some()
 }
 
-/// A link, form or script that wants the view to go somewhere.
+/// A link, form or script that wants the view or one of its frames to go somewhere.
 pub struct Link {
     pub address: String,
     pub by_tap: bool,
     /// Whether the whole page is to go, not just a frame in it.
     pub main_frame: bool,
+    /// Verified identifier of the frame inside Android's WebView, or empty if uncertain.
+    pub frame_key: String,
+    /// Present for subframe navigations: give `"0"` to cancel/empty when known, `"1"` to allow.
+    pub answer: Option<Answer>,
+}
+
+/// A script message posted from a page frame in a specific content world.
+pub struct FrameMessage {
+    pub world: Id,
+    pub is_main_frame: bool,
+    pub frame_key: String,
+    pub origin: String,
+    /// Origin-verified document URL reported by Android.
+    pub url: String,
+    pub json: String,
+}
+
+/// A camera or microphone permission request from a web page, with real frame info when known.
+pub struct PermissionRequest {
+    pub origin: String,
+    pub capture_type: u64,
+    pub is_main_frame: Option<bool>,
+    pub frame_key: String,
+    pub frame_url: String,
+}
+
+/// Per-page request routing context read on loader threads.
+#[derive(Default)]
+pub(super) struct PageContext {
+    pub schemes: Vec<String>,
+    pub file_access_root: Option<String>,
+    pub cookie_storage: Id,
+    pub page_origin: String,
 }
 
 /// What a kind of web view does with the news of its pages, always on the main thread.
@@ -62,13 +105,15 @@ pub struct News {
     pub failed: fn(Id, isize, &str),
     pub titled: fn(Id, &str),
     pub progressed: fn(Id, f64),
-    pub link: fn(Id, &Link),
+    pub link: fn(Id, Link),
     /// The page went to an address by itself; whether that is a place within the same page.
     pub went: fn(Id, &str, bool),
-    /// A script posted a message from a world: a list of the handler's name and the body, as JSON.
-    pub message: fn(Id, Id, String, Answer),
+    /// A script posted a message from a frame and world.
+    pub message: fn(Id, FrameMessage, Answer),
     /// A script asks a question ("alert", "confirm" or "prompt") with its texts as a JSON list.
     pub dialog: fn(Id, &str, String, Answer),
+    /// A page requests camera/microphone capture, with frame metadata when known.
+    pub permission: fn(Id, PermissionRequest, Answer),
     /// A script or link wants a new window.
     pub window: fn(Id, &str),
     pub closed: fn(Id),
@@ -106,19 +151,31 @@ impl Drop for Answer {
 }
 
 type Outcome = Box<dyn FnOnce(String) + Send>;
+type ProfileDeleteCallback = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 struct Page {
     view: Id,
     /// The same view as a weak reference, for news that comes while it may be ending.
     weak: Box<Id>,
     news: &'static News,
-    /// The page's own bytes, until the viewer has taken them. Content of the app's own is kept, with
-    /// the address it was asked for under.
+    /// The page's own bytes, until the viewer has taken them.
     main: Option<(Given, Option<String>)>,
     /// The number of the newest load; news of an older one no longer counts.
     loads: u64,
     /// The content worlds in use; the first is the page's own.
     worlds: Vec<Id>,
+    /// Worlds already registered on Android with `start.js` and `addWebMessageListener`.
+    prepared_worlds: HashSet<Id>,
+    /// Custom schemes registered on this view's configuration.
+    schemes: Vec<String>,
+    /// Optional `allowingReadAccessToURL:` path scope for `file://` loads.
+    file_access_root: Option<String>,
+    /// Profile name used on Android (`""` for default).
+    profile: String,
+    /// Retained `NSHTTPCookieStorage` belonging to this page's `WKWebsiteDataStore`.
+    cookie_storage: Id,
+    /// Current main-document origin (`scheme://host[:port]`) for fetch `same-origin` checks.
+    page_origin: String,
     outcomes: HashMap<u64, Outcome>,
     next: u64,
 }
@@ -140,6 +197,7 @@ impl Page {
 
 const TOKEN: &str = "webPageToken";
 const HOLDER: &str = "webPageHolder";
+const DETACHED: &str = "webPageDetached";
 /// What a script comes to when its page is gone first.
 const GONE: &str = r#"{"e":"The page is gone"}"#;
 /// A place in the list of pictures that is a page: this and its number.
@@ -148,6 +206,8 @@ const PAGE_PATH: &str = "web:";
 /// How many pages are open, so that drawing other views costs nothing.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static PAGES: Mutex<Option<HashMap<u64, Page>>> = Mutex::new(None);
+static NEXT_PROFILE_DELETE: AtomicU64 = AtomicU64::new(1);
+static PROFILE_DELETES: Mutex<Option<HashMap<u64, ProfileDeleteCallback>>> = Mutex::new(None);
 
 fn pages() -> MutexGuard<'static, Option<HashMap<u64, Page>>> {
     PAGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -155,6 +215,17 @@ fn pages() -> MutexGuard<'static, Option<HashMap<u64, Page>>> {
 
 fn with_page<Told>(token: u64, look: impl FnOnce(&mut Page) -> Told) -> Option<Told> {
     pages().as_mut().and_then(|pages| pages.get_mut(&token)).map(look)
+}
+
+/// The own schemes, file-access scope, cookie storage, and origin of page `token`.
+pub(super) fn page_context(token: u64) -> PageContext {
+    with_page(token, |page| PageContext {
+        schemes: page.schemes.clone(),
+        file_access_root: page.file_access_root.clone(),
+        cookie_storage: page.cookie_storage,
+        page_origin: page.page_origin.clone(),
+    })
+    .unwrap_or_default()
 }
 
 /// The view of a page, held until the caller releases it, and what it does with news.
@@ -177,6 +248,12 @@ pub fn is_open(view: Id) -> bool {
     token_of(view) != 0
 }
 
+/// The Android profile name of an open view, or `""` for the default profile.
+pub fn profile_of(view: Id) -> String {
+    let token = token_of(view);
+    with_page(token, |page| page.profile.clone()).unwrap_or_default()
+}
+
 /// The views that show a page now.
 pub fn open_views() -> Vec<Id> {
     pages()
@@ -184,8 +261,44 @@ pub fn open_views() -> Vec<Id> {
         .map_or(Vec::new(), |pages| pages.values().map(|page| page.view).collect())
 }
 
-/// Has the viewer take a picture of the page as it is, which drawing the view's layer then uses;
-/// `done` runs on the main thread.
+/// Tells Android to delete a WebView profile once its `WKWebsiteDataStore` is gone.
+pub fn delete_profile(profile: &str) {
+    if profile.is_empty() {
+        return;
+    }
+    cookies::forget_profile(profile);
+    ask(0, "deleteProfile", &[profile, "0"]);
+}
+
+/// Asks Android to delete a WebView profile and delivers the true deletion result to `done`.
+pub fn delete_profile_with_result(profile: &str, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    if profile.is_empty() {
+        return done(Ok(()));
+    }
+    cookies::forget_profile(profile);
+    if !is_available() {
+        return done(Ok(()));
+    }
+    let callback_id = NEXT_PROFILE_DELETE.fetch_add(1, Ordering::Relaxed);
+    PROFILE_DELETES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(callback_id, Box::new(done));
+    let id_text = callback_id.to_string();
+    if !ask(0, "deleteProfile", &[profile, &id_text]) {
+        if let Some(callback) = PROFILE_DELETES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+            .and_then(|map| map.remove(&callback_id))
+        {
+            callback(Ok(()));
+        }
+    }
+}
+
+/// Has the viewer take a picture of the page as it is; `done` runs on the main thread.
 pub fn take_picture(view: Id, done: impl FnOnce() + Send + 'static) {
     let token = token_of(view);
     counted::retain(view);
@@ -216,27 +329,36 @@ pub(in crate::apple::screens) fn piece(view: Id) -> Option<Piece> {
     if OPEN.load(Ordering::Relaxed) == 0 {
         return None;
     }
-    let size: Size = match token_of(view) {
-        0 => return None,
-        _ => super::views::state::view_frame(view, 0).size,
-    };
+    let token = token_of(view);
+    if token == 0 {
+        return None;
+    }
+    let size: Size = super::views::state::view_frame(view, 0).size;
     let place = Rect::new(0.0, 0.0, size.width, size.height);
-    Some(Piece::File(format!("{PAGE_PATH}{}", token_of(view)), place))
+    Some(Piece::File(format!("{PAGE_PATH}{token}"), place))
 }
 
-/// Ends the page of a view that is gone.
+/// Ends the page of a view that is gone or detached, closing every active stream and waking waiters.
 fn end(holder: Id) {
     let token = property_get(holder, TOKEN).unwrap_or(0);
+    let detached = property_get(holder, DETACHED).unwrap_or(0) != 0;
     let page = pages().as_mut().and_then(|pages| pages.remove(&token));
+    streams::page_closed(token);
+    bodies::clear_bodies(token);
     ask(token, "close", &[]);
     if let Some(mut page) = page {
         counted::store_weak(&mut *page.weak, 0);
+        if page.cookie_storage != 0 {
+            counted::release(page.cookie_storage);
+        }
         OPEN.fetch_sub(1, Ordering::Relaxed);
         pieces::keep_picture(&format!("{PAGE_PATH}{token}"), 0);
         for (_, done) in page.outcomes {
             done(GONE.to_string());
         }
-        (page.news.gone)(page.view);
+        if !detached {
+            (page.news.gone)(page.view);
+        }
     }
     runtime::object_finished(holder);
 }
@@ -251,18 +373,31 @@ pub fn close(view: Id) {
     }
 }
 
+/// Detaches a dead Android viewer without firing `news.gone`, so `reload` still has its history.
+fn detach(view: Id) {
+    if let Some(holder) = property_get(view, HOLDER).filter(|&holder| holder != 0) {
+        property_set(holder as Id, DETACHED, 1);
+    }
+    close(view);
+}
+
 /// How a page is shown.
 pub struct Settings {
     pub clear: bool,
     pub scripts: bool,
     pub inline_media: bool,
-    pub media_needs_tap: bool,
+    /// Bitmask of `WKAudiovisualMediaTypes`: 0 none, 1 audio, 2 video, 3 both.
+    pub media_needs_tap_mask: u64,
     pub zooms: bool,
-    /// Keeps nothing after the view is gone.
-    pub private: bool,
+    /// Android WebView profile name (`""` for default).
+    pub profile: String,
+    /// Isolated `NSHTTPCookieStorage` belonging to this view's data store.
+    pub cookie_storage: Id,
     pub browser_name: String,
     /// The schemes the app answers for itself.
     pub schemes: Vec<String>,
+    pub allow_file_access_from_file_urls: bool,
+    pub allow_universal_access_from_file_urls: bool,
 }
 
 /// A script of the app's own for each page.
@@ -281,8 +416,12 @@ pub struct Load {
     pub scripts: Vec<OwnScript>,
     /// Each world with names its scripts can post to; the page's own world is first.
     pub handlers: Vec<(Id, Vec<String>)>,
+    /// Additional content worlds (such as `defaultClientWorld` and named worlds) to prepare.
+    pub extra_worlds: Vec<Id>,
     /// The cookies of the view's store, as `lines_for` writes them.
     pub cookies: Vec<(String, String)>,
+    /// Optional `allowingReadAccessToURL:` path scope for `file://` loads.
+    pub file_access_root: Option<String>,
 }
 
 /// Shows a page in the phone's viewer; `false` when there is none.
@@ -294,20 +433,25 @@ pub fn load(view: Id, news: &'static News, load: Load) -> bool {
     if token == 0 {
         return false;
     }
-    set_up(token, &load);
+    setup::set_up(token, &load);
     touches::page_changed(view);
     let number = with_page(token, |page| {
         page.loads += 1;
         page.loads
     });
     let number = number.unwrap_or(0).to_string();
+    let virtual_address = schemes::to_virtual(&load.address, &load.settings.schemes);
+    let is_virtual = schemes::is_virtual(&virtual_address);
     let text = load.given.is_own && !load.address.contains("://");
     let shown = if text {
-        let page = load.given.text();
-        ask(token, "show", &[&number, &load.address, &load.given.kind, &page])
+        let mut page = load.given.text();
+        if is_virtual && !load.settings.schemes.is_empty() {
+            page = rewriting::rewrite_html(&page, &load.settings.schemes, true);
+        }
+        ask(token, "show", &[&number, &virtual_address, &load.given.kind, &page])
     } else {
         with_page(token, |page| page.main = Some((load.given, None)));
-        ask(token, "load", &[&number, &load.address])
+        ask(token, "load", &[&number, &virtual_address])
     };
     if !shown {
         close(view);
@@ -336,10 +480,18 @@ fn open(view: Id, news: &'static News) -> u64 {
         main: None,
         loads: 0,
         worlds: Vec::new(),
+        prepared_worlds: HashSet::new(),
+        schemes: Vec::new(),
+        file_access_root: None,
+        profile: String::new(),
+        cookie_storage: 0,
+        page_origin: String::new(),
         outcomes: HashMap::new(),
         next: 0,
     };
     pages().get_or_insert_with(HashMap::new).insert(token, page);
+    streams::page_opened(token);
+    bodies::page_opened(token);
     OPEN.fetch_add(1, Ordering::Relaxed);
     property_set(view, TOKEN, token);
     property_set_object(view, HOLDER, holder);
@@ -347,8 +499,6 @@ fn open(view: Id, news: &'static News) -> u64 {
     runtime::send(view, "setNeedsDisplay", &[]);
     token
 }
-
-// ----- Settings and scripts -----
 
 fn flag(on: bool) -> &'static str {
     if on {
@@ -358,128 +508,44 @@ fn flag(on: bool) -> &'static str {
     }
 }
 
-/// A character by its number, as a script writes one.
-fn escaped(character: char) -> String {
-    let start = "\\u";
-    format!("{start}{:04x}", character as u32)
-}
+// ----- Running scripts and media control -----
 
-/// A text as a script writes it.
-pub fn quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for character in text.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '<' => out.push_str(&escaped(character)),
-            // Control characters, and the two line ends a script's text may not hold.
-            other if matches!(other as u32, 0..0x20 | 0x2028 | 0x2029) => out.push_str(&escaped(other)),
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn name_list(names: &[String]) -> String {
-    let names: Vec<String> = names.iter().map(|name| quoted(name)).collect();
-    format!("[{}]", names.join(","))
-}
-
-/// The place of a world in the page's list, which is its name in the viewer.
-fn world_name(token: u64, world: Id) -> String {
-    with_page(token, |page| {
-        let known = page.worlds.iter().position(|&known| known == world);
-        known.unwrap_or_else(|| {
-            page.worlds.push(world);
-            page.worlds.len() - 1
-        })
-    })
-    .unwrap_or(0)
-    .to_string()
-}
-
-/// Takes from a world's scripts what would only fail while the game's internet is switched off. The
-/// viewer itself keeps them from it (IosWebPages.kt `cutOff`).
-fn cut_off(token: u64, world: &str) {
-    let names = "[\"WebSocket\", \"WebTransport\", \"RTCPeerConnection\", \"webkitRTCPeerConnection\"]";
-    if !requests::phone_may_load() {
-        let script = format!("for (const name of {names}) delete window[name];");
-        ask(token, "start", &[world, "0", &script]);
-    }
-}
-
-fn set_up(token: u64, load: &Load) {
-    let settings = &load.settings;
-    let words = [
-        flag(settings.clear),
-        flag(settings.scripts),
-        flag(settings.inline_media),
-        flag(settings.media_needs_tap),
-        flag(settings.zooms),
-        flag(settings.private),
-        flag(requests::phone_may_load()),
-        &settings.browser_name,
-        &settings.schemes.join(","),
-    ];
-    ask(token, "open", &words);
-    if load.handlers.is_empty() {
-        cut_off(token, "0");
-    }
-    for (world, names) in &load.handlers {
-        cut_off(token, &world_name(token, *world));
-        let start = include_str!("start.js").replace("NAMES", &name_list(names));
-        ask(token, "start", &[&world_name(token, *world), "0", &start]);
-    }
-    for script in &load.scripts {
-        let source = if script.main_only {
-            format!("if (window.top === window) {{\n{}\n}}", script.source)
-        } else {
-            script.source.clone()
-        };
-        let world = world_name(token, script.world);
-        ask(token, "start", &[&world, flag(script.at_end), &source]);
-    }
-    for (address, line) in &load.cookies {
-        ask(token, "cookie", &[address, line]);
-    }
-}
-
-/// Tells an open page which names its scripts can post to now.
-pub fn names_changed(view: Id, world: Id, names: &[String]) {
-    let token = token_of(view);
-    if token != 0 {
-        let script = format!("window.gamebridgeNames&&gamebridgeNames({})", name_list(names));
-        ask(token, "run", &["0", &world_name(token, world), &script, "0"]);
-    }
-}
-
-// ----- Running scripts -----
-
-/// Runs a script in the page; `done` gets its value as the viewer writes it (JSON), on any thread.
+/// Runs a script in the page's main frame; `done` gets its JSON value on any thread.
 pub fn run(view: Id, world: Id, script: &str, done: impl FnOnce(String) + Send + 'static) {
-    start_script(view, world, |_| (script.to_string(), true), done);
+    run_in_frame(view, world, "main", script, done);
 }
 
-/// Runs a script that answers later itself: it posts "result", its number and the JSON to the host.
-/// The app ends the wait when the script can't run or its page goes away first.
+/// Runs a script in a specific frame (`"main"` or `"f:..."`) and content world.
+pub fn run_in_frame(view: Id, world: Id, frame_key: &str, script: &str, done: impl FnOnce(String) + Send + 'static) {
+    start_script(view, world, frame_key, |_| (script.to_string(), true), done);
+}
+
+/// Runs a script that answers later via `gamebridgeHost.postMessage("result" + ...)` in the main frame.
 pub fn run_until_told(
     view: Id,
     world: Id,
     script: impl FnOnce(u64) -> String,
     done: impl FnOnce(String) + Send + 'static,
 ) {
-    let marked = |number| format!("{}\n;window.gamebridgePage || \"none\"", script(number));
-    start_script(view, world, |number| (marked(number), false), done);
+    run_until_told_in_frame(view, world, "main", script, done);
 }
 
-/// Makes the script for its number, and says whether its own value is the answer.
+/// Runs an async script in a specific frame and content world.
+pub fn run_until_told_in_frame(
+    view: Id,
+    world: Id,
+    frame_key: &str,
+    script: impl FnOnce(u64) -> String,
+    done: impl FnOnce(String) + Send + 'static,
+) {
+    let marked = |number| format!("{}\n;window.gamebridgePage || \"none\"", script(number));
+    start_script(view, world, frame_key, |number| (marked(number), false), done);
+}
+
 fn start_script(
     view: Id,
     world: Id,
+    frame_key: &str,
     script: impl FnOnce(u64) -> (String, bool),
     done: impl FnOnce(String) + Send + 'static,
 ) {
@@ -489,9 +555,30 @@ fn start_script(
     };
     let (script, answers) = script(number);
     let later = flag(!answers).to_string();
-    let words = [&number.to_string(), &world_name(token, world), &script, &later];
-    if !ask(token, "run", &words.map(String::as_str)) {
+    let world_label = setup::ensure_world(token, world);
+    let frame = if frame_key.is_empty() { "main" } else { frame_key };
+    let number_text = number.to_string();
+    let words = [
+        number_text.as_str(),
+        world_label.as_str(),
+        frame,
+        script.as_str(),
+        later.as_str(),
+    ];
+    if !ask(token, "run", &words) {
         settle(token, number, GONE.to_string());
+    }
+}
+
+/// Runs a media control action (`pause`, `suspend`, `resume`, `close`, `state`) in every frame.
+pub fn media_control(view: Id, action: &str, done: impl FnOnce(String) + Send + 'static) {
+    let token = token_of(view);
+    let Some(number) = owe(token, Box::new(done)) else {
+        return;
+    };
+    let number_text = number.to_string();
+    if !ask(token, "media", &[action, &number_text]) {
+        settle(token, number, "0".to_string());
     }
 }
 
@@ -515,7 +602,7 @@ fn settle(token: u64, number: u64, answer: String) {
     }
 }
 
-/// A simple command for the view's page, such as "stop", "back" or "forward".
+/// A simple command for the view's page, such as "stop".
 pub fn command(view: Id, name: &str, words: &[&str]) -> bool {
     let token = token_of(view);
     token != 0 && ask(token, name, words)
@@ -529,6 +616,22 @@ pub fn told(token: u64, kind: &str, words: Vec<String>) {
         let mut words = words.into_iter();
         let number = words.next().and_then(|number| number.parse().ok()).unwrap_or(0u64);
         return settle(token, number, words.next().unwrap_or_default());
+    }
+    if kind == "profileDeleted" {
+        let callback_id = words.first().and_then(|text| text.parse::<u64>().ok()).unwrap_or(0);
+        let ok = words.get(1).map(String::as_str) == Some("1");
+        let reason = words.get(2).cloned().unwrap_or_default();
+        if let Some(callback) = PROFILE_DELETES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+            .and_then(|map| map.remove(&callback_id))
+        {
+            later(move || {
+                callback(if ok { Ok(()) } else { Err(reason) });
+            });
+        }
+        return;
     }
     let kind = kind.to_string();
     later(move || deliver(token, &kind, words));
@@ -551,18 +654,33 @@ fn deliver(token: u64, kind: &str, words: Vec<String>) {
         "title" => (news.titled)(view, word(0)),
         "progress" => (news.progressed)(view, number(0)),
         "link" => {
-            let link = Link {
-                address: word(0).to_string(),
-                by_tap: word(1) == "1",
-                main_frame: word(2) == "1",
+            let main_frame = word(2) == "1";
+            let question = word(3);
+            let answer = if !main_frame && !question.is_empty() {
+                Some(owed(token, question))
+            } else {
+                None
             };
-            (news.link)(view, &link);
+            let link = Link {
+                address: schemes::from_virtual(word(0)),
+                by_tap: word(1) == "1",
+                main_frame,
+                frame_key: word(4).to_string(),
+                answer,
+            };
+            (news.link)(view, link);
         }
-        "went" => (news.went)(view, word(0), word(1) == "1"),
-        "window" => (news.window)(view, word(0)),
+        "went" => {
+            let real_address = schemes::from_virtual(word(0));
+            if let Some(origin) = schemes::origin_part(&real_address) {
+                with_page(token, |page| page.page_origin = origin);
+            }
+            (news.went)(view, &real_address, word(1) == "1");
+        }
+        "window" => (news.window)(view, &schemes::from_virtual(word(0))),
         "closed" => (news.closed)(view),
         "ended" => {
-            close(view);
+            detach(view);
             (news.ended)(view);
         }
         "cookies" => {
@@ -572,9 +690,32 @@ fn deliver(token: u64, kind: &str, words: Vec<String>) {
         "scrolled" => touches::scrolled(view, [number(0), number(1), number(2), number(3)]),
         "message" => {
             let world = with_page(token, |page| page.worlds.get(number(1) as usize).copied()).flatten();
-            (news.message)(view, world.unwrap_or(0), word(2).to_string(), owed(token, word(0)));
+            let frame_message = FrameMessage {
+                world: world.unwrap_or(0),
+                is_main_frame: word(2) == "1",
+                frame_key: word(3).to_string(),
+                origin: schemes::from_virtual(word(4)),
+                url: schemes::from_virtual(word(5)),
+                json: word(6).to_string(),
+            };
+            (news.message)(view, frame_message, owed(token, word(0)));
         }
         "dialog" => (news.dialog)(view, word(1), word(2).to_string(), owed(token, word(0))),
+        "permission" => {
+            let is_main_frame = match word(3) {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            };
+            let request = PermissionRequest {
+                origin: schemes::from_virtual(word(1)),
+                capture_type: word(2).parse::<u64>().unwrap_or(0),
+                is_main_frame,
+                frame_key: word(4).to_string(),
+                frame_url: schemes::from_virtual(word(5)),
+            };
+            (news.permission)(view, request, owed(token, word(0)));
+        }
         _ => crate::log!("web page: news of an unknown kind, \"{kind}\""),
     }
     counted::release(view);

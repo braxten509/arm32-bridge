@@ -7,6 +7,7 @@ package dev.braxten.gamebridge
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.media.Image
 import android.view.ViewGroup
 import java.nio.ByteBuffer
@@ -29,6 +30,50 @@ internal object IosWebNatives {
         isPage: Boolean,
         headers: String,
     ): ByteArray?
+
+    external fun requestRead(
+        streamId: Long,
+        buffer: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int
+
+    external fun requestClose(streamId: Long)
+
+    external fun stageBody(
+        token: Long,
+        bodyId: Long,
+        documentId: Long,
+        origin: String,
+        method: String,
+        address: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): Boolean
+
+    external fun refuseBody(
+        token: Long,
+        bodyId: Long,
+    )
+
+    external fun dropBody(
+        token: Long,
+        bodyId: Long,
+    )
+
+    external fun clearDocumentBodies(
+        token: Long,
+        documentId: Long,
+    )
+
+    external fun recordCredentials(
+        token: Long,
+        documentId: Long,
+        origin: String,
+        method: String,
+        address: String,
+        mode: String,
+    )
 }
 
 /** The game's side of the camera (ios/src/loader/android_camera.rs). */
@@ -130,7 +175,18 @@ internal class IosPhoneViews(
         words: String,
     ) {
         if (isClosed) return
-        val news = IosWebNews(IosWebNatives::news, IosWebNatives::request)
+        val news =
+            IosWebNews(
+                IosWebNatives::news,
+                IosWebNatives::request,
+                IosWebNatives::requestRead,
+                IosWebNatives::requestClose,
+                IosWebNatives::stageBody,
+                IosWebNatives::refuseBody,
+                IosWebNatives::dropBody,
+                IosWebNatives::clearDocumentBodies,
+                IosWebNatives::recordCredentials,
+            )
         val pages =
             pictures.pages ?: IosWebPages(activity, pictures, screen, gameId, news).also { pictures.pages = it }
         pages.command(token, command, words.split(IosWebPages.BETWEEN))
@@ -148,8 +204,16 @@ internal class IosPhoneViews(
         camera.command(command, words.split(IosWebPages.BETWEEN))
     }
 
-    /** Takes Android's answer to a question if it is about the camera. */
-    fun answered(request: Int) = pictures.phoneCamera?.answered(request) == true
+    /** Takes Android's answer to a permission question if it belongs to web pages or the camera. */
+    fun answered(request: Int) =
+        pictures.pages?.answered(request) == true || pictures.phoneCamera?.answered(request) == true
+
+    /** Takes Android's activity result if it belongs to a web page's file chooser. */
+    fun activityResult(
+        request: Int,
+        result: Int,
+        data: Intent?,
+    ) = pictures.pages?.activityResult(request, result, data) == true
 
     fun leave() {
         isAway = true

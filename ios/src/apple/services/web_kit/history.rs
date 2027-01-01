@@ -82,6 +82,8 @@ pub(super) struct Entry {
     pub initial_url: Id,
     /// What the program gave itself, and its kind; nothing for pages that are asked for again.
     pub content: Option<(Vec<u8>, String)>,
+    /// Optional `allowingReadAccessToURL:` path scope kept for `file://` history entries.
+    pub file_access_root: Option<String>,
 }
 
 /// Puts a page into the list as `change` says.
@@ -101,6 +103,9 @@ pub(super) fn record(view: Id, entry: Entry, change: History) {
         property_set_object(item, "itemContent", held);
         runtime::send(held, "release", &[]);
         property_set_object(item, "itemKind", super::text(&kind));
+    }
+    if let Some(root) = entry.file_access_root {
+        property_set_object(item, "itemFileAccessRoot", super::text(&root));
     }
     let mut list = items(view);
     let at = place(view);
@@ -159,13 +164,28 @@ pub(super) fn went(view: Id, entry: Entry, change: History) {
     }
 }
 
-/// The request of the page shown now, and what it was made of, for reloading.
-pub(super) fn current_source(view: Id) -> Option<(Id, Source)> {
+/// The request, content source, and file read-access scope of the page shown now, for reloading.
+pub(super) fn current_source(view: Id) -> Option<(Id, Source, Option<String>)> {
     let item = *items(view).get(place(view))?;
     Some(source_of(item))
 }
 
-fn source_of(item: Id) -> (Id, Source) {
+/// The `allowingReadAccessToURL:` scope of the currently active history entry, if any.
+pub(super) fn current_file_access_root(view: Id) -> Option<String> {
+    let item = *items(view).get(place(view))?;
+    file_access_root_of(item)
+}
+
+fn file_access_root_of(item: Id) -> Option<String> {
+    let stored = property_get(item, "itemFileAccessRoot").unwrap_or(0) as Id;
+    if stored == 0 {
+        return None;
+    }
+    let root = string::get(stored);
+    (!root.is_empty()).then_some(root)
+}
+
+fn source_of(item: Id) -> (Id, Source, Option<String>) {
     let request = property_get(item, "itemRequest").unwrap_or(0) as Id;
     let source = match property_get(item, "itemContent") {
         Some(held) if held != 0 => Source::Own {
@@ -174,7 +194,7 @@ fn source_of(item: Id) -> (Id, Source) {
         },
         _ => Source::Request,
     };
-    (request, source)
+    (request, source, file_access_root_of(item))
 }
 
 /// Loads the item `offset` places from the current one, if there is one.
@@ -183,8 +203,8 @@ pub(super) fn go_by(view: Id, offset: isize) -> Id {
     let Some(to) = place(view).checked_add_signed(offset).filter(|&to| to < list.len()) else {
         return 0;
     };
-    let (request, source) = source_of(list[to]);
-    loading::start_from_history(view, request, source, History::Move(to))
+    let (request, source, file_access_root) = source_of(list[to]);
+    loading::start_from_history(view, request, source, History::Move(to), file_access_root)
 }
 
 extern "C" fn can_go_back(this: Id, _: Sel) -> bool {

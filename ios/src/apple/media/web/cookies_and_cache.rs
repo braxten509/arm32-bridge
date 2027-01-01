@@ -555,3 +555,14 @@ extern "C" fn storage_sorted_cookies(this: Id, _: Sel, descriptors: Id) -> Id {
         runtime::send(array, "sortedArrayUsingDescriptors:", &[descriptors])
     }
 }
+
+/// Drops every cookie kept for a private `NSHTTPCookieStorage` when its data store ends.
+pub(super) fn forget_storage(storage: Id) {
+    if storage == 0 {
+        return;
+    }
+    let removed = jars().as_mut().and_then(|map| map.remove(&storage));
+    if let Some(removed) = removed {
+        release_all(removed);
+    }
+}

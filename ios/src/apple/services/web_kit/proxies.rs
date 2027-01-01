@@ -50,16 +50,16 @@ pub(super) fn for_view(view: Id) -> Option<Proxy> {
         .find_map(proxy_of)
 }
 
-/// Asks for a page, through `proxy` when there is one. Waits for the server, so never on the main thread.
-pub(super) fn fetch(request: Id, proxy: Option<Proxy>) -> Option<(Id, Response)> {
+/// Asks for a page, through `proxy` when there is one, using the data store's isolated `cookie_storage`.
+pub(super) fn fetch(request: Id, proxy: Option<Proxy>, cookie_storage: Id) -> Option<(Id, Response)> {
     let Some(proxy) = proxy else {
-        return direct(request);
+        return direct(request, cookie_storage);
     };
     let url = runtime::send(request, "URL", &[]);
     let address = string::get(runtime::send(url, "absoluteString", &[]));
     let (scheme, host, port, uri) = split_url(&address)?;
     if proxy.excludes(&host) || !global_mode().reaches_internet() {
-        return direct(request);
+        return direct(request, cookie_storage);
     }
     let asked = Request {
         port: effective_port(&scheme, port),
@@ -76,20 +76,33 @@ pub(super) fn fetch(request: Id, proxy: Option<Proxy>) -> Option<(Id, Response)>
     // Secure pages need a tunnel with its own handshake, which the engine has no code for.
     if asked.scheme != "http" {
         crate::log!("web view: {address} can't go through the proxy; only plain HTTP can");
-        return proxy.allows_failover().then(|| direct(request)).flatten();
+        return proxy
+            .allows_failover()
+            .then(|| direct(request, cookie_storage))
+            .flatten();
     }
     match exchange(&proxy, &asked) {
         Some(response) => {
             let _ = record_global_exchange(&asked, &response);
             Some((url, response))
         }
-        None => proxy.allows_failover().then(|| direct(request)).flatten(),
+        None => proxy
+            .allows_failover()
+            .then(|| direct(request, cookie_storage))
+            .flatten(),
     }
 }
 
-fn direct(request: Id) -> Option<(Id, Response)> {
+fn direct(request: Id, cookie_storage: Id) -> Option<(Id, Response)> {
     gamebridge_offline::is_global_active()
-        .then(|| crate::apple::media::web::fetch_request_object(request))
+        .then(|| {
+            crate::apple::media::web::fetch_request_with_cookies(
+                request,
+                cookie_storage,
+                crate::apple::media::web::CredentialsMode::Include,
+                None,
+            )
+        })
         .flatten()
 }
 

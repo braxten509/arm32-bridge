@@ -465,6 +465,20 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResize(
     WINDOW_HEIGHT.store(height.max(1) as u32, Ordering::Relaxed);
 }
 
+/// Reports a real display rotation or size change from Android to settle on the game's main thread.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDisplayTurned(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    width: jint,
+    height: jint,
+    orientation: jint,
+) {
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::scene_windows::screen_resized(width, height, orientation as isize);
+    })));
+}
+
 /// Receives one pointer change and any historical samples supplied by Android. More pointers of the same event
 /// follow until `is_last`.
 #[no_mangle]

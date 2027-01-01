@@ -119,7 +119,6 @@ const EXTENSIONS: &[Described] = &[
         of_object: &[
             ("certificateChain", EmptyList),
             ("qualifiedServerTrust", Nothing),
-            ("closeAllMediaPresentations", Nothing),
             ("printOperationWithPrintInfo:", Nothing),
             ("goBack:", Itself),
             ("goForward:", Itself),
@@ -216,10 +215,6 @@ fn register_custom_methods() {
                     "dismissImmersiveEnvironmentWithCompletionHandler:",
                     complete_void as usize,
                 ),
-                ("pauseAllMediaPlayback:", complete_void as usize),
-                ("resumeAllMediaPlayback:", complete_void as usize),
-                ("suspendAllMediaPlayback:", complete_void as usize),
-                ("requestMediaPlaybackState:", complete_zero as usize),
                 ("fetchDataOfTypes:completionHandler:", complete_empty_data as usize),
                 ("restoreData:completionHandler:", complete_nil_error as usize),
             ],
@@ -383,10 +378,6 @@ extern "C" fn complete_void(_this: Id, _: Sel, completion: usize) {
 }
 
 extern "C" fn complete_nil(_this: Id, _: Sel, completion: usize) {
-    answer_later(completion, [0, 0, 0], &[]);
-}
-
-extern "C" fn complete_zero(_this: Id, _: Sel, completion: usize) {
     answer_later(completion, [0, 0, 0], &[]);
 }
 

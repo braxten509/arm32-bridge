@@ -24,6 +24,17 @@ const MOST_REDIRECTS: usize = 20;
 /// `NSHTTPCookieAcceptPolicyNever`.
 const NEVER_ACCEPT: usize = 1;
 
+/// How a web-page fetch treats cookies across the initial request and every redirect hop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialsMode {
+    /// Never send cookies and never store `Set-Cookie` on any hop.
+    Omit,
+    /// Send and store cookies only while the hop's origin matches the initiating page's origin.
+    SameOrigin,
+    /// Send and store cookies on every hop (using the page's data store jar).
+    Include,
+}
+
 /// The cookies one question may use.
 #[derive(Clone, Copy)]
 pub(crate) struct Jar {
@@ -44,6 +55,15 @@ impl Jar {
         }
     }
 
+    /// A specific `NSHTTPCookieStorage` (such as a `WKWebsiteDataStore`'s private jar).
+    pub(super) fn for_storage(storage: Id) -> Self {
+        Self {
+            storage,
+            sends: storage != 0,
+            keeps: storage != 0,
+        }
+    }
+
     /// What a session's configuration and the request itself allow.
     pub(super) fn of(configuration: Id, request: Id) -> Self {
         let yes = |object: Id, message: &str| object == 0 || runtime::send(object, message, &[]) & 0xFF != 0;
@@ -59,6 +79,18 @@ impl Jar {
     }
 }
 
+/// Compares the `scheme://host:effective_port` origin of two HTTP(S) URLs.
+fn same_http_origin(first: &str, second: &str) -> bool {
+    let (Some((first_scheme, first_host, first_port, _)), Some((second_scheme, second_host, second_port, _))) =
+        (split_url(first), split_url(second))
+    else {
+        return false;
+    };
+    first_scheme.eq_ignore_ascii_case(&second_scheme)
+        && first_host.eq_ignore_ascii_case(&second_host)
+        && effective_port(&first_scheme, first_port) == effective_port(&second_scheme, second_port)
+}
+
 /// Asks with `once` until an answer points nowhere else. The answer says where it came from.
 pub(super) fn converse(
     request: &Request,
@@ -66,6 +98,52 @@ pub(super) fn converse(
     once: impl Fn(&Request) -> Result<Response, Failure>,
 ) -> Result<Response, Failure> {
     converse_asking(request, jar, once, |_, _, next| Some(next))
+}
+
+/// Same as [`converse`], enforcing a web fetch's `CredentialsMode` against `page_origin` on every hop.
+pub(super) fn converse_with_credentials(
+    request: &Request,
+    jar: Jar,
+    credentials: CredentialsMode,
+    page_origin: Option<&str>,
+    once: impl Fn(&Request) -> Result<Response, Failure>,
+) -> Result<Response, Failure> {
+    let allows_hop = |address: &str| -> bool {
+        match credentials {
+            CredentialsMode::Omit => false,
+            CredentialsMode::Include => true,
+            CredentialsMode::SameOrigin => page_origin.is_some_and(|origin| same_http_origin(origin, address)),
+        }
+    };
+    let ask = |current: &Request| {
+        let address = address_of(current);
+        let hop_allows = allows_hop(&address);
+        let mut asked = current.clone();
+        in_pool(|| add_usual_headers(&mut asked));
+        if !hop_allows {
+            asked.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Cookie"));
+        } else {
+            let own_cookies = asked
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("Cookie"));
+            if jar.sends && jar.storage != 0 && !own_cookies {
+                if let Some(cookies) = in_pool(|| cookies_to_send(jar.storage, &address)) {
+                    asked.headers.push(("Cookie".into(), cookies));
+                }
+            }
+        }
+        let mut answer = once(&asked)?;
+        if hop_allows && jar.keeps && jar.storage != 0 {
+            in_pool(|| keep_cookies(jar.storage, &address, &answer.headers));
+        } else if !hop_allows {
+            answer
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("Set-Cookie"));
+        }
+        Ok(answer)
+    };
+    follow(request, ask, |_, _, next| Some(next))
 }
 
 /// The same, where `goes_on` is asked at every answer that points elsewhere.

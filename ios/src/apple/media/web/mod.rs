@@ -54,6 +54,7 @@ mod network_tests;
 #[cfg(feature = "own_tests")]
 mod web_tests;
 
+pub use conversation::CredentialsMode;
 pub(crate) use film_fetch::fetch_film;
 pub use network_constants::CFStreamError;
 pub use transport::build_ns_http_response;
@@ -97,4 +98,19 @@ pub fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
 /// Fetches an `NSURLRequest` object through the shared offline engine (used by `UIWebView`/`WKWebView`).
 pub fn fetch_request_object(request_object: Id) -> Option<(Id, gamebridge_offline::Response)> {
     transport::fetch_request_object(request_object)
+}
+
+/// Fetches an `NSURLRequest` using an isolated cookie storage and fetch credentials policy across redirects.
+pub fn fetch_request_with_cookies(
+    request_object: Id,
+    storage: Id,
+    credentials: CredentialsMode,
+    page_origin: Option<&str>,
+) -> Option<(Id, gamebridge_offline::Response)> {
+    transport::fetch_request_with_cookies(request_object, storage, credentials, page_origin)
+}
+
+/// Clears and drops all cookies stored for a private `NSHTTPCookieStorage` instance.
+pub fn forget_cookie_storage(storage: Id) {
+    cookies_and_cache::forget_storage(storage);
 }

@@ -33,6 +33,7 @@ const DOWNLOAD: usize = 2;
 const URL_CANCELLED: isize = -999;
 const URL_UNSUPPORTED: isize = -1002;
 const URL_NOT_FOUND: isize = -1100;
+const URL_NO_PERMISSIONS: isize = -1102;
 const URL_NOT_CONNECTED: isize = -1009;
 /// `WebKitErrorDomain`'s "Frame load interrupted" and "blocked by a content blocker".
 const INTERRUPTED: isize = 102;
@@ -69,6 +70,8 @@ pub(super) struct Load {
     pub source: Source,
     pub change: History,
     pub kind: isize,
+    /// Optional `allowingReadAccessToURL:` path scope for `file://` loads.
+    pub file_access_root: Option<String>,
     number: u64,
     held: Vec<Kept>,
 }
@@ -196,16 +199,44 @@ extern "C" fn load_request(this: Id, _: Sel, request: Id) -> Id {
     start(this, request, Source::Request, History::Push, OTHER)
 }
 
-extern "C" fn load_file_request(this: Id, selector: Sel, request: Id, _access: Id) -> Id {
-    load_request(this, selector, request)
+fn file_scope_of(access: Id, fallback_url: Id) -> Option<String> {
+    let target = if access != 0 { access } else { fallback_url };
+    if target == 0 {
+        return None;
+    }
+    let path = string::get(runtime::send(target, "path", &[]));
+    (!path.is_empty()).then_some(path)
+}
+
+extern "C" fn load_file_request(this: Id, _: Sel, request: Id, access: Id) -> Id {
+    let url = if request != 0 {
+        runtime::send(request, "URL", &[])
+    } else {
+        0
+    };
+    start_with_scope(
+        this,
+        request,
+        Source::Request,
+        History::Push,
+        OTHER,
+        file_scope_of(access, url),
+    )
 }
 
 fn request_for(url: Id) -> Id {
     runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[url])
 }
 
-extern "C" fn load_file(this: Id, _: Sel, url: Id, _folder: Id) -> Id {
-    start(this, request_for(url), Source::Request, History::Push, OTHER)
+extern "C" fn load_file(this: Id, _: Sel, url: Id, folder: Id) -> Id {
+    start_with_scope(
+        this,
+        request_for(url),
+        Source::Request,
+        History::Push,
+        OTHER,
+        file_scope_of(folder, url),
+    )
 }
 
 /// The request a program's own content is said to come from.
@@ -254,20 +285,41 @@ extern "C" fn load_simulated_text(this: Id, _: Sel, request: Id, page: Id) -> Id
 
 extern "C" fn reload(this: Id, _: Sel) -> Id {
     match history::current_source(this) {
-        Some((request, source)) => start(this, request, source, History::Replace, RELOAD),
+        Some((request, source, scope)) => start_with_scope(this, request, source, History::Replace, RELOAD, scope),
         None => match request_of(this) {
             0 => 0,
-            request => start(this, request, Source::Request, History::Replace, RELOAD),
+            request => {
+                let scope = history::current_file_access_root(this);
+                start_with_scope(this, request, Source::Request, History::Replace, RELOAD, scope)
+            }
         },
     }
 }
 
-pub(super) fn start_from_history(view: Id, request: Id, source: Source, change: History) -> Id {
-    start(view, request, source, change, BACK_FORWARD)
+pub(super) fn start_from_history(
+    view: Id,
+    request: Id,
+    source: Source,
+    change: History,
+    file_access_root: Option<String>,
+) -> Id {
+    start_with_scope(view, request, source, change, BACK_FORWARD, file_access_root)
 }
 
 /// Stops what the view was loading and begins with `request`; answers with the new `WKNavigation`.
 pub(super) fn start(view: Id, request: Id, source: Source, change: History, kind: isize) -> Id {
+    start_with_scope(view, request, source, change, kind, None)
+}
+
+/// Same as [`start`], with an optional `allowingReadAccessToURL:` path scope for `file://` loads.
+pub(super) fn start_with_scope(
+    view: Id,
+    request: Id,
+    source: Source,
+    change: History,
+    kind: isize,
+    file_access_root: Option<String>,
+) -> Id {
     if request == 0 {
         return 0;
     }
@@ -294,6 +346,7 @@ pub(super) fn start(view: Id, request: Id, source: Source, change: History, kind
         source,
         change,
         kind,
+        file_access_root,
         number,
         held,
     };
@@ -456,6 +509,7 @@ fn commit(load: Load, answer: Answer) {
             title: 0,
             initial_url: url,
             content: content.clone(),
+            file_access_root: load.file_access_root.clone(),
         };
         show::clear(view, &String::from_utf8_lossy(&answer.bytes));
         changing(view, "title", || property_set_object(view, "title", super::text("")));
@@ -477,6 +531,7 @@ fn commit(load: Load, answer: Answer) {
             title,
             initial_url: url,
             content,
+            file_access_root: load.file_access_root.clone(),
         },
         load.change,
     );

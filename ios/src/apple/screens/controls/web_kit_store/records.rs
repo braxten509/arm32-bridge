@@ -10,11 +10,15 @@ use std::sync::Mutex;
 
 use super::{cookie_store, cookies_of, keep_cookies, keep_in_file, new_of, DATA_TYPES};
 use crate::apple::core_data::{collections, foundation, string};
-use crate::apple::screens::controls::helpers::{call_block_later, get_id, text_of, OBJECT_INSTANCE_SIZE};
+use crate::apple::screens::controls::helpers::{
+    call_block_later, call_block_later_releasing, get_id, text_of, OBJECT_INSTANCE_SIZE,
+};
+use crate::apple::screens::web_pages;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_set, property_set_object};
+use crate::apple::shared::properties::{property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const COOKIES: &str = "WKWebsiteDataTypeCookies";
 /// The data stores made for an identifier, by its text.
@@ -131,6 +135,11 @@ extern "C" fn for_identifier(_: Class, _: Sel, identifier: Id) -> Id {
     let store = new_of("WKWebsiteDataStore");
     property_set(store, "persistent", 1);
     property_set_object(store, "storeIdentifier", identifier);
+    property_set_new(
+        store,
+        "storeProfile",
+        string::make(&format!("id-{}", name.to_ascii_lowercase())),
+    );
     keep_in_file(store, &format!("WebKitCookies-{name}"));
     *NAMED
         .lock()
@@ -145,17 +154,46 @@ fn folder() -> String {
 
 extern "C" fn remove_store(_: Class, _: Sel, identifier: Id, handler: usize) {
     let name = name_of(identifier);
-    NAMED
+    let removed = NAMED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&name);
+    if let Some(store) = removed {
+        let storage = get_id(store, "isolatedCookieStorage");
+        if storage != 0 {
+            crate::apple::media::web::forget_cookie_storage(storage);
+        }
+    }
     let path = format!("{}/WebKitCookies-{name}.plist", folder());
     if let Err(problem) = std::fs::remove_file(path) {
         if problem.kind() != std::io::ErrorKind::NotFound {
             crate::log!("a web data store can't be removed: {problem}");
         }
     }
-    call_block_later(handler, [0, 0, 0]);
+    let block = if handler == 0 {
+        0
+    } else {
+        block_copy(handler as *mut BlockHeader) as usize
+    };
+    let profile = format!("id-{}", name.to_ascii_lowercase());
+    web_pages::delete_profile_with_result(&profile, move |outcome| {
+        if block == 0 {
+            return;
+        }
+        match outcome {
+            Ok(()) => call_block_later(block, [0, 0, 0]),
+            Err(reason) => {
+                let text = if reason.is_empty() {
+                    "The website data store profile is currently in use and will be removed on next launch."
+                } else {
+                    reason.as_str()
+                };
+                let error = extras::error("WKErrorDomain", 1, text);
+                call_block_later_releasing(block, [error, 0, 0], vec![error]);
+            }
+        }
+        block_release(block as *mut BlockHeader);
+    });
 }
 
 /// Every identifier that has a store open or a cookie file.

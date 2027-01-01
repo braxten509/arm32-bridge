@@ -195,7 +195,10 @@ pub(crate) use tint::{chosen_tint, tint_moved, tint_of};
 pub use web_views::show_page as show_web_page;
 /// The content controller's handlers and scripts, for running them.
 pub mod script_content {
-    pub use super::web_kit_scripts::{handler, handler_names, handlers_of_view, scripts_of_view, world_of_pages};
+    pub use super::web_kit_scripts::{
+        all_worlds, handler, handler_names, handlers_of_view, scripts_of_view, world_of_pages,
+    };
+    pub use super::web_kit_store::{cookie_storage_of_store, profile_of_store};
 }
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, replace_selection, same_path,

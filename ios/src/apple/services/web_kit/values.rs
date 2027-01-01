@@ -7,7 +7,7 @@
 use crate::apple::core_data::string;
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
-use crate::apple::shared::properties::{property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 use gamebridge_offline::http::{effective_port, split_url};
 
@@ -112,7 +112,13 @@ pub(super) fn origin_of(address: &str) -> Id {
 
 /// The main frame of a web view showing `request`.
 pub(super) fn main_frame(view: Id, request: Id) -> Id {
+    frame_info(view, request, true, "main", "")
+}
+
+/// Builds a `WKFrameInfo` for either the main frame or a specific subframe.
+pub(super) fn frame_info(view: Id, request: Id, is_main_frame: bool, frame_key: &str, origin_override: &str) -> Id {
     let frame = super::autoreleased("WKFrameInfo");
+    property_set(frame, "mainFrame", u64::from(is_main_frame));
     property_set_object(frame, "request", request);
     let url = match request {
         0 => 0,
@@ -122,7 +128,29 @@ pub(super) fn main_frame(view: Id, request: Id) -> Id {
         0 => "about:blank".to_string(),
         url => string::get(runtime::send(url, "absoluteString", &[])),
     };
-    property_set_object(frame, "securityOrigin", origin_of(&address));
+    let origin_source = if !origin_override.is_empty() && origin_override != "null" {
+        origin_override
+    } else {
+        &address
+    };
+    property_set_object(frame, "securityOrigin", origin_of(origin_source));
     property_set(frame, "webView", view as u64);
+    let key = if frame_key.is_empty() { "main" } else { frame_key };
+    property_set_object(frame, "frameKey", super::text(key));
     frame
+}
+
+/// The internal Android frame key recorded on a `WKFrameInfo`, defaulting to `"main"`.
+pub(super) fn frame_key_of(frame: Id) -> String {
+    if frame == 0 {
+        return "main".to_string();
+    }
+    let key_object = property_get(frame, "frameKey").unwrap_or(0) as Id;
+    if key_object != 0 {
+        let key = string::get(key_object);
+        if !key.is_empty() {
+            return key;
+        }
+    }
+    "main".to_string()
 }

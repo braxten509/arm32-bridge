@@ -90,10 +90,13 @@ pub(super) fn begin(download: Id) {
         }
         let view = part(download, "webView");
         let request = cookies::prepared_request(view, part(download, "originalRequest"));
+        let configuration = runtime::send(view, "configuration", &[]);
+        let store = runtime::send(configuration, "websiteDataStore", &[]);
+        let cookie_storage = crate::apple::screens::controls::script_content::cookie_storage_of_store(store);
         let proxy = proxies::for_view(view);
-        let kept = Kept::new(&[download, request]);
+        let kept = Kept::new(&[download, request, cookie_storage]);
         done_blocks::run(0, move || {
-            let answer = proxies::fetch(kept.0[1], proxy);
+            let answer = proxies::fetch(kept.0[1], proxy, kept.0[2]);
             later(move || {
                 let download = kept.0[0];
                 if cancelled(download) {
