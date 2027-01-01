@@ -32,8 +32,8 @@ pub(super) const RETURN_BAD_ARGUMENT: i32 = -536_870_206;
 pub(super) const PURGEABLE_NON_VOLATILE: u32 = 0;
 pub(super) const PURGEABLE_KEEP_CURRENT: u32 = 3;
 
-pub(super) const FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
-pub(super) const FORMAT_RGBA: u32 = u32::from_be_bytes(*b"RGBA");
+pub(crate) const FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+pub(crate) const FORMAT_RGBA: u32 = u32::from_be_bytes(*b"RGBA");
 pub(super) const FORMAT_YUV420_VIDEO: u32 = u32::from_be_bytes(*b"420v");
 pub(super) const FORMAT_YUV420_FULL: u32 = u32::from_be_bytes(*b"420f");
 

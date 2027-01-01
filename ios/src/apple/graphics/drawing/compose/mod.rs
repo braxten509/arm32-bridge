@@ -22,7 +22,7 @@ mod compose_tests;
 pub use backdrop::{backdrop_picture, image_of_pictures, merged_picture, mixed_picture, takes_away};
 pub use cache::{new_screen_check, only_made};
 pub use group::group_pictures;
-pub use layer_pictures::{box_picture, cg_picture, cg_size, gradient_picture, shape_picture};
+pub use layer_pictures::{box_picture, cg_cut_picture, cg_picture, cg_size, gradient_picture, shape_picture};
 
 pub(super) use composite::blur;
 pub(super) use fingerprint::fingerprint;

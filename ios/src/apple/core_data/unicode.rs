@@ -292,7 +292,9 @@ pub fn line_ends(units: &[u16]) -> Option<Vec<(usize, bool)>> {
         /// Making one reads the rules, so each thread keeps its own.
         static BREAKER: Option<LineBreaker> = LineBreaker::open();
     }
-    BREAKER.with(|breaker| breaker.as_ref().map(|breaker| breaker.ends(units)))
+    let own = BREAKER.try_with(|breaker| breaker.as_ref().map(|breaker| breaker.ends(units)));
+    // A thread already ending has let its own go.
+    own.unwrap_or_else(|_| LineBreaker::open().map(|breaker| breaker.ends(units)))
 }
 
 /// A locale's name with the writing and country it most likely means: "ja" is "ja_Jpan_JP".

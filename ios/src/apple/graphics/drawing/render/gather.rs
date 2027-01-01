@@ -49,6 +49,9 @@ pub(super) struct Look {
 pub(super) enum Own {
     /// Its contents picture's pixels (`None` for a picture without pixels).
     Picture(Option<Arc<Bitmap>>),
+    /// Contents that `contentsCenter` cuts in nine: where each part goes, and its pixels (x, y, width,
+    /// height) of the picture.
+    Stretched(Arc<Bitmap>, Vec<(Rect, [usize; 4])>),
     /// No contents: drawn via `-drawInContext:` (`game` is true when game code runs).
     Itself { game: bool },
 }
@@ -118,7 +121,8 @@ pub(super) fn gather(layer: Id) -> Option<Look> {
             .filter(|&color| has_pattern(color))
             .unwrap_or(0),
         own: if contents != 0 {
-            Own::Picture(drawable(image_cg_or_self(contents)))
+            let picture = image_cg_or_self(contents);
+            stretched(layer, picture, layers::bounds(layer)).unwrap_or_else(|| Own::Picture(drawable(picture)))
         } else if let Some(frame) = metal::shown_frame(layer) {
             Own::Picture(Some(Arc::new(frame)))
         } else {
@@ -127,6 +131,42 @@ pub(super) fn gather(layer: Id) -> Option<Look> {
             }
         },
     })
+}
+
+/// The nine parts of contents that `contentsCenter` cuts, with where each goes in `bounds`.
+fn stretched(layer: Id, picture: Id, bounds: Rect) -> Option<Own> {
+    let bitmap = drawable(picture)?;
+    let stretch = layers::contents_stretch(layer, bitmap.width, bitmap.height)?;
+    let scale = layers::contents_scale(layer);
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let [top, left, bottom, right] = stretch.caps.map(|pixels| pixels as f64 / scale);
+    let columns = edges(bounds.origin.x, bounds.size.width, left, right);
+    let rows = edges(bounds.origin.y, bounds.size.height, top, bottom);
+    let parts = (0..9)
+        .filter_map(|part| {
+            let (column, row) = (part % 3, part / 3);
+            let (width, height) = (columns[column + 1] - columns[column], rows[row + 1] - rows[row]);
+            let from = stretch.part(part);
+            (width > 0.0 && height > 0.0 && from[2] > 0 && from[3] > 0)
+                .then(|| (Rect::new(columns[column], rows[row], width, height), from))
+        })
+        .collect();
+    Some(Own::Stretched(bitmap, parts))
+}
+
+/// Where one side's three parts begin and end: the outer ones keep their size, and share a side too short for both.
+fn edges(start: f64, length: f64, first: f64, last: f64) -> [f64; 4] {
+    let shrink = if first + last > length {
+        length / (first + last)
+    } else {
+        1.0
+    };
+    [
+        start,
+        start + first * shrink,
+        start + length - last * shrink,
+        start + length,
+    ]
 }
 
 /// Collects layer overlays (gradient, shape, image view, label), replication, and children.

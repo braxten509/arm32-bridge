@@ -8,6 +8,7 @@
 //!
 //! Main parts, in order: constants, `register`, initializer, and stored layer properties.
 
+use super::state::mark_display_pending;
 use crate::apple::graphics::layers;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
@@ -44,6 +45,7 @@ pub(super) fn register() {
 
 extern "C" fn layer_set_needs_display(this: Id, _: Sel) {
     property_set(this, "layerNeedsDisplay", 1);
+    mark_display_pending();
 }
 
 extern "C" fn layer_init(this: Id, _selector: Sel) -> Id {

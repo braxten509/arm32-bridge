@@ -11,12 +11,11 @@ use super::state::state;
 use crate::apple::core_data::run_loop;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach;
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::symbols;
 
-thread_local! {
-    /// The contexts whose work this thread is doing, the innermost last.
-    static WORKING: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
-}
+/// The contexts whose work each thread is doing, the innermost last.
+static WORKING: Lasting<RefCell<Vec<Id>>> = Lasting::new();
 
 type Work = Box<dyn FnOnce() + Send>;
 

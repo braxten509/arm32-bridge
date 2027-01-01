@@ -102,9 +102,16 @@ pub fn background(layer: Id) -> Id {
     layer_background(layer, 0)
 }
 
-/// Returns the layer's `contents` image object (`0` if unset).
+/// Returns what the layer's `contents` shows (`0` if unset): for an `IOSurface`, its picture.
 pub fn contents(layer: Id) -> Id {
-    layer_contents(layer, 0)
+    match property_get(layer, "surfacePicture") {
+        Some(picture) if picture != 0 => picture as Id,
+        _ => layer_contents(layer, 0),
+    }
+}
+
+extern "C" fn layer_contents(this: Id, _: Sel) -> Id {
+    property_get(this, "contents").unwrap_or(0) as Id
 }
 
 /// Returns `contentsGravity`'s name (`"resize"` until set by the app).
@@ -230,7 +237,7 @@ pub(super) fn register(layer: Class) {
             ("mask", layer_mask as usize),
             ("setMask:", layer_set_mask as usize),
             ("contents", layer_contents as usize),
-            ("setContents:", layer_set_contents as usize),
+            ("setContents:", super::display::set_contents as usize),
             ("contentsGravity", layer_gravity_name as usize),
             ("setContentsGravity:", layer_set_contents_gravity as usize),
             ("fillMode", layer_fill_mode as usize),
@@ -372,7 +379,6 @@ define_property!(
     f64,
     1.0
 );
-define_property!(layer_contents, layer_set_contents, "contents", id, 0);
 define_property!(
     layer_contents_gravity,
     layer_set_contents_gravity,

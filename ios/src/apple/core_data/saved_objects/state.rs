@@ -21,6 +21,7 @@ use super::sqlite_file::Database;
 use crate::apple::core_data::plist;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Class, Id};
+use crate::apple_system::threads::lasting::Lasting;
 
 /// A saved or new object's number; 0 is none.
 pub(super) type Key = u32;
@@ -53,9 +54,11 @@ impl Kept {
     }
 }
 
+/// Objects no value names any more, for each thread. They are let go once the lock is free: their end may
+/// run a game's code.
+static LET_GO: Lasting<RefCell<Vec<Id>>> = Lasting::new();
+
 thread_local! {
-    /// Objects no value names any more. They are let go once the lock is free: their end may run a game's code.
-    static LET_GO: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
     /// How many `Quiet` this thread has.
     static QUIET: Count<usize> = const { Count::new(0) };
 }
@@ -87,7 +90,7 @@ fn let_go() {
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        let _ = LET_GO.try_with(|list| list.borrow_mut().push(self.0));
+        LET_GO.with(|list| list.borrow_mut().push(self.0));
     }
 }
 

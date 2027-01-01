@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::apple::shared::{counted, object as shared_object};
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::images;
 use crate::loader::symbols::{leak_cstr, Registry};
 
@@ -28,10 +29,8 @@ const DEFAULT_RETAIN_COUNT: usize = 1;
 /// Installed Swift lazy class-namer callback (`0` when none is registered).
 static LAZY_CLASS_NAMER_HOOK: AtomicUsize = AtomicUsize::new(0);
 
-thread_local! {
-    /// Classes currently being named by `LAZY_CLASS_NAMER_HOOK` on this thread.
-    static NAMING: RefCell<HashSet<Class>> = RefCell::new(HashSet::new());
-}
+/// Classes each thread has `LAZY_CLASS_NAMER_HOOK` naming right now.
+static NAMING: Lasting<RefCell<HashSet<Class>>> = Lasting::new();
 
 type LazyClassNamerHook = extern "C" fn(Class) -> usize;
 

@@ -19,6 +19,7 @@ use super::updates;
 use super::view::{view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer};
 use super::window::drawn_windows;
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::graphics::layers::display as layer_display;
 use crate::apple::graphics::{drawing, glkit};
 use crate::apple::screens::controls;
 use crate::apple::screens::traits::Look;
@@ -71,16 +72,28 @@ pub fn display_pass() {
     }
 }
 
-/// Draws every visible view marked for display whose class overrides `-drawRect:`.
+/// Draws the visible views marked for display, and gives marked layers their `-display`.
 ///
+/// A view is drawn this way when its class overrides `-drawRect:`.
 /// Hidden views keep their display mark until shown again.
 pub fn display_tree(view: Id) {
     if view_hidden(view, 0) {
         return;
     }
     let marked = std::mem::replace(&mut view_state_raw(view).needs_display, false);
-    if marked && !glkit::display_instead(view) && draws_itself(view) {
-        draw_view(view);
+    let layer = view_state(view).layer;
+    // A view that draws may have had only its layer marked.
+    let redraw = marked || (layer != 0 && layer_display::marked(layer));
+    if redraw && !glkit::display_instead(view) && draws_itself(view) {
+        // One that answers `displayLayer:` is sent that, never `drawRect:`.
+        if layer != 0 && runtime::responds(view, "displayLayer:") {
+            layer_display::mark(layer);
+        } else {
+            draw_view(view);
+        }
+    }
+    if layer != 0 {
+        layer_display::display_marked(layer);
     }
     for child in view_state(view).subviews.clone() {
         display_tree(child);

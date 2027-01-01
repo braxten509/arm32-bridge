@@ -14,6 +14,7 @@
 mod actions;
 pub mod appearance;
 mod completeness;
+pub mod display;
 mod emitter_layer;
 mod emitter_particles;
 mod extras;
@@ -38,6 +39,7 @@ pub use appearance::{
 };
 pub use emitter_layer::particles;
 pub use emitter_particles::Drawn;
+pub use extras::contents_stretch;
 pub(crate) use filters::LUMA;
 pub use filters::{effects, reach, show_material, ColorTable, Effects, Filter, Material};
 pub use geometry::{

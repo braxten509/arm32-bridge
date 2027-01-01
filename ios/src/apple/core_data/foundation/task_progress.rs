@@ -20,6 +20,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, did_change, kvo_notify, methods, will_change};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, dispatch_async, dispatch_get_global_queue, BlockHeader};
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::symbols::{leak, Registry};
 
 const INSTANCE_SIZE: usize = 8;
@@ -75,9 +76,8 @@ struct Current {
 
 static PROGRESSES: Mutex<Option<HashMap<Id, State>>> = Mutex::new(None);
 
-thread_local! {
-    static CURRENT: RefCell<Vec<Current>> = const { RefCell::new(Vec::new()) };
-}
+/// Each thread's current progress objects, the innermost last.
+static CURRENT: Lasting<RefCell<Vec<Current>>> = Lasting::new();
 
 /// Registers `NSProgress` and its key constants.
 pub(super) fn register(registry: &mut Registry) {

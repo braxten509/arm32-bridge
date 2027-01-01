@@ -8,7 +8,7 @@
 //! `crate::apple_objects::runtime`, `crate::apple::screens::views`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: job submodules (`canvas_*`, `color_space`, `compose`, `context_calls`,
-//! `generated_images`, `image_*`, `picture_files`, `pixel_format`, `render`, `shapes`, `text`,
+//! `generated_images`, `image_*`, `picture_files`, `pixel_format`, `render`, `shapes`, `stretched_contents`, `text`,
 //! `ui_image`), companion tests, public/internal re-exports, and `register()`.
 
 pub mod box_pictures;
@@ -45,6 +45,7 @@ mod rect_frames;
 pub mod render;
 mod shading_layer;
 pub mod shapes;
+pub mod stretched_contents;
 pub mod symbols;
 pub mod text;
 pub mod ui_image;
@@ -69,8 +70,8 @@ pub(crate) use color_data::pixel_conversion;
 pub(crate) use color_extras::{is_gray_color, is_lab_space};
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
-    backdrop_picture, box_picture, cg_picture, cg_size, gradient_picture, group_pictures, image_of_pictures,
-    merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
+    backdrop_picture, box_picture, cg_cut_picture, cg_picture, cg_size, gradient_picture, group_pictures,
+    image_of_pictures, merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
 };
 pub use context_calls::{
     bitmap_context_create, context_scale_ctm, context_text_style, context_text_transform, context_translate_ctm,
@@ -118,6 +119,7 @@ pub use shapes::{
     path_quad, path_rect, path_reversed, path_round_box, path_rounded_rect, path_words, provider_bytes, stroke_path_in,
     write_consumer, Outline, StrokeStyle,
 };
+pub use stretched_contents::Stretch;
 pub use symbols::{
     growing_wheel_picture, symbol_picture, symbol_picture_in, symbol_picture_sized, wheel_picture, SymbolLook,
     SIDE_PER_POINT,

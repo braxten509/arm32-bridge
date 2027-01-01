@@ -15,14 +15,13 @@ use std::cell::RefCell;
 use super::{creation, make, Range, CLASSES};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::images;
 
 const CHARACTER_MASK: usize = 0xFFFF;
 
-thread_local! {
-    /// Classes other than our three, and whether each uses our storage. There are few.
-    static KNOWN: RefCell<Vec<(Class, bool)>> = const { RefCell::new(Vec::new()) };
-}
+/// Classes other than our three, and whether each uses our storage, as each thread found. There are few.
+static KNOWN: Lasting<RefCell<Vec<(Class, bool)>>> = Lasting::new();
 
 /// Whether a string's text is in our storage: its class left one of the two basic methods to us.
 pub(super) fn keeps_our_text(object: Id) -> bool {
@@ -30,12 +29,18 @@ pub(super) fn keeps_our_text(object: Id) -> bool {
     if CLASSES.get().is_none_or(|ours| ours.contains(&class)) {
         return true;
     }
-    let known = KNOWN.with_borrow(|known| known.iter().find(|(seen, _)| *seen == class).map(|&(_, ours)| ours));
+    let known = KNOWN.with(|known| {
+        known
+            .borrow()
+            .iter()
+            .find(|(seen, _)| *seen == class)
+            .map(|&(_, ours)| ours)
+    });
     known.unwrap_or_else(|| {
         let answers = |name: &str| runtime::imp_for(object, runtime::sel(name));
         let ours = answers("length") == Some(creation::length as usize)
             || answers("characterAtIndex:") == Some(creation::character_at as usize);
-        KNOWN.with_borrow_mut(|known| known.push((class, ours)));
+        KNOWN.with(|known| known.borrow_mut().push((class, ours)));
         ours
     })
 }

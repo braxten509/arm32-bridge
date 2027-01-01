@@ -18,6 +18,7 @@ use std::sync::Mutex;
 
 use rustc_hash::FxHashMap as HashMap;
 
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::images::{self, Loaded};
 use crate::loader::symbols::{leak_cstr, Registry};
 
@@ -69,10 +70,8 @@ const FRAMEWORK_PREFIXES: &[(&str, &str)] = &[
 static GET_CLASS_HOOK: AtomicUsize = AtomicUsize::new(0);
 static GET_IMAGE_NAME_HOOK: AtomicUsize = AtomicUsize::new(0);
 
-thread_local! {
-    /// Names the game's class hook is being asked about on this thread.
-    static ASKING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
-}
+/// Names the game's class hook is being asked about, for each thread.
+static ASKING: Lasting<RefCell<BTreeSet<String>>> = Lasting::new();
 
 type GetClassHook = extern "C" fn(*const libc::c_char, *mut Class) -> u8;
 type GetImageNameHook = extern "C" fn(Class, *mut usize) -> u8;

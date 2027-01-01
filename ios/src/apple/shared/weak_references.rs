@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::thread::{self, ThreadId};
 
 use super::counted::{counted_class, game_count, is_ending, is_plausible_object, is_tracked, retain, try_retain_live};
 use super::self_counted::WeakLoadKind;
@@ -23,7 +22,7 @@ use crate::apple_objects::runtime::Id;
 /// Weak-reference slot addresses registered for each tracked object.
 static WEAK: Mutex<Option<HashMap<Id, Vec<usize>>>> = Mutex::new(None);
 /// Objects currently being weakly retained outside `WEAK`, and the threads holding each pin.
-static WEAK_LOADING: Mutex<Option<HashMap<Id, Vec<ThreadId>>>> = Mutex::new(None);
+static WEAK_LOADING: Mutex<Option<HashMap<Id, Vec<libc::pthread_t>>>> = Mutex::new(None);
 /// Number of active `WeakLoadPin` guards across all threads; zero skips locking in `wait_for_weak_loads`.
 static WEAK_LOADING_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Wakes threads waiting in `wait_for_weak_loads` when an object's last weak-load pin drops.
@@ -33,9 +32,15 @@ static WEAK_BLOCKS: AtomicBool = AtomicBool::new(false);
 
 struct WeakLoadPin(Id);
 
+/// Which thread this is. Rust's own `thread::current()` stops the program late in a thread's end,
+/// where a game may still load a weak reference.
+fn current_thread() -> libc::pthread_t {
+    unsafe { libc::pthread_self() }
+}
+
 impl Drop for WeakLoadPin {
     fn drop(&mut self) {
-        let current = thread::current().id();
+        let current = current_thread();
         let mut guard = WEAK_LOADING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut emptied = false;
         if let Some(table) = guard.as_mut() {
@@ -65,7 +70,7 @@ fn pin_for_weak_load(object: Id) -> WeakLoadPin {
         .get_or_insert_with(HashMap::new)
         .entry(object)
         .or_default()
-        .push(thread::current().id());
+        .push(current_thread());
     WEAK_LOADING_COUNT.fetch_add(1, Ordering::Release);
     WeakLoadPin(object)
 }
@@ -74,7 +79,7 @@ fn pin_for_weak_load(object: Id) -> WeakLoadPin {
 ///
 /// Must never be called while `WEAK` or any runtime lock is held. In the common case (no active
 /// pins anywhere), this returns after one `Acquire` load of `WEAK_LOADING_COUNT`, with no lock
-/// and no `thread::current()` call.
+/// without asking which thread this is.
 ///
 /// A pin is only created inside `load_weak_retained` while holding `WEAK` after verifying
 /// `*location == object && !is_ending(object)`, raising `WEAK_LOADING_COUNT` before `WEAK` is
@@ -94,7 +99,7 @@ pub fn wait_for_weak_loads(object: Id) {
     if object == 0 || WEAK_LOADING_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
-    let current = thread::current().id();
+    let current = current_thread();
     let mut guard = WEAK_LOADING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     while guard
         .as_ref()

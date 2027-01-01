@@ -31,6 +31,8 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, BlockHeader};
+#[cfg(feature = "own_tests")]
+use crate::apple_system::threads::lasting::Lasting;
 use crate::doors::base as doors;
 use crate::loader::symbols::{self, Registry};
 use crate::loader::waiting::waiting;
@@ -50,11 +52,9 @@ static THREAD_RUN_LOOPS: Mutex<Vec<(Id, Id)>> = Mutex::new(Vec::new());
 /// Cached `NSString` mode objects for non-exported run-loop modes (pointer-comparable).
 static MODE_OBJECTS: Mutex<Vec<(String, Id)>> = Mutex::new(Vec::new());
 
+/// Test hook a thread is asked for right where its run-loop turn commits.
 #[cfg(feature = "own_tests")]
-thread_local! {
-    /// Test hook invoked on this thread right where a run-loop turn commits.
-    pub(super) static AT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
+pub(super) static AT_COMMIT: Lasting<std::cell::RefCell<Option<Box<dyn FnOnce()>>>> = Lasting::new();
 
 /// Unit of queued work executed by a thread's [`Loop`].
 pub enum Work {

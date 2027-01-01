@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::apple_system::threads::lasting::Lasting;
+
 /// The longest any wait lasts. A passing test never gets here; it only ends a hung run.
 pub const HANG_LIMIT: Duration = Duration::from_secs(20);
 
@@ -74,10 +76,8 @@ impl Gate {
     }
 }
 
-thread_local! {
-    /// What to run when this thread next blocks at a place that says so.
-    static ON_BLOCK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-}
+/// What to run when a thread next blocks at a place that says so; each thread has its own.
+static ON_BLOCK: Lasting<RefCell<Option<Box<dyn FnOnce()>>>> = Lasting::new();
 
 /// Opens `gate` when the calling thread is next about to block.
 pub fn open_when_blocking(gate: &Arc<Gate>) {

@@ -16,15 +16,14 @@ use std::cell::RefCell;
 
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::images;
 
 /// An initializer's name and what it is sent.
 pub(crate) type Initializer<'a> = (&'a str, &'a [usize]);
 
-thread_local! {
-    /// Classes already looked up here, and whether each is a game's. There are few.
-    static KNOWN: RefCell<Vec<(Class, bool)>> = const { RefCell::new(Vec::new()) };
-}
+/// Classes each thread has already looked up, and whether each is a game's. There are few.
+static KNOWN: Lasting<RefCell<Vec<(Class, bool)>>> = Lasting::new();
 
 /// Makes an object of a game's class with the first of `initializers` that the game wrote.
 /// `None` if the class is Apple's or keeps Apple's initializers: the caller fills it directly.
@@ -42,10 +41,16 @@ pub(crate) fn make_with_initializer(class: Class, initializers: &[Initializer]) 
 }
 
 fn is_game_class(class: Class) -> bool {
-    let known = KNOWN.with_borrow(|known| known.iter().find(|(seen, _)| *seen == class).map(|&(_, answer)| answer));
+    let known = KNOWN.with(|known| {
+        known
+            .borrow()
+            .iter()
+            .find(|(seen, _)| *seen == class)
+            .map(|&(_, answer)| answer)
+    });
     known.unwrap_or_else(|| {
         let answer = images::is_game_code(class);
-        KNOWN.with_borrow_mut(|known| known.push((class, answer)));
+        KNOWN.with(|known| known.borrow_mut().push((class, answer)));
         answer
     })
 }

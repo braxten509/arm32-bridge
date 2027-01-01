@@ -25,6 +25,7 @@ use delivery::{describe_chain, kvo_trace, tell_observer, value_at, ChangeNotice}
 
 use crate::apple::shared::game_objects::note_named;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_system::threads::lasting::Lasting;
 
 use super::{capitalized, exception_named};
 
@@ -109,10 +110,8 @@ static OBSERVER_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Keys a class and those made from it tell of inside their own setters.
 static TOLD_BY_CLASS: Mutex<Vec<(Class, &'static [&'static str])>> = Mutex::new(Vec::new());
 
-thread_local! {
-    /// Pending `-willChangeValueForKey:` changes on this thread (matches Apple's per-thread stack).
-    static PENDING: RefCell<Vec<PendingChange>> = const { RefCell::new(Vec::new()) };
-}
+/// A thread's pending `-willChangeValueForKey:` changes (matches Apple's per-thread stack).
+static PENDING: Lasting<RefCell<Vec<PendingChange>>> = Lasting::new();
 
 #[cfg(feature = "own_tests")]
 thread_local! {

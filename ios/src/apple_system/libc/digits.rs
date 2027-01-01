@@ -9,6 +9,7 @@ use std::ffi::CString;
 
 use libc::c_char;
 
+use crate::apple_system::threads::lasting::Lasting;
 use crate::loader::symbols::Registry;
 
 /// The most digits given: a `double` has none but zeros after them.
@@ -24,10 +25,9 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Text that stays until the same thread asks for the next.
 fn kept(text: String) -> *const c_char {
-    thread_local! {
-        static LAST: RefCell<CString> = RefCell::default();
-    }
-    LAST.with_borrow_mut(|last| {
+    static LAST: Lasting<RefCell<CString>> = Lasting::new();
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
         *last = CString::new(text).unwrap_or_default();
         last.as_ptr()
     })

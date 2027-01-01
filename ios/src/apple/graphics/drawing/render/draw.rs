@@ -16,6 +16,7 @@ use super::super::{
 };
 use super::gather::{gather, gather_after, placement, After, Look, Own};
 use crate::apple::graphics::drawing::render::pieces::{self, Piece};
+use crate::apple::graphics::drawing::stretched_contents::cut;
 use crate::apple::graphics::geometry::{self, Rect, IDENTITY};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -174,6 +175,15 @@ fn draw_own(context: Id, layer: Id, look: &Look) {
             }
         }
         Own::Picture(None) => {}
+        Own::Stretched(bitmap, parts) => {
+            if let Some(mut canvas_guard) = canvas("-[CALayer renderInContext:]", context) {
+                for &(into, from) in parts {
+                    if let Some(part) = cut(bitmap, from) {
+                        canvas_guard.draw_bitmap(into, &part, &|across, down| orient(0, across, 1.0 - down));
+                    }
+                }
+            }
+        }
         Own::Itself { .. } => {
             // No backing picture: the layer draws itself straight into the context.
             context_save_gstate(context);
