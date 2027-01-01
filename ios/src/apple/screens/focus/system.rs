@@ -1,5 +1,7 @@
 //! The program's side of focus: `UIFocusSystem`, its contexts and coordinator, and focus effects.
 //!
+//! A view is also the container of its focus items, in its own coordinate space.
+//!
 //! Used by `super::register`. Uses `super::{items, moving}`, `screens::views`, `graphics::geometry`,
 //! `core_data::collections`, `shared`, `apple_objects::runtime` and `apple_system::mach`.
 //!
@@ -11,6 +13,8 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::surfaces::corners::rounded_path;
 use crate::apple::screens::views::next_responder;
+use crate::apple::shared::asking::ask;
+use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Strong, Weak, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -150,6 +154,8 @@ fn register_environments() {
             ("preferredFocusEnvironments", no_preferences as usize),
             ("focusEffect", effect_of as usize),
             ("setFocusEffect:", set_effect as usize),
+            ("focusItemContainer", own_container as usize),
+            ("focusItemsInRect:", items_inside as usize),
         ],
     );
     methods(
@@ -196,6 +202,26 @@ extern "C" fn set_effect(this: Id, _: Sel, effect: Id) {
     if moving::focused() == this {
         moving::draw_ring(this);
     }
+}
+
+/// A view holds its own focus items.
+extern "C" fn own_container(this: Id, _: Sel) -> Id {
+    this
+}
+
+/// The views straight inside this one that show and reach into `rect`, which is in this view's coordinates.
+extern "C" fn items_inside(this: Id, _: Sel, rect: Rect) -> Id {
+    let reaches = |frame: Rect| {
+        frame.origin.x < rect.origin.x + rect.size.width
+            && rect.origin.x < frame.origin.x + frame.size.width
+            && frame.origin.y < rect.origin.y + rect.size.height
+            && rect.origin.y < frame.origin.y + frame.size.height
+    };
+    let found: Vec<Id> = collections::array_items(runtime::send(this, "subviews", &[]))
+        .into_iter()
+        .filter(|&view| !ask::<bool>(view, "isHidden") && reaches(ask::<Rect>(view, "frame")))
+        .collect();
+    counted::autorelease(collections::array_from(&found))
 }
 
 // ----- The coordinator -----

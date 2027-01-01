@@ -152,7 +152,11 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
             None => doors::image_view_shown(view),
         };
         // A button's part pressed or disabled is drawn darker (its draw mode).
-        pictures.extend(image_shown(doors::image_view_drawn(view, image), mode, bounds));
+        let drawn = doors::image_view_drawn(view, image);
+        // A see-through picture is left out. An animating view keeps its place, where its frames are swapped in.
+        if animated_image.is_some() || !picture_layers::image_shows_nothing(drawn) {
+            pictures.extend(image_shown(drawn, mode, bounds));
+        }
     }
     // A label that draws itself has its text in its layer's contents.
     if Classes::is(view, classes.label) && !doors::draws_itself(view) {

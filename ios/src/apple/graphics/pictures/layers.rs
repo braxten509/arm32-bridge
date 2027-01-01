@@ -221,9 +221,16 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
     });
     let contents = animated.unwrap_or_else(|| layers::contents(layer));
     // A UIImage as contents shows (some games set one); a CGImage at contentsScale pixels per point.
-    let own = if contents == 0 {
+    // One that is see-through all over is left out: it would only count as something over a GPU layer.
+    let is_image = contents != 0 && Classes::is(contents, classes.image);
+    let see_through = if is_image {
+        image_shows_nothing(contents)
+    } else {
+        drawing::shows_nothing(contents)
+    };
+    let own = if contents == 0 || see_through {
         None
-    } else if Classes::is(contents, classes.image) {
+    } else if is_image {
         let points = views::image_points(contents);
         Some((
             format!("{IMAGE_PREFIX}{contents:x}"),
@@ -364,6 +371,13 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
         }
     }
     out
+}
+
+/// Whether a `UIImage` is see-through all over. One whose file is not yet decoded is taken to show
+/// something: decoding it only to look could cost more than the picture does.
+pub(super) fn image_shows_nothing(image: Id) -> bool {
+    let decoded = views::image_info(image).and_then(|info| info.cg.get());
+    decoded.is_some_and(|&picture| drawing::shows_nothing(picture))
 }
 
 /// A `CGImage` as a layer's contents: its path, its size at `contentsScale` pixels per point and, where

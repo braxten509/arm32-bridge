@@ -349,6 +349,32 @@ impl Bitmap {
         })
     }
 
+    /// Whether every pixel is wholly see-through, so that drawing the picture changes nothing. Stops at the
+    /// first pixel that shows (within a few pixels of it).
+    pub fn shows_nothing(&self) -> bool {
+        let Some(layout) = self.layout().filter(Layout::has_alpha) else {
+            return false;
+        };
+        let row = self.width * layout.bytes;
+        if row == 0 || self.height == 0 || self.bytes_per_row < row {
+            return false;
+        }
+        let mut rows = self.data.chunks(self.bytes_per_row).take(self.height);
+        match layout.fast.filter(|fast| fast.alpha) {
+            // Four bytes a pixel: sixteen pixels are looked at together, which the processor does at once.
+            Some(fast) => rows.all(|line| {
+                line[..row]
+                    .chunks(64)
+                    .all(|block| block.chunks_exact(4).fold(0, |any, pixel| any | pixel[fast.fourth]) == 0)
+            }),
+            None => rows.all(|line| {
+                line[..row]
+                    .chunks_exact(layout.bytes)
+                    .all(|pixel| layout.unpack(pixel)[3] <= 0.0)
+            }),
+        }
+    }
+
     /// Converts all rows top-to-bottom into packed straight RGBA bytes with no row padding.
     pub fn straight_rgba(&self) -> Option<Vec<u8>> {
         let layout = self.layout()?;
