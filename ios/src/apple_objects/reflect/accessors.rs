@@ -5,12 +5,12 @@
 //! method type readers (`type_encoding`) and by `object_getIvar` (`ivar_get_offset`). Uses
 //! `super::super::runtime` and the method type tables in `core_data::invocation`.
 //!
-//! Main parts, in order: symbol registration, the method, instance-variable and property
-//! readers, and `sel_isEqual`.
+//! Main parts, in order: `method_invoke`, symbol registration, the method, instance-variable and
+//! property readers, and the selector questions.
 
 use crate::loader::symbols::{leak_cstr, Registry};
 
-use super::super::runtime::{lock, Imp, MethodObject, Sel};
+use super::super::runtime::{cstr, lock, Imp, MethodObject, Sel};
 use super::read;
 
 /// ivar_t { int32_t *offset; const char *name; const char *type; ... }
@@ -18,6 +18,21 @@ const IVAR_NAME_OFFSET: usize = 8;
 const IVAR_TYPE_OFFSET: usize = 16;
 /// property_t { const char *name; const char *attributes; }
 const PROPERTY_ATTRIBUTES_OFFSET: usize = 8;
+
+extern "C" {
+    fn gamebridge_method_invoke();
+}
+
+// `method_invoke(receiver, method, ...)`: the method's code, with its selector where the handle stood
+// and every other argument left as it is. The handle is a `MethodObject`: name, types, code.
+std::arch::global_asm!(
+    ".globl gamebridge_method_invoke",
+    ".p2align 2",
+    "gamebridge_method_invoke:",
+    "ldr x16, [x1, #16]",
+    "ldr x1, [x1]",
+    "br x16",
+);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("method_getImplementation", method_get_implementation as usize);
@@ -30,6 +45,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("property_getName", property_get_name as usize);
     registry.function("property_getAttributes", property_get_attributes as usize);
     registry.function("sel_isEqual", selector_is_equal as usize);
+    registry.function("sel_isMapped", selector_is_mapped as usize);
+    registry.function("method_invoke", gamebridge_method_invoke as usize);
 }
 
 /// A method's type string (0 if it is not known).
@@ -114,6 +131,11 @@ extern "C" fn property_get_attributes(property: usize) -> usize {
 /// Selectors are unique per name, so equal names are equal pointers.
 extern "C" fn selector_is_equal(first: Sel, second: Sel) -> bool {
     first == second
+}
+
+/// Whether `selector` is the one the runtime keeps for its name.
+extern "C" fn selector_is_mapped(selector: Sel) -> bool {
+    selector != 0 && lock().selector(&unsafe { cstr(selector) }) == Some(selector)
 }
 
 /// The pointer at `offset` of a compiled record (NULL for a NULL record).

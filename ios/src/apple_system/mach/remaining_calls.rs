@@ -47,8 +47,6 @@ pub(super) fn register(registry: &mut Registry) {
         "task_suspend": fail, "task_resume": fail, "task_get_special_port": fail, "task_set_special_port": fail,
         "task_policy_set": succeed, "task_policy_get": fail, "thread_create_running": fail, "thread_terminate": fail,
         "thread_policy_get": fail, "thread_switch": give_way, "swtch_pri": give_way, "swtch": give_way,
-        "getcontext": not_supported, "setcontext": not_supported, "makecontext": not_supported,
-        "swapcontext": not_supported,
         "backtrace_from_fp": succeed, "backtrace_symbols_fd": succeed,
     );
     registry.data("bootstrap_port", leak(0u32));

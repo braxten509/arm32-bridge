@@ -17,6 +17,7 @@ extern "C" {
   // Answers from Game Bridge's Objective-C runtime.
   int gamebridge_objc_is_kind_of(void* object, const char* class_name);
   const char* gamebridge_objc_class_name(void* object);
+  void* gamebridge_objc_preprocess(void* object);
   void gamebridge_objc_uncaught(void* object);
 }
 
@@ -83,6 +84,7 @@ objc_ehtype gamebridge_ehtype_nsexception __asm__("OBJC_EHTYPE_$_NSException")("
 void __attribute__((noreturn))
 objc_exception_throw(void* object)
 {
+  object = gamebridge_objc_preprocess(object);
   objc_exception* exception = static_cast<objc_exception*>(
       __cxa_allocate_exception(sizeof(objc_exception)));
   exception->object = object;

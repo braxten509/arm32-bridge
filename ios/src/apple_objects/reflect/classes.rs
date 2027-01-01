@@ -4,11 +4,11 @@
 //! and `crate::loader::{report, symbols}`.
 //!
 //! Main parts, in order: pending class-pair tracking, symbol registration, class fact
-//! queries (`class_getSuperclass`, `class_getInstanceSize`, etc.), runtime class creation
-//! (`objc_allocateClassPair`, `objc_registerClassPair`), instance construction, and
-//! `object_setClass`.
+//! queries (`class_getSuperclass`, `class_getInstanceSize`, versions), runtime class creation
+//! (`objc_allocateClassPair`, `objc_registerClassPair`, `objc_duplicateClass`), instance
+//! construction, and `object_setClass`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -19,6 +19,8 @@ use super::super::runtime::{self, cstr, lock, Class, ClassObject, Id, Sel};
 use super::{class_read_only, paired_class, read};
 
 const CLASS_FLAG_META: u32 = 1;
+/// What `class_getVersion` answers for a metaclass nobody gave a version.
+const METACLASS_VERSION: i32 = 7;
 const CLASS_RO_INSTANCE_SIZE_OFFSET: usize = 8;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
 const POINTER_BYTES: usize = 8;
@@ -30,6 +32,10 @@ const WORD_ALIGN_MASK: usize = !7;
 static PENDING: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
 /// All runtime-created class pairs (both caller-provided and heap-allocated).
 static DYNAMIC_PAIRS: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
+/// Classes made by objc_duplicateClass. They share their original's metaclass, so are not pairs.
+static DUPLICATES: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
+/// Versions set with `class_setVersion`.
+static VERSIONS: Mutex<Option<HashMap<Class, i32>>> = Mutex::new(None);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getSuperclass", get_superclass as usize);
@@ -47,6 +53,11 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("objc_registerClassPair", register_class_pair as usize);
     registry.function("objc_disposeClassPair", dispose_class_pair as usize);
     registry.function("objc_readClassPair", read_class_pair as usize);
+    registry.function("objc_duplicateClass", duplicate_class as usize);
+    registry.function("class_getVersion", get_version as usize);
+    registry.function("class_setVersion", set_version as usize);
+    registry.function("class_respondsToMethod", class_responds_to_selector as usize);
+    registry.function("class_createInstanceFromZone", create_instance_from_zone as usize);
     registry.function("objc_constructInstance", construct_instance as usize);
     registry.function("class_createInstance", create_instance as usize);
     registry.function("NSAllocateObject", allocate_object as usize);
@@ -212,13 +223,66 @@ pub(super) fn is_pending(class: Class) -> bool {
         .is_some_and(|pending_set| pending_set.contains(&class))
 }
 
-/// Whether objc_allocateClassPair or objc_initializeClassPair made this class.
+/// Whether the game made this class while running: as a pair or as a copy of another.
 pub(crate) fn is_made_at_runtime(class: Class) -> bool {
-    DYNAMIC_PAIRS
+    [&DYNAMIC_PAIRS, &DUPLICATES].into_iter().any(|made| {
+        made.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|set| set.contains(&class))
+    })
+}
+
+/// A class of its own with its original's parent, methods, variables and metaclass, known by `name`.
+extern "C" fn duplicate_class(original: Class, name: *const libc::c_char, extra: usize) -> Class {
+    if original == 0 || name.is_null() {
+        return 0;
+    }
+    let name = unsafe { cstr(name as usize) };
+    let size = std::mem::size_of::<ClassObject>() + extra;
+    let copy = unsafe { libc::calloc(1, size) } as usize;
+    if !lock().duplicate_class(original, copy, &name) {
+        crate::log!("objc_duplicateClass {name}: the original is not a class");
+        unsafe { libc::free(copy as *mut _) };
+        return 0;
+    }
+    DUPLICATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(copy);
+    super::ivars::copy_added_ivars(original, copy);
+    super::metadata::copy_added_properties(original, copy);
+    if game_objects::is_game_class(original) {
+        game_objects::count_game_class(copy);
+    }
+    copy
+}
+
+extern "C" fn get_version(class: Class) -> i32 {
+    if class == 0 {
+        return 0;
+    }
+    let set = VERSIONS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .is_some_and(|set| set.contains(&class))
+        .and_then(|versions| versions.get(&class).copied());
+    set.unwrap_or_else(|| if is_meta_class(class) { METACLASS_VERSION } else { 0 })
+}
+
+extern "C" fn set_version(class: Class, version: i32) {
+    if class != 0 {
+        VERSIONS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(class, version);
+    }
+}
+
+extern "C" fn create_instance_from_zone(class: Class, extra: usize, _zone: usize) -> Id {
+    create_instance(class, extra)
 }
 
 pub(super) fn registered_classes() -> Vec<Class> {
@@ -252,6 +316,13 @@ pub(super) extern "C" fn dispose_class_pair(class: Class) {
         pending_set.remove(&class);
     }
     super::ivars::remove_added_ivars(class);
+    if let Some(versions) = VERSIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        versions.remove(&class);
+    }
     lock().dispose_class_pair(class);
     // The memory stays: the address is known as a class whose objects count, and another class
     // that came to lie there would be taken for it.

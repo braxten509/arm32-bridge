@@ -14,6 +14,7 @@ use super::bar_glass;
 use super::bar_items::decorations::{self, is_shown, Placed};
 use super::bar_items::title::{lay_title, Room};
 use super::bar_items::{groups, large_titles};
+use super::bar_pictures::BACK_INDICATOR;
 use super::fonts;
 use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of};
 use super::modern::symbols::{
@@ -512,7 +513,10 @@ fn place_back_button(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> (Id
     };
     let color = if wished_color != 0 { wished_color } else { tint };
     let arrow = match bar_appearances::object(bar_appearances::of(bar), "backIndicatorImage") {
-        0 => drawing_of("chevron.left", BACK_ARROW_SIDE),
+        0 => match get_id(bar, BACK_INDICATOR) {
+            0 => drawing_of("chevron.left", BACK_ARROW_SIDE),
+            own => own,
+        },
         own => own,
     };
     let (button, width) = bar_button(arrow, &title, font, color, tint);

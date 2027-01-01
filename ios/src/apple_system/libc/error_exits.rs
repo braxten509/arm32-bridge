@@ -112,11 +112,11 @@ unsafe fn say(format: *const c_char, arguments: *const u64, number: Option<i32>)
     line.push(b'\n');
     match FILE.load(Ordering::SeqCst) {
         0 => drop(libc::write(2, line.as_ptr().cast(), line.len())),
-        file => drop(libc::fwrite(
+        file => drop(super::apple_files::ios_fwrite(
             line.as_ptr().cast(),
             1,
             line.len(),
-            file as *mut libc::FILE,
+            file as *mut super::apple_files::AppleFile,
         )),
     }
 }

@@ -312,6 +312,10 @@ pub fn register(registry: &mut Registry) {
             ("copyWithZone:", block_copy_method as usize),
             ("retain", block_retain_method as usize),
             ("release", block_release_method as usize),
+            ("autorelease", block_autorelease_method as usize),
+            ("retainCount", block_retain_count_method as usize),
+            ("retainWeakReference", block_retain_weakly_method as usize),
+            ("invoke", block_invoke_method as usize),
         ],
     );
     let stack = define_class("__NSStackBlock__", "NSBlock", 8);
@@ -328,12 +332,16 @@ pub fn register(registry: &mut Registry) {
         retain: Some(block_retain_method as usize),
         release: Some(block_release_method as usize),
         retain_weakly: Some(block_retain_weakly_method as usize),
-        autorelease: None,
+        autorelease: Some(block_autorelease_method as usize),
         try_retain: None,
         allows_weak: None,
         is_deallocating: None,
     };
     self_counted::note_blocks(malloc, own);
+    self_counted::note_class(block, 0, own);
+    for subclass in [stack, global, auto, finalizing, weak_variable] {
+        self_counted::note_class(subclass, block, self_counted::OwnMethods::default());
+    }
     registry.data("_NSConcreteStackBlock", stack);
     registry.data("_NSConcreteMallocBlock", malloc);
     registry.data("_NSConcreteGlobalBlock", global);
@@ -380,6 +388,24 @@ extern "C" fn block_retain_weakly_method(this: Id, _: Sel) -> bool {
 
 extern "C" fn block_release_method(this: Id, _: Sel) {
     mach::block_release(this as *mut _);
+}
+
+extern "C" fn block_autorelease_method(this: Id, _: Sel) -> Id {
+    if mach::block_is_heap(this as *const _) {
+        counted::autorelease_block(this)
+    } else {
+        this
+    }
+}
+
+extern "C" fn block_retain_count_method(this: Id, _: Sel) -> usize {
+    mach::block_retain_count(this as *const _)
+}
+
+extern "C" fn block_invoke_method(this: Id, _: Sel) {
+    if this != 0 {
+        unsafe { mach::call_block(this) };
+    }
 }
 
 fn class_for_name(name: Id, fallback: &str) -> Class {

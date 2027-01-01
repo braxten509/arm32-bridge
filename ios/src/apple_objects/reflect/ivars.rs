@@ -1,16 +1,16 @@
 //! Runtime inspection, dynamic registration, and access for Objective-C instance variables.
 //!
-//! Used by `reflect::register`, `reflect::classes` (cleanup on class disposal),
-//! `reflect::metadata`, `reflect::reflect_tests`, and framework helpers (`fw/object.rs` and
-//! `fw/nib.rs` via `get_instance_variable`).
+//! Used by `reflect::register`, `reflect::classes` (copying and disposing classes),
+//! `reflect::instances` (`object_copy`), `reflect::reflect_tests`, and framework helpers
+//! (`fw/object.rs` and `fw/nib.rs` via `get_instance_variable`).
 //!
 //! Uses `super::super::{arc_store_strong, runtime}`, `super::accessors::ivar_get_offset`,
 //! `super::classes`, `super::metadata::malloc_list`, `crate::apple::shared::counted`, and
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: layout constants, `ADDED_IVARS` table, `AppleIvar` and `Ownership`,
-//! `register`, public/internal lookup and cleanup helpers, the C ivar entry points, and private
-//! compiled-list and ARC layout readers.
+//! `register`, public/internal lookup and cleanup helpers, the C ivar entry points, class variables
+//! and ARC layouts, and private compiled-list and layout readers.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -79,6 +79,42 @@ pub(super) fn register(registry: &mut Registry) {
         object_set_named_strongly as usize,
     );
     registry.function("object_getIndexedIvars", object_get_indexed_ivars as usize);
+    registry.function("class_getClassVariable", get_class_variable as usize);
+    registry.function("class_getIvarLayout", get_ivar_layout as usize);
+    registry.function("class_getWeakIvarLayout", get_weak_ivar_layout as usize);
+    registry.function("class_setIvarLayout", set_ivar_layout as usize);
+    registry.function("class_setWeakIvarLayout", set_weak_ivar_layout as usize);
+}
+
+/// A copy of a class has the variables added to the one it copies.
+pub(super) fn copy_added_ivars(original: Class, copy: Class) {
+    let mut added = ADDED_IVARS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(table) = added.as_mut() {
+        if let Some(ivars) = table.get(&original).cloned() {
+            table.insert(copy, ivars);
+        }
+    }
+}
+
+/// An object's bytes have been copied into `copy`: as on Apple, the objects its ARC variables hold
+/// are kept once more, and its weak ones are made weak references of their own.
+pub(super) fn keep_copied_ivars(copy: Id, original: Id) {
+    let class = lock().class_of(original);
+    for current in superclass_chain(class) {
+        let read_only = class_read_only(current);
+        if unsafe { read::<u32>(read_only) } & CLASS_FLAG_HAS_LAYOUTS == 0 {
+            continue;
+        }
+        let start = field_start(current);
+        let layout = |offset: usize| unsafe { read::<usize>(read_only + offset) };
+        for word in marked_words(layout(CLASS_RO_STRONG_LAYOUT_OFFSET)) {
+            counted::retain(unsafe { read::<usize>(copy + start + word * POINTER_BYTES) });
+        }
+        for word in marked_words(layout(CLASS_RO_WEAK_LAYOUT_OFFSET)) {
+            let offset = start + word * POINTER_BYTES;
+            super::super::arc_copy_weak((copy + offset) as *mut Id, (original + offset) as *mut Id);
+        }
+    }
 }
 
 /// Looks up an instance variable by name on `class` or its superclasses (dynamic or compiled).
@@ -285,6 +321,58 @@ extern "C" fn copy_ivar_list(class: Class, count: *mut u32) -> usize {
     malloc_list(&found, 1, count)
 }
 
+/// `class_getInstanceVariable` of the metaclass, as on Apple.
+extern "C" fn get_class_variable(class: Class, name: *const libc::c_char) -> usize {
+    let meta = lock().classes.get(&class).map(|record| (record.meta, record.partner));
+    match meta {
+        Some((true, _)) => get_instance_variable(class, name),
+        Some((false, partner)) => get_instance_variable(partner, name),
+        None => 0,
+    }
+}
+
+extern "C" fn get_ivar_layout(class: Class) -> usize {
+    // A metaclass has no fields to hold, so no layout of them.
+    if class == 0 || super::classes::is_meta_class(class) {
+        return 0;
+    }
+    unsafe { read::<usize>(class_read_only(class) + CLASS_RO_STRONG_LAYOUT_OFFSET) }
+}
+
+extern "C" fn get_weak_ivar_layout(class: Class) -> usize {
+    if class == 0 {
+        return 0;
+    }
+    unsafe { read::<usize>(class_read_only(class) + CLASS_RO_WEAK_LAYOUT_OFFSET) }
+}
+
+extern "C" fn set_ivar_layout(class: Class, layout: *const libc::c_char) {
+    set_layout(class, layout, CLASS_RO_STRONG_LAYOUT_OFFSET, "class_setIvarLayout");
+}
+
+extern "C" fn set_weak_ivar_layout(class: Class, layout: *const libc::c_char) {
+    set_layout(class, layout, CLASS_RO_WEAK_LAYOUT_OFFSET, "class_setWeakIvarLayout");
+}
+
+/// Keeps a copy of a layout string in a class still being made; registered ones cannot change.
+fn set_layout(class: Class, layout: *const libc::c_char, offset: usize, call: &str) {
+    if class == 0 {
+        return;
+    }
+    if !super::classes::is_pending(class) {
+        crate::log!("{call}: the class is registered already");
+        return;
+    }
+    let copy = if layout.is_null() {
+        0
+    } else {
+        // SAFETY: the caller hands over a zero-ended layout string.
+        let bytes = unsafe { std::ffi::CStr::from_ptr(layout) }.to_bytes_with_nul();
+        Box::leak(bytes.to_vec().into_boxed_slice()).as_ptr() as usize
+    };
+    unsafe { ((class_read_only(class) + offset) as *mut usize).write_unaligned(copy) };
+}
+
 fn superclass_chain(class: Class) -> Vec<Class> {
     let runtime = lock();
     std::iter::successors(Some(class), |current| {
@@ -347,8 +435,14 @@ fn field_start(class: Class) -> usize {
 
 /// Whether the zero-ended ARC layout string at `layout` marks the field `word` pointers in.
 fn layout_marks(layout: usize, word: usize) -> bool {
+    marked_words(layout).contains(&word)
+}
+
+/// The fields, counted in pointers, that the zero-ended ARC layout string at `layout` marks.
+fn marked_words(layout: usize) -> Vec<usize> {
+    let mut words = Vec::new();
     if layout == 0 {
-        return false;
+        return words;
     }
     let mut reached = 0usize;
     for position in 0.. {
@@ -357,13 +451,9 @@ fn layout_marks(layout: usize, word: usize) -> bool {
             break;
         }
         reached += usize::from(byte >> LAYOUT_SKIP_SHIFT);
-        if reached > word {
-            return false;
-        }
-        reached += usize::from(byte & LAYOUT_COUNT_MASK);
-        if reached > word {
-            return true;
-        }
+        let marked = usize::from(byte & LAYOUT_COUNT_MASK);
+        words.extend(reached..reached + marked);
+        reached += marked;
     }
-    false
+    words
 }

@@ -19,7 +19,7 @@ use crate::apple::services::extras;
 use crate::apple::services::phone_services::News;
 use crate::apple::shared::counted;
 use crate::apple::shared::done_blocks::{self, DoneBlock};
-use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::sweeper;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -41,6 +41,10 @@ fn stores() -> MutexGuard<'static, Vec<Id>> {
 
 pub(super) fn register() {
     let store = define_class("EKEventStore", "NSObject", 8);
+    class_methods(
+        store,
+        &[("authorizationStatusForEntityType:", authorization_status as usize)],
+    );
     methods(
         store,
         &[
@@ -122,6 +126,11 @@ extern "C" fn ignore(_this: Id, _: Sel) {}
 extern "C" fn ignore_one(_this: Id, _: Sel, _what: Id) {}
 
 // ----- Access -----
+
+/// What the player has said about events or reminders, from Android's permissions.
+extern "C" fn authorization_status(_this: Id, _: Sel, entity: isize) -> isize {
+    status(entity)
+}
 
 /// `void (^)(BOOL granted, NSError *error)`, off the main thread.
 fn request_for(entity: isize, adding: bool, completion: usize) {

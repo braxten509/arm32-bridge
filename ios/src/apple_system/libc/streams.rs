@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 use libc::{c_char, FILE};
 
+use super::apple_files::{self, AppleFile, APPLE_SRD, APPLE_SRW, APPLE_SWR};
 use crate::apple::core_data::foundation;
 use crate::apple::services::paths::host_path_c;
 use crate::apple_system::heap;
@@ -51,11 +52,12 @@ pub(super) fn register(registry: &mut Registry) {
     }
     functions!(
         "fgetpos": save_position, "fsetpos": return_to_position, "freopen": open_again, "fgetln": next_line,
-        "fpurge": forget_buffer, "setbuf": setbuf, "setbuffer": set_buffer, "setlinebuf": set_line_buffer,
-        "ftrylockfile": ftrylockfile, "getchar": read_input, "getchar_unlocked": read_input,
-        "getc_unlocked": getc_unlocked, "putc_unlocked": putc_unlocked, "putchar_unlocked": write_output,
-        "getw": read_number, "putw": write_number, "gets": read_input_line, "funopen": open_functions,
-        "fmemopen": fmemopen, "open_memstream": open_memstream, "tmpnam": temporary_name,
+        "fpurge": forget_buffer, "setbuf": set_plain_buffer, "setbuffer": set_buffer, "setlinebuf": set_line_buffer,
+        "ftrylockfile": try_lock_stream, "getchar": read_input, "getchar_unlocked": read_input,
+        "getc_unlocked": read_character_unlocked, "putc_unlocked": write_character_unlocked,
+        "putchar_unlocked": write_output, "getw": read_number, "putw": write_number, "gets": read_input_line,
+        "funopen": open_functions, "fwopen": open_write_function, "fropen": open_read_function,
+        "fmemopen": open_memory, "open_memstream": open_memory_stream, "tmpnam": temporary_name,
         "tempnam": temporary_name_in, "mktemp": fill_in_name, "mkstemps": mkstemps, "fmtcheck": checked_format,
         "ctermid": terminal_name,
     );
@@ -68,8 +70,11 @@ fn failed(error: i32) -> i32 {
 
 // ----- Positions: Apple's `fpos_t` is the 64-bit place itself -----
 
-unsafe extern "C" fn save_position(file: *mut FILE, place: *mut i64) -> i32 {
-    *place = ftello(file);
+unsafe extern "C" fn save_position(file: *mut AppleFile, place: *mut i64) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        return failed(libc::EBADF);
+    };
+    *place = ftello(host);
     if *place < 0 {
         -1
     } else {
@@ -77,34 +82,87 @@ unsafe extern "C" fn save_position(file: *mut FILE, place: *mut i64) -> i32 {
     }
 }
 
-unsafe extern "C" fn return_to_position(file: *mut FILE, place: *const i64) -> i32 {
-    fseeko(file, *place, libc::SEEK_SET)
+unsafe extern "C" fn return_to_position(file: *mut AppleFile, place: *const i64) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        return failed(libc::EBADF);
+    };
+    let _lock = apple_files::HostLock::acquire(host);
+    apple_files::reconcile_guest_flags_unlocked(file, host);
+    let result = fseeko(host, *place, libc::SEEK_SET);
+    if result == 0 {
+        apple_files::clear_flags(file, false);
+    }
+    result
 }
 
 /// `freopen`: another file on the same stream, or with no name another way of using the same file.
-unsafe extern "C" fn open_again(path: *const c_char, mode: *const c_char, file: *mut FILE) -> *mut FILE {
-    if path.is_null() {
-        return libc::freopen(path, mode, file);
-    }
-    libc::freopen(host_path_c(path).as_ptr(), mode, file)
+unsafe extern "C" fn open_again(path: *const c_char, mode: *const c_char, file: *mut AppleFile) -> *mut AppleFile {
+    apple_files::reopen(path, mode, file)
 }
 
-extern "C" fn forget_buffer(file: *mut FILE) -> i32 {
-    if file.is_null() {
+extern "C" fn forget_buffer(file: *mut AppleFile) -> i32 {
+    let Some(host) = (unsafe { apple_files::host_stream(file) }) else {
         return failed(libc::EBADF);
-    }
-    unsafe { __fpurge(file) };
+    };
+    unsafe { __fpurge(host) };
     0
 }
 
-unsafe extern "C" fn set_line_buffer(file: *mut FILE) -> i32 {
-    setlinebuf(file);
+unsafe extern "C" fn set_plain_buffer(file: *mut AppleFile, buffer: *mut c_char) {
+    if let Some(host) = apple_files::host_stream(file) {
+        setbuf(host, buffer);
+        apple_files::note_buffering(file, if buffer.is_null() { libc::_IONBF } else { libc::_IOFBF });
+    }
+}
+
+unsafe extern "C" fn set_line_buffer(file: *mut AppleFile) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        return failed(libc::EBADF);
+    };
+    setlinebuf(host);
+    apple_files::note_buffering(file, libc::_IOLBF);
     0
 }
 
 /// `setbuffer`: Apple's size is a 32-bit `int`, the host's is wider.
-unsafe extern "C" fn set_buffer(file: *mut FILE, buffer: *mut c_char, size: i32) {
-    setbuffer(file, buffer, size.max(0) as usize);
+unsafe extern "C" fn set_buffer(file: *mut AppleFile, buffer: *mut c_char, size: i32) {
+    if let Some(host) = apple_files::host_stream(file) {
+        setbuffer(host, buffer, size.max(0) as usize);
+        apple_files::note_buffering(file, if buffer.is_null() { libc::_IONBF } else { libc::_IOFBF });
+    }
+}
+
+unsafe extern "C" fn try_lock_stream(file: *mut AppleFile) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        return -1;
+    };
+    ftrylockfile(host)
+}
+
+unsafe extern "C" fn read_character_unlocked(file: *mut AppleFile) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        set_host_errno(libc::EBADF);
+        return libc::EOF;
+    };
+    apple_files::reconcile_guest_flags_unlocked(file, host);
+    let byte = getc_unlocked(host);
+    if byte == libc::EOF {
+        apple_files::sync_end_and_error_unlocked(file, host);
+    }
+    byte
+}
+
+unsafe extern "C" fn write_character_unlocked(character: i32, file: *mut AppleFile) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        set_host_errno(libc::EBADF);
+        return libc::EOF;
+    };
+    apple_files::reconcile_guest_flags_unlocked(file, host);
+    let written = putc_unlocked(character, host);
+    if written == libc::EOF {
+        apple_files::sync_end_and_error_unlocked(file, host);
+    }
+    written
 }
 
 // ----- Lines -----
@@ -112,7 +170,7 @@ unsafe extern "C" fn set_buffer(file: *mut FILE, buffer: *mut c_char, size: i32)
 /// `fgetln`: the next line with its newline and no zero, good until the next call for the same stream.
 ///
 /// A stream keeps its room after it is closed; the next one at that address uses it again.
-unsafe extern "C" fn next_line(file: *mut FILE, length: *mut usize) -> *mut c_char {
+unsafe extern "C" fn next_line(file: *mut AppleFile, length: *mut usize) -> *mut c_char {
     static LINES: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::new());
     let lines = || LINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Not held while reading, which may wait for more to come.
@@ -147,32 +205,42 @@ unsafe extern "C" fn read_input_line(out: *mut u8) -> *mut u8 {
 // ----- Single characters and numbers -----
 
 unsafe extern "C" fn read_input() -> i32 {
-    let input = *STDIN_CELL.as_pointer() as *mut FILE;
+    let input = *STDIN_CELL.as_pointer() as *mut AppleFile;
     if input.is_null() {
         return libc::EOF;
     }
-    libc::fgetc(input)
+    apple_files::ios_fgetc(input)
 }
 
 unsafe extern "C" fn write_output(character: i32) -> i32 {
-    libc::fputc(character, *STDOUT_CELL.as_pointer() as *mut FILE)
+    apple_files::ios_fputc(character, *STDOUT_CELL.as_pointer() as *mut AppleFile)
 }
 
-unsafe extern "C" fn read_number(file: *mut FILE) -> i32 {
+unsafe extern "C" fn read_number(file: *mut AppleFile) -> i32 {
     let mut number = 0i32;
-    if libc::fread((&raw mut number).cast(), 4, 1, file) == 1 {
+    if apple_files::ios_fread((&raw mut number).cast(), 4, 1, file) == 1 {
         number
     } else {
         libc::EOF
     }
 }
 
-unsafe extern "C" fn write_number(number: i32, file: *mut FILE) -> i32 {
-    if libc::fwrite((&raw const number).cast(), 4, 1, file) == 1 {
+unsafe extern "C" fn write_number(number: i32, file: *mut AppleFile) -> i32 {
+    if apple_files::ios_fwrite((&raw const number).cast(), 4, 1, file) == 1 {
         0
     } else {
         libc::EOF
     }
+}
+
+unsafe extern "C" fn open_memory(memory: *mut u8, size: usize, mode: *const c_char) -> *mut AppleFile {
+    let host = fmemopen(memory, size, mode);
+    apple_files::wrap_host(host, apple_files::flags_from_mode(mode))
+}
+
+unsafe extern "C" fn open_memory_stream(text: *mut *mut c_char, size: *mut usize) -> *mut AppleFile {
+    let host = open_memstream(text, size);
+    apple_files::wrap_host(host, APPLE_SWR)
 }
 
 // ----- Streams made of the game's functions -----
@@ -182,6 +250,14 @@ type Write = unsafe extern "C" fn(usize, *const u8, i32) -> i32;
 type Seek = unsafe extern "C" fn(usize, i64, i32) -> i64;
 type Close = unsafe extern "C" fn(usize) -> i32;
 
+unsafe extern "C" fn open_write_function(cookie: usize, write: Option<Write>) -> *mut AppleFile {
+    open_functions(cookie, None, write, None, None)
+}
+
+unsafe extern "C" fn open_read_function(cookie: usize, read: Option<Read>) -> *mut AppleFile {
+    open_functions(cookie, read, None, None, None)
+}
+
 /// `funopen`: a stream that reads, writes, moves and closes by calling the game. Android has it.
 #[cfg(target_os = "android")]
 unsafe extern "C" fn open_functions(
@@ -190,7 +266,7 @@ unsafe extern "C" fn open_functions(
     write: Option<Write>,
     seek: Option<Seek>,
     close: Option<Close>,
-) -> *mut FILE {
+) -> *mut AppleFile {
     extern "C" {
         fn funopen(
             cookie: usize,
@@ -200,11 +276,17 @@ unsafe extern "C" fn open_functions(
             close: Option<Close>,
         ) -> *mut FILE;
     }
-    if read.is_none() && write.is_none() {
-        set_host_errno(libc::EINVAL);
-        return std::ptr::null_mut();
-    }
-    funopen(cookie, read, write, seek, close)
+    let flags = match (read.is_some(), write.is_some()) {
+        (true, true) => APPLE_SRW,
+        (true, false) => APPLE_SRD,
+        (false, true) => APPLE_SWR,
+        (false, false) => {
+            set_host_errno(libc::EINVAL);
+            return std::ptr::null_mut();
+        }
+    };
+    let host = funopen(cookie, read, write, seek, close);
+    apple_files::wrap_host(host, flags)
 }
 
 /// `funopen` by way of the PC's `fopencookie`, whose functions are shaped a little differently.
@@ -215,7 +297,7 @@ unsafe extern "C" fn open_functions(
     write: Option<Write>,
     seek: Option<Seek>,
     close: Option<Close>,
-) -> *mut FILE {
+) -> *mut AppleFile {
     #[repr(C)]
     struct Functions {
         cookie: usize,
@@ -262,10 +344,10 @@ unsafe extern "C" fn open_functions(
         let functions = Box::from_raw(functions);
         functions.close.map_or(0, |close| close(functions.cookie))
     }
-    let mode = match (read.is_some(), write.is_some()) {
-        (true, true) => c"r+",
-        (true, false) => c"r",
-        (false, true) => c"w",
+    let (mode, flags) = match (read.is_some(), write.is_some()) {
+        (true, true) => (c"r+", APPLE_SRW),
+        (true, false) => (c"r", APPLE_SRD),
+        (false, true) => (c"w", APPLE_SWR),
         (false, false) => {
             set_host_errno(libc::EINVAL);
             return std::ptr::null_mut();
@@ -287,8 +369,9 @@ unsafe extern "C" fn open_functions(
     let file = fopencookie(functions, mode.as_ptr(), calls);
     if file.is_null() {
         drop(Box::from_raw(functions));
+        return std::ptr::null_mut();
     }
-    file
+    apple_files::wrap_host(file, flags)
 }
 
 // ----- Names for temporary files -----

@@ -25,6 +25,7 @@ macro_rules! variadic {
 }
 pub use variadic;
 
+pub mod apple_files;
 mod availability;
 mod brotli_blocks;
 mod bsd_text;

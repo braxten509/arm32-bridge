@@ -12,6 +12,8 @@ pub mod extra;
 pub mod file_calls;
 pub mod file_control;
 pub mod file_systems;
+pub mod foreign_calls;
+mod foreign_closures;
 mod free_runs;
 pub mod groups;
 pub mod heap;
@@ -71,6 +73,7 @@ pub fn register(registry: &mut Registry) {
     processes::register(registry);
     command_options::register(registry);
     file_calls::register(registry);
+    foreign_calls::register(registry);
     program_arguments::register(registry);
     user_accounts::register(registry);
 }

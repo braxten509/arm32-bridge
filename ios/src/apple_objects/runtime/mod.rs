@@ -11,6 +11,7 @@
 
 pub mod ad_services;
 mod class_protocols;
+mod copies;
 mod counting;
 pub mod diagnostics;
 pub mod dispatch;
@@ -38,6 +39,7 @@ use crate::apple_system::heap;
 use crate::loader::symbols::{leak, leak_cstr};
 
 pub use ad_services::AdServices;
+pub use copies::allocate_bare;
 pub use diagnostics::{message_trace_on, traced_message_text};
 pub use diagnostics::{missing_methods, note_missing_method};
 pub(crate) use dispatch::{ensure_initialized, find_method};

@@ -10,6 +10,7 @@
 
 use libc::{c_char, FILE};
 
+use super::apple_files::{self, AppleFile};
 use crate::apple_system::extra::{with_guest_ctype, with_locale};
 use crate::apple_system::io::{STDIN_CELL, STDOUT_CELL};
 use crate::apple_system::set_host_errno;
@@ -53,23 +54,23 @@ macro_rules! in_locale {
 }
 
 in_locale! {
-    read_in: read(file: *mut FILE) -> u32;
+    read_in: read(file: *mut AppleFile) -> u32;
     read_input_in: read_input() -> u32;
-    read_line_in: read_line(out: *mut u32, room: i32, file: *mut FILE) -> *mut u32;
-    put_back_in: put_back(character: u32, file: *mut FILE) -> u32;
-    write_in: write(character: u32, file: *mut FILE) -> u32;
+    read_line_in: read_line(out: *mut u32, room: i32, file: *mut AppleFile) -> *mut u32;
+    put_back_in: put_back(character: u32, file: *mut AppleFile) -> u32;
+    write_in: write(character: u32, file: *mut AppleFile) -> u32;
     write_output_in: write_output(character: u32) -> u32;
-    write_text_in: write_text(text: *const u32, file: *mut FILE) -> i32;
+    write_text_in: write_text(text: *const u32, file: *mut AppleFile) -> i32;
 }
 
 /// `fwide`: every stream here takes both kinds, so it leans whichever way the game asks.
-extern "C" fn lean(_file: *mut FILE, way: i32) -> i32 {
+extern "C" fn lean(_file: *mut AppleFile, way: i32) -> i32 {
     way.signum()
 }
 
 // ----- Reading -----
 
-unsafe extern "C" fn read(file: *mut FILE) -> u32 {
+unsafe extern "C" fn read(file: *mut AppleFile) -> u32 {
     read_character(file).unwrap_or(NO_CHARACTER)
 }
 
@@ -81,10 +82,10 @@ enum Missing {
     Broken,
 }
 
-unsafe fn read_character(file: *mut FILE) -> Result<u32, Missing> {
+unsafe fn read_character(file: *mut AppleFile) -> Result<u32, Missing> {
     let mut state = 0u64;
     loop {
-        let byte = libc::fgetc(file);
+        let byte = apple_files::ios_fgetc(file);
         if byte == libc::EOF {
             if state != 0 {
                 set_host_errno(libc::EILSEQ);
@@ -105,7 +106,7 @@ unsafe fn read_character(file: *mut FILE) -> Result<u32, Missing> {
 }
 
 unsafe extern "C" fn read_input() -> u32 {
-    let input = *STDIN_CELL.as_pointer() as *mut FILE;
+    let input = *STDIN_CELL.as_pointer() as *mut AppleFile;
     if input.is_null() {
         return NO_CHARACTER;
     }
@@ -113,12 +114,16 @@ unsafe extern "C" fn read_input() -> u32 {
 }
 
 /// `fgetws`: up to and with the newline, or as much as there is room for.
-unsafe extern "C" fn read_line(out: *mut u32, room: i32, file: *mut FILE) -> *mut u32 {
+unsafe extern "C" fn read_line(out: *mut u32, room: i32, file: *mut AppleFile) -> *mut u32 {
     if room <= 0 {
         set_host_errno(libc::EINVAL);
         return std::ptr::null_mut();
     }
-    flockfile(file);
+    let Some(host) = apple_files::host_stream(file) else {
+        set_host_errno(libc::EBADF);
+        return std::ptr::null_mut();
+    };
+    flockfile(host);
     let mut length = 0;
     let mut broken = false;
     while length < room as usize - 1 {
@@ -135,8 +140,8 @@ unsafe extern "C" fn read_line(out: *mut u32, room: i32, file: *mut FILE) -> *mu
             break;
         }
     }
-    let failed = broken || libc::ferror(file) != 0;
-    funlockfile(file);
+    let failed = broken || libc::ferror(host) != 0;
+    funlockfile(host);
     if failed || (length == 0 && room > 1) {
         return std::ptr::null_mut();
     }
@@ -144,15 +149,20 @@ unsafe extern "C" fn read_line(out: *mut u32, room: i32, file: *mut FILE) -> *mu
     out
 }
 
-unsafe extern "C" fn put_back(character: u32, file: *mut FILE) -> u32 {
+unsafe extern "C" fn put_back(character: u32, file: *mut AppleFile) -> u32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        set_host_errno(libc::EBADF);
+        return NO_CHARACTER;
+    };
     let Some((bytes, length)) = bytes_of(character) else {
         return NO_CHARACTER;
     };
     for &byte in bytes[..length].iter().rev() {
-        if libc::ungetc(i32::from(byte), file) == libc::EOF {
+        if libc::ungetc(i32::from(byte), host) == libc::EOF {
             return NO_CHARACTER;
         }
     }
+    apple_files::clear_flags(file, false);
     character
 }
 
@@ -171,26 +181,30 @@ fn bytes_of(character: u32) -> Option<([u8; LONGEST], usize)> {
     Some((bytes, length))
 }
 
-unsafe extern "C" fn write(character: u32, file: *mut FILE) -> u32 {
+unsafe extern "C" fn write(character: u32, file: *mut AppleFile) -> u32 {
     match bytes_of(character) {
-        Some((bytes, length)) if libc::fwrite(bytes.as_ptr().cast(), 1, length, file) == length => character,
+        Some((bytes, length)) if apple_files::ios_fwrite(bytes.as_ptr().cast(), 1, length, file) == length => character,
         _ => NO_CHARACTER,
     }
 }
 
 unsafe extern "C" fn write_output(character: u32) -> u32 {
-    write(character, *STDOUT_CELL.as_pointer() as *mut FILE)
+    write(character, *STDOUT_CELL.as_pointer() as *mut AppleFile)
 }
 
-unsafe extern "C" fn write_text(text: *const u32, file: *mut FILE) -> i32 {
-    flockfile(file);
+unsafe extern "C" fn write_text(text: *const u32, file: *mut AppleFile) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        set_host_errno(libc::EBADF);
+        return libc::EOF;
+    };
+    flockfile(host);
     let mut at = 0;
     let mut written = true;
     while written && *text.add(at) != 0 {
         written = write(*text.add(at), file) != NO_CHARACTER;
         at += 1;
     }
-    funlockfile(file);
+    funlockfile(host);
     if written {
         0
     } else {

@@ -6,15 +6,10 @@
 //! Main parts, in order: the calls registered as they are, the calls with a one-byte answer (which a
 //! game expects to fill the whole register), `register`, and the two that ask for the default locale.
 
-use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
+use std::ffi::c_char;
 
 use super::unicode::{HostIcu, DEFAULT_LOCALE};
 use crate::loader::symbols::Registry;
-
-type OpenOrder = unsafe extern "C" fn(*const c_char, *mut i32) -> *mut c_void;
-
-static OPEN_ORDER: OnceLock<OpenOrder> = OnceLock::new();
 
 /// Turns a list of names into their texts.
 macro_rules! names {
@@ -141,29 +136,6 @@ const SAME: &[&str] = names!(
     ubrk_last,
     ubrk_next,
     ubrk_previous,
-    ucol_clone,
-    ucol_close,
-    ucol_countAvailable,
-    ucol_getAttribute,
-    ucol_getAvailable,
-    ucol_getDisplayName,
-    ucol_getEquivalentReorderCodes,
-    ucol_getFunctionalEquivalent,
-    ucol_getKeywordValues,
-    ucol_getKeywordValuesForLocale,
-    ucol_getKeywords,
-    ucol_getMaxVariable,
-    ucol_getReorderCodes,
-    ucol_getSortKey,
-    ucol_getStrength,
-    ucol_mergeSortkeys,
-    ucol_openRules,
-    ucol_setAttribute,
-    ucol_setMaxVariable,
-    ucol_setReorderCodes,
-    ucol_setStrength,
-    ucol_strcoll,
-    ucol_strcollUTF8,
     uenum_close,
     uenum_count,
     uenum_next,
@@ -342,25 +314,7 @@ pub(super) fn register(registry: &mut Registry, host: &HostIcu) {
         }
     }
     register_widened(registry, host);
-    if let Some(address) = host.address("ucol_open") {
-        // Its type, as ICU's headers give it.
-        OPEN_ORDER.get_or_init(|| unsafe { std::mem::transmute::<usize, OpenOrder>(address) });
-        registry.function("ucol_open", open_order as usize);
-    }
     registry.function("uloc_getDefault", default_locale as usize);
-}
-
-/// `ucol_open`: with no locale, the iPhone's default one rather than the host's.
-unsafe extern "C" fn open_order(locale: *const c_char, status: *mut i32) -> *mut c_void {
-    let locale = if locale.is_null() {
-        DEFAULT_LOCALE.as_ptr()
-    } else {
-        locale
-    };
-    match OPEN_ORDER.get() {
-        Some(open) => open(locale, status),
-        None => std::ptr::null_mut(),
-    }
 }
 
 extern "C" fn default_locale() -> *const c_char {

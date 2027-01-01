@@ -11,6 +11,7 @@
 
 use libc::c_char;
 
+use super::apple_files::{self, AppleFile};
 use crate::apple_system::extra::{with_guest_ctype, with_locale};
 use crate::apple_system::io::STDIN_CELL;
 use crate::loader::report;
@@ -219,8 +220,8 @@ unsafe fn plain_text<'text>(text: *const c_char) -> &'text [u8] {
     std::ffi::CStr::from_ptr(text).to_bytes()
 }
 
-unsafe fn standard_input() -> *mut libc::FILE {
-    *STDIN_CELL.as_pointer() as *mut libc::FILE
+unsafe fn standard_input() -> *mut AppleFile {
+    *STDIN_CELL.as_pointer() as *mut AppleFile
 }
 
 #[no_mangle]
@@ -239,8 +240,14 @@ unsafe extern "C" fn ios_sscanf_in_locale_impl(
 }
 
 #[no_mangle]
-unsafe extern "C" fn ios_fscanf_impl(file: *mut libc::FILE, format: *const c_char, slots: *const u64) -> i32 {
-    scan!(host_fscanf, file, plain_text(format), slots, "fscanf")
+unsafe extern "C" fn ios_fscanf_impl(file: *mut AppleFile, format: *const c_char, slots: *const u64) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        crate::apple_system::set_host_errno(libc::EBADF);
+        return libc::EOF;
+    };
+    let result = scan!(host_fscanf, host, plain_text(format), slots, "fscanf");
+    apple_files::sync_end_and_error(file, host);
+    result
 }
 
 #[no_mangle]
@@ -254,8 +261,14 @@ unsafe extern "C" fn ios_swscanf_impl(text: *const i32, format: *const i32, slot
 }
 
 #[no_mangle]
-unsafe extern "C" fn ios_fwscanf_impl(file: *mut libc::FILE, format: *const i32, slots: *const u64) -> i32 {
-    scan!(host_fwscanf, file, wide_text(format), slots, "fwscanf")
+unsafe extern "C" fn ios_fwscanf_impl(file: *mut AppleFile, format: *const i32, slots: *const u64) -> i32 {
+    let Some(host) = apple_files::host_stream(file) else {
+        crate::apple_system::set_host_errno(libc::EBADF);
+        return libc::EOF;
+    };
+    let result = scan!(host_fwscanf, host, wide_text(format), slots, "fwscanf");
+    apple_files::sync_end_and_error(file, host);
+    result
 }
 
 #[no_mangle]

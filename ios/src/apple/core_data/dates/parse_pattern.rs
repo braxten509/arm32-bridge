@@ -81,7 +81,7 @@ pub fn parse_date(
 
 /// Parses `text` according to UTS #35 `pattern` using `locale_id` and `calendar_name` symbols.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn parse_date_localized(
+pub(crate) fn parse_date_localized(
     pattern: &str,
     text: &str,
     kind: Kind,
@@ -92,6 +92,61 @@ pub(super) fn parse_date_localized(
     first_weekday: i64,
     start_year: i64,
 ) -> Option<Parsed> {
+    parse_date_localized_inner(
+        pattern,
+        text,
+        kind,
+        locale_id,
+        calendar_name,
+        am,
+        pm,
+        first_weekday,
+        start_year,
+        true,
+    )
+    .map(|(parsed, _)| parsed)
+}
+
+/// Parses a leading prefix of `text` according to UTS #35 `pattern`, returning `(Parsed, utf16_units_used)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_date_localized_prefix(
+    pattern: &str,
+    text: &str,
+    kind: Kind,
+    locale_id: &str,
+    calendar_name: &str,
+    am: &str,
+    pm: &str,
+    first_weekday: i64,
+    start_year: i64,
+) -> Option<(Parsed, usize)> {
+    parse_date_localized_inner(
+        pattern,
+        text,
+        kind,
+        locale_id,
+        calendar_name,
+        am,
+        pm,
+        first_weekday,
+        start_year,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_date_localized_inner(
+    pattern: &str,
+    text: &str,
+    kind: Kind,
+    locale_id: &str,
+    calendar_name: &str,
+    am: &str,
+    pm: &str,
+    first_weekday: i64,
+    start_year: i64,
+    require_full: bool,
+) -> Option<(Parsed, usize)> {
     let posix = locale_id.is_empty() || language_data::is_posix_locale(locale_id);
     let input: Vec<char> = text.chars().collect();
     let list = tokens(pattern);
@@ -273,13 +328,14 @@ pub(super) fn parse_date_localized(
         }
     }
     skip_bidi_marks(&input, &mut position);
-    if position != input.len() {
+    if require_full && position != input.len() {
         return None;
     }
     if parsed.twelve_hour && parsed.pm == Some(true) {
         parsed.hour = parsed.hour.map(|hour| hour + 12);
     }
-    Some(parsed)
+    let consumed_utf16: usize = input[..position].iter().map(|character| character.len_utf16()).sum();
+    Some((parsed, consumed_utf16))
 }
 
 /// Returns the default `twoDigitStartDate` wall time (`1949-12-31 00:00:00`).
@@ -292,7 +348,7 @@ pub(super) fn default_two_digit_start() -> f64 {
 /// Missing fields default to `base` (or midnight when `keep_time` is `false`). Day-of-year (`D`)
 /// and week dates (`Y`, `w`, `e`) take effect when neither month nor day was given.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn wall_from_parsed(
+pub(crate) fn wall_from_parsed(
     parsed: &Parsed,
     kind: Kind,
     first_weekday: i64,

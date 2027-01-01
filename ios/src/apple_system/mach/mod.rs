@@ -43,6 +43,7 @@ pub(crate) mod register_state;
 mod remaining_calls;
 mod sync_turns;
 mod thread_state;
+mod user_contexts;
 mod work_groups;
 
 #[cfg(feature = "own_tests")]
@@ -55,13 +56,15 @@ use crate::loader::symbols::Registry;
 
 pub use blocks::BLOCK_HAS_COPY_DISPOSE;
 pub use blocks::{
-    block_copy, block_drop, block_is_deallocating, block_release, block_retain, block_retain_weakly, call_block,
-    global_block_class, stack_block_class, BlockHeader, GLOBAL_BLOCK_CLASS, MALLOC_BLOCK_CLASS, STACK_BLOCK_CLASS,
+    block_copy, block_drop, block_is_deallocating, block_is_heap, block_release, block_retain, block_retain_count,
+    block_retain_weakly, call_block, global_block_class, stack_block_class, BlockHeader, GLOBAL_BLOCK_CLASS,
+    MALLOC_BLOCK_CLASS, STACK_BLOCK_CLASS,
 };
 pub(crate) use channels::{resume_channel, suspend_channel};
 pub use data_objects::nsdata_contents as dispatch_data_contents;
 pub(crate) use dispatch::TIMED_OUT;
 pub use dynamic_loader::find_symbol;
+pub(crate) use dynamic_loader::image_of_handle;
 pub(crate) use exception_delivery::{get_faulting_thread_state, set_faulting_thread_state, try_handle_mach_exception};
 pub use host::{host_clock, host_nanoseconds, MachTimespec};
 pub use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
@@ -104,6 +107,7 @@ pub fn register(registry: &mut Registry) {
     legacy_loader::register(registry);
     macho_slices::register(registry);
     remaining_calls::register(registry);
+    user_contexts::register(registry);
     work_groups::register(registry);
     errors::register(registry);
     ports::register(registry);

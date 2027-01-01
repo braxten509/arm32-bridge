@@ -464,6 +464,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDisplayTurne
     height: jint,
     orientation: jint,
 ) {
+    crate::apple::screens::scene_windows::screen_shows(width, height, orientation as isize);
     if crate::apple::screens::views::keeps_start_way(orientation as isize) {
         return;
     }

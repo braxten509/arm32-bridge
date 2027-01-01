@@ -13,24 +13,44 @@ use crate::apple::services::paths::host_path_c;
 use crate::apple_system::set_host_errno;
 use crate::loader::symbols::Registry;
 
-/// Apple's `_PC_...` numbers and what an iPhone's file system answers for them.
-const LIMITS: [(i32, i64); 16] = [
+/// Apple's `_PC_...` numbers (1..=27) and what an iPhone's APFS file system answers for them.
+const LIMITS: [(i32, i64); 27] = [
+    // _PC_LINK_MAX
     (1, 32_767),
+    // _PC_MAX_CANON, _PC_MAX_INPUT
     (2, 1024),
     (3, 1024),
+    // _PC_NAME_MAX, _PC_PATH_MAX, _PC_PIPE_BUF
     (4, 255),
     (5, 1024),
     (6, 512),
+    // _PC_CHOWN_RESTRICTED, _PC_NO_TRUNC, _PC_VDISABLE, _PC_NAME_CHARS_MAX
     (7, 200_112),
     (8, 200_112),
     (9, 255),
     (10, 255),
+    // _PC_CASE_SENSITIVE, _PC_CASE_PRESERVING
     (11, 1),
     (12, 1),
+    // _PC_EXTENDED_SECURITY_NP, _PC_AUTH_OPAQUE_NP, _PC_2_SYMLINKS
+    (13, 1),
+    (14, 0),
+    (15, 1),
+    // _PC_ALLOC_SIZE_MIN, _PC_ASYNC_IO, _PC_FILESIZEBITS, _PC_PRIO_IO
+    (16, 4096),
+    (17, -1),
     (18, 64),
-    (19, 16_777_216),
-    (24, 1023),
-    (26, 128),
+    (19, -1),
+    // _PC_REC_INCR_XFER_SIZE, _PC_REC_MAX_XFER_SIZE, _PC_REC_MIN_XFER_SIZE, _PC_REC_XFER_ALIGN
+    (20, 4096),
+    (21, 16_777_216),
+    (22, 4096),
+    (23, 4096),
+    // _PC_SYMLINK_MAX, _PC_SYNC_IO, _PC_XATTR_SIZE_BITS, _PC_MIN_HOLE_SIZE
+    (24, 1024),
+    (25, -1),
+    (26, 32),
+    (27, 4096),
 ];
 /// Apple's `f_flag` bits, the same numbers as the host's.
 const READ_ONLY: u64 = 1;

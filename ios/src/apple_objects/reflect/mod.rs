@@ -12,10 +12,12 @@
 mod accessors;
 mod block_implementations;
 mod classes;
+mod enumeration;
 mod image_names;
 pub(super) mod instances;
 pub mod ivars;
 pub mod metadata;
+mod protocols;
 mod system_code;
 
 #[cfg(feature = "own_tests")]
@@ -29,7 +31,8 @@ pub(crate) use classes::is_made_at_runtime;
 pub(crate) use image_names::look_up_class;
 pub(crate) use instances::dispose as dispose_object;
 pub use metadata::{add_category_properties, get_instance_variable, property_attributes};
-pub use metadata::{attribute_string, parse_attributes, MethodDescription};
+pub use metadata::{attribute_string, parse_attributes};
+pub use protocols::MethodDescription;
 pub(crate) use system_code::system_code_at;
 
 const CLASS_DATA_MASK: usize = !7;
@@ -41,6 +44,8 @@ pub fn register(registry: &mut Registry) {
     registry.function("class_getInstanceMethod", get_instance_method as usize);
     registry.function("class_getClassMethod", get_class_method as usize);
     registry.function("class_getMethodImplementation", get_method_implementation as usize);
+    // The old name for the same.
+    registry.function("class_lookupMethod", get_method_implementation as usize);
     registry.function(
         "class_getMethodImplementation_stret",
         get_method_implementation as usize,
@@ -61,10 +66,12 @@ pub fn register(registry: &mut Registry) {
     accessors::register(registry);
     block_implementations::register(registry);
     classes::register(registry);
+    enumeration::register(registry);
     image_names::register(registry);
     instances::register(registry);
     ivars::register(registry);
     metadata::register(registry);
+    protocols::register(registry);
 }
 
 /// Splits an Objective-C method type encoding into `[return_type, arg0, arg1, ...]`.

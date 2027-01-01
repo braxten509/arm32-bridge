@@ -4,11 +4,11 @@
 //! `screens::{controls, views}`, `services::extras`, `core_data::{run_loop, string}`, `shared` and
 //! `apple_objects::runtime`.
 //!
-//! Main parts, in order: the phone hook, `register`, the geometry object, requests, the orientation
-//! lock, and the preference classes.
+//! Main parts, in order: the phone hook and what the screen shows, `register`, the geometry object,
+//! requests, the orientation lock, and the preference classes.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::turning;
 use crate::apple::core_data::{run_loop, string};
@@ -44,6 +44,11 @@ static ASKED: AtomicI32 = AtomicI32::new(AS_STARTED);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// The way the phone's screen is held because the game refused its other side; 0 while it is free to turn.
 static HELD: AtomicIsize = AtomicIsize::new(0);
+/// The phone screen's width, height and way as Android last reported them: what it really shows.
+static SHOWN: Mutex<(i32, i32, isize)> = Mutex::new((0, 0, 0));
+/// The side the game turned itself to and was then told the screen does not show; 0 once the screen really
+/// turns, or the game turns itself somewhere it gets.
+static MISSED: AtomicIsize = AtomicIsize::new(0);
 
 /// How the platform turns its screen.
 pub fn set_turn_screen(turn: fn(i32)) {
@@ -79,7 +84,43 @@ fn request_for(way: isize, allowed: usize) -> i32 {
 
 /// Turns the phone's screen after the game turned itself to `way`.
 pub(super) fn turn_screen_to(way: isize) {
-    ask_screen(request_for(way, turning::allowed()));
+    let request = request_for(way, turning::allowed());
+    ask_screen(request);
+    tell_if_missed(way, request);
+}
+
+fn shown() -> MutexGuard<'static, (i32, i32, isize)> {
+    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps what Android reports the phone's screen to show.
+pub fn screen_shows(width: i32, height: i32, orientation: isize) {
+    let mut shown = shown();
+    if shown.2 != orientation {
+        MISSED.store(0, Ordering::Relaxed);
+    }
+    *shown = (width, height, orientation);
+}
+
+/// Asked for either side of a shape, Android keeps the side the phone is held, and says nothing when that
+/// side is showing already. A game that turned itself to the other one is then told the showing side, as on
+/// a real turn. Not a second time for the same side with the screen unmoved, so that a game which insists
+/// can't go round in circles.
+fn tell_if_missed(way: isize, request: i32) {
+    let showing = shown().2;
+    let sideways = |side| matches!(side, 3 | 4);
+    let missed = matches!(request, EITHER_SIDEWAYS | EITHER_UPRIGHT)
+        && (1..=4).contains(&showing)
+        && showing != way
+        && sideways(showing) == sideways(way);
+    let before = MISSED.swap(if missed { way } else { 0 }, Ordering::Relaxed);
+    if missed && before != way {
+        // Later on the game's thread: its own turn is still being told now.
+        run_loop::post(run_loop::Work::Native(Box::new(|| {
+            let (width, height, orientation) = *shown();
+            turning::screen_resized(width, height, orientation);
+        })));
+    }
 }
 
 /// A screen the game has turned follows what the game allows now.

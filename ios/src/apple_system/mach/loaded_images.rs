@@ -57,6 +57,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("getsectdatafromheader", get_section_data_narrow as usize);
     registry.function("getsectdatafromheader_64", get_section_data_unslid as usize);
     registry.function("getsectiondata", get_section_data as usize);
+    registry.function("get_etext", get_text_end as usize);
+    registry.function("get_edata", get_data_end as usize);
+    registry.function("get_end", get_program_end as usize);
     registry.function("_tlv_bootstrap", thread_variables::entry_point());
     registry.function("_tlv_atexit", thread_variables::thread_variable_at_exit as usize);
 }
@@ -90,6 +93,59 @@ extern "C" fn dyld_register_remove_image(_callback: usize) {}
 
 extern "C" fn get_execute_header() -> usize {
     images::image_at(0).map_or(0, |file| file.start)
+}
+
+/// `get_etext`: first address after the main executable's `__TEXT` segment.
+extern "C" fn get_text_end() -> usize {
+    let header = get_execute_header();
+    unsafe { find_segment(header, c"__TEXT".as_ptr().cast()) }.map_or(0, |found| {
+        found.address.wrapping_add(found.size).wrapping_add(found.slide) as usize
+    })
+}
+
+/// `get_edata`: first address after the main executable's `__DATA` segment.
+extern "C" fn get_data_end() -> usize {
+    let header = get_execute_header();
+    unsafe { find_segment(header, c"__DATA".as_ptr().cast()) }.map_or_else(
+        || get_text_end(),
+        |found| found.address.wrapping_add(found.size).wrapping_add(found.slide) as usize,
+    )
+}
+
+/// `get_end`: first address after the last non-`__LINKEDIT` segment of the main executable.
+extern "C" fn get_program_end() -> usize {
+    let header = get_execute_header();
+    if header == 0 {
+        return 0;
+    }
+    unsafe {
+        let word = |at: usize| (at as *const u32).read_unaligned();
+        let long = |at: usize| (at as *const u64).read_unaligned();
+        let matches = |at: usize, wanted: *const u8| libc::strncmp(at as *const _, wanted.cast(), NAME_BYTES) == 0;
+        let mut slide = 0u64;
+        let mut highest = 0u64;
+        let mut command = header + HEADER_BYTES;
+        for _ in 0..word(header + COMMAND_COUNT_OFFSET) {
+            if word(command) == SEGMENT_COMMAND {
+                let name_at = command + SEGMENT_NAME_OFFSET;
+                let address = long(command + SEGMENT_ADDRESS_OFFSET);
+                let size = long(command + SEGMENT_SIZE_OFFSET);
+                if matches(name_at, c"__TEXT".as_ptr().cast()) {
+                    slide = (header as u64).wrapping_sub(address);
+                }
+                if !matches(name_at, c"__LINKEDIT".as_ptr().cast()) && !matches(name_at, c"__PAGEZERO".as_ptr().cast())
+                {
+                    highest = highest.max(address.wrapping_add(size));
+                }
+            }
+            command += word(command + 4) as usize;
+        }
+        if highest == 0 {
+            0
+        } else {
+            highest.wrapping_add(slide) as usize
+        }
+    }
 }
 
 /// getsectbynamefromheader(_64): the section's own record in the header, or null.

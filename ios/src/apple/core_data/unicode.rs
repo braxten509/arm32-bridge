@@ -12,7 +12,10 @@
 use std::ffi::{c_char, c_void, CString};
 use std::sync::OnceLock;
 
-use super::{unicode_calls, unicode_domain_names};
+use super::{
+    unicode_calendar, unicode_calls, unicode_collation, unicode_converters, unicode_dates, unicode_domain_names,
+    unicode_locale_helpers, unicode_numbers, unicode_plurals, unicode_resources, unicode_time_zones,
+};
 use crate::loader::symbols::Registry;
 
 /// The locale an iPhone's ICU uses when a game names none: `NSLocale`'s `currentLocale` here.
@@ -64,11 +67,21 @@ pub(super) struct HostIcu {
 
 static WRAPPED: OnceLock<Wrapped> = OnceLock::new();
 
-/// Registers the ICU functions the host's library has, plus pure-Rust UTS #46 `uidna_*`.
+/// Registers the ICU functions the host's library has, plus pure-Rust UTS #46 and CLDR formatters.
 pub fn register(registry: &mut Registry) {
     unicode_domain_names::register(registry);
-    let Some(host) = HostIcu::shared() else {
-        crate::log!("ICU: the host's library was not found; its functions are left out");
+    let host = HostIcu::shared();
+    unicode_calendar::register(registry);
+    unicode_time_zones::register(registry);
+    unicode_dates::register(registry);
+    unicode_numbers::register(registry);
+    unicode_plurals::register(registry);
+    unicode_converters::register(registry);
+    let Some(host) = host else {
+        unicode_locale_helpers::register(registry, None);
+        unicode_collation::register(registry, None);
+        unicode_resources::register(registry, None);
+        crate::log!("ICU: the host's library was not found; host-backed functions are left out");
         return;
     };
     for name in SAME_AS_APPLE {
@@ -77,6 +90,10 @@ pub fn register(registry: &mut Registry) {
         }
     }
     unicode_calls::register(registry, host);
+    unicode_locale_helpers::register(registry, Some(host));
+    unicode_collation::register(registry, Some(host));
+    // Registered after `unicode_calls` so the hybrid `uenum_*` wrapper covers both Rust and host enums.
+    unicode_resources::register(registry, Some(host));
     let Some(wrapped) = host.wrapped() else {
         crate::log!("ICU: the host's library lacks case mapping or character properties");
         return;

@@ -11,6 +11,7 @@
 
 use libc::c_char;
 
+use super::apple_files::{self, AppleFile};
 use crate::loader::symbols::Registry;
 
 /// Starting allocation size for `getline` when the caller supplies no buffer.
@@ -21,28 +22,10 @@ const APPLE_IOLBF: i32 = 1;
 const APPLE_IONBF: i32 = 2;
 
 extern "C" {
-    fn flockfile(stream: *mut libc::FILE);
-    fn funlockfile(stream: *mut libc::FILE);
+    fn feof_unlocked(stream: *mut libc::FILE) -> i32;
     fn getc_unlocked(stream: *mut libc::FILE) -> i32;
     #[link_name = "rewind"]
     fn host_rewind(stream: *mut libc::FILE);
-}
-
-struct StreamLock {
-    stream: *mut libc::FILE,
-}
-
-impl StreamLock {
-    fn acquire(stream: *mut libc::FILE) -> Self {
-        unsafe { flockfile(stream) };
-        Self { stream }
-    }
-}
-
-impl Drop for StreamLock {
-    fn drop(&mut self) {
-        unsafe { funlockfile(self.stream) };
-    }
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -56,19 +39,18 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("ungetc", unget_character as usize);
 }
 
-extern "C" fn open_descriptor_stream(descriptor: i32, mode: *const c_char) -> *mut libc::FILE {
+extern "C" fn open_descriptor_stream(descriptor: i32, mode: *const c_char) -> *mut AppleFile {
     if mode.is_null() {
         crate::apple_system::set_host_errno(libc::EINVAL);
         return std::ptr::null_mut();
     }
-    unsafe { libc::fdopen(descriptor, mode) }
+    unsafe {
+        let host = libc::fdopen(descriptor, mode);
+        apple_files::wrap_host(host, apple_files::flags_from_mode(mode))
+    }
 }
 
-extern "C" fn read_line(
-    line_pointer: *mut *mut c_char,
-    capacity_pointer: *mut usize,
-    stream: *mut libc::FILE,
-) -> isize {
+extern "C" fn read_line(line_pointer: *mut *mut c_char, capacity_pointer: *mut usize, stream: *mut AppleFile) -> isize {
     read_up_to(line_pointer, capacity_pointer, i32::from(b'\n'), stream)
 }
 
@@ -77,12 +59,16 @@ pub(super) extern "C" fn read_up_to(
     line_pointer: *mut *mut c_char,
     capacity_pointer: *mut usize,
     last: i32,
-    stream: *mut libc::FILE,
+    stream: *mut AppleFile,
 ) -> isize {
     if line_pointer.is_null() || capacity_pointer.is_null() || stream.is_null() {
         crate::apple_system::set_host_errno(libc::EINVAL);
         return -1;
     }
+    let Some(host_stream) = (unsafe { apple_files::host_stream(stream) }) else {
+        crate::apple_system::set_host_errno(libc::EBADF);
+        return -1;
+    };
     let mut buffer = unsafe { *line_pointer } as *mut u8;
     let mut capacity = unsafe { *capacity_pointer };
     if buffer.is_null() || capacity == 0 {
@@ -98,14 +84,16 @@ pub(super) extern "C" fn read_up_to(
             *capacity_pointer = capacity;
         }
     }
-    let _lock = StreamLock::acquire(stream);
+    let _lock = unsafe { apple_files::HostLock::acquire(host_stream) };
+    unsafe { apple_files::reconcile_guest_flags_unlocked(stream, host_stream) };
     let mut length = 0usize;
     let mut stream_failed = false;
     loop {
-        let byte = unsafe { getc_unlocked(stream) };
+        let byte = unsafe { getc_unlocked(host_stream) };
         if byte == libc::EOF {
             // Not `ferror`: an error left over from an earlier call must not fail this one.
-            stream_failed = unsafe { libc::feof(stream) } == 0;
+            stream_failed = unsafe { feof_unlocked(host_stream) } == 0;
+            unsafe { apple_files::sync_end_and_error_unlocked(stream, host_stream) };
             break;
         }
         if length == isize::MAX as usize {
@@ -146,12 +134,12 @@ pub(super) extern "C" fn read_up_to(
     length as isize
 }
 
-extern "C" fn put_character(character: i32, stream: *mut libc::FILE) -> i32 {
+extern "C" fn put_character(character: i32, stream: *mut AppleFile) -> i32 {
     if stream.is_null() {
         crate::apple_system::set_host_errno(libc::EINVAL);
         return libc::EOF;
     }
-    unsafe { libc::fputc(character, stream) }
+    unsafe { apple_files::ios_fputc(character, stream) }
 }
 
 extern "C" fn remove_path(path: *const c_char) -> i32 {
@@ -165,18 +153,26 @@ extern "C" fn remove_path(path: *const c_char) -> i32 {
     }
 }
 
-extern "C" fn rewind_stream(stream: *mut libc::FILE) {
-    if stream.is_null() {
+extern "C" fn rewind_stream(stream: *mut AppleFile) {
+    let Some(host) = (unsafe { apple_files::host_stream(stream) }) else {
         return;
+    };
+    unsafe {
+        let _lock = apple_files::HostLock::acquire(host);
+        host_rewind(host);
+        apple_files::clear_flags(stream, true);
     }
-    unsafe { host_rewind(stream) };
 }
 
-extern "C" fn set_stream_buffer(stream: *mut libc::FILE, buffer: *mut c_char, mode: i32, size: usize) -> i32 {
+extern "C" fn set_stream_buffer(stream: *mut AppleFile, buffer: *mut c_char, mode: i32, size: usize) -> i32 {
     if stream.is_null() {
         crate::apple_system::set_host_errno(libc::EINVAL);
         return -1;
     }
+    let Some(host) = (unsafe { apple_files::host_stream(stream) }) else {
+        crate::apple_system::set_host_errno(libc::EBADF);
+        return -1;
+    };
     let host_mode = match mode {
         APPLE_IOFBF => libc::_IOFBF,
         APPLE_IOLBF => libc::_IOLBF,
@@ -186,13 +182,28 @@ extern "C" fn set_stream_buffer(stream: *mut libc::FILE, buffer: *mut c_char, mo
             return -1;
         }
     };
-    unsafe { libc::setvbuf(stream, buffer, host_mode, size) }
+    let _lock = unsafe { apple_files::HostLock::acquire(host) };
+    let result = unsafe { libc::setvbuf(host, buffer, host_mode, size) };
+    if result == 0 {
+        unsafe { apple_files::note_buffering(stream, host_mode) };
+    }
+    result
 }
 
-extern "C" fn unget_character(character: i32, stream: *mut libc::FILE) -> i32 {
+extern "C" fn unget_character(character: i32, stream: *mut AppleFile) -> i32 {
     if stream.is_null() {
         crate::apple_system::set_host_errno(libc::EINVAL);
         return libc::EOF;
     }
-    unsafe { libc::ungetc(character, stream) }
+    let Some(host) = (unsafe { apple_files::host_stream(stream) }) else {
+        crate::apple_system::set_host_errno(libc::EBADF);
+        return libc::EOF;
+    };
+    let _lock = unsafe { apple_files::HostLock::acquire(host) };
+    unsafe { apple_files::reconcile_guest_flags_unlocked(stream, host) };
+    let result = unsafe { libc::ungetc(character, host) };
+    if result != libc::EOF {
+        unsafe { apple_files::clear_flags(stream, false) };
+    }
+    result
 }

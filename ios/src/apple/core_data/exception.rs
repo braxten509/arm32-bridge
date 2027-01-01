@@ -167,11 +167,22 @@ pub fn summary(exception: Id) -> String {
     }
 }
 
-/// Handles an uncaught Objective-C exception by running the game's handler before stopping.
+/// Handles an uncaught Objective-C exception: runs the handler, logs the summary, and exits.
 ///
-/// Reads the handler registered with `NSSetUncaughtExceptionHandler` via
-/// `NSGetUncaughtExceptionHandler`, invokes it if present, logs the summary, and exits.
+/// The handler is the one set with `objc_setUncaughtExceptionHandler`, else Foundation's
+/// [`tell_uncaught_handler`].
 pub fn uncaught(exception: Id) -> ! {
+    match crate::apple_objects::hooks::uncaught_handler() {
+        Some(handler) => handler(exception),
+        None => tell_uncaught_handler(exception),
+    }
+    crate::log!("STOP: uncaught Objective-C exception: {}", summary(exception));
+    report::finish(1);
+}
+
+/// Foundation's own uncaught handler: calls the one registered with `NSSetUncaughtExceptionHandler`,
+/// read via `NSGetUncaughtExceptionHandler`.
+pub extern "C" fn tell_uncaught_handler(exception: Id) {
     let handler = lookup("NSGetUncaughtExceptionHandler")
         .map(|(address, _)| {
             let getter: extern "C" fn() -> usize = unsafe { std::mem::transmute(address) };
@@ -187,8 +198,6 @@ pub fn uncaught(exception: Id) -> ! {
         let handler_function: extern "C" fn(Id) = unsafe { std::mem::transmute(handler) };
         handler_function(exception);
     }
-    crate::log!("STOP: uncaught Objective-C exception: {}", summary(exception));
-    report::finish(1);
 }
 
 // ----- NSException: { isa, name, reason, userInfo } -----

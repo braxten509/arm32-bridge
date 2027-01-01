@@ -47,12 +47,6 @@ extern "C" {
     fn modff(x: f32, whole: *mut f32) -> f32;
     fn lrintf(x: f32) -> i64;
     fn log2f(x: f32) -> f32;
-    fn clearerr(file: usize);
-    fn feof(file: usize) -> i32;
-    fn ferror(file: usize) -> i32;
-    fn fileno(file: usize) -> i32;
-    fn fputc(character: i32, file: usize) -> i32;
-    fn getc(file: usize) -> i32;
     fn strncat(destination: usize, source: usize, count: usize) -> usize;
     fn bsearch(key: usize, base: usize, count: usize, size: usize, compare: usize) -> usize;
     fn clock() -> i64;
@@ -111,12 +105,6 @@ pub fn register(registry: &mut Registry) {
         modff,
         lrintf,
         log2f,
-        clearerr,
-        feof,
-        ferror,
-        fileno,
-        fputc,
-        getc,
         strncat,
         bsearch,
         clock,
@@ -127,6 +115,12 @@ pub fn register(registry: &mut Registry) {
         bcopy,
         getpagesize
     );
+    registry.function("clearerr", super::libc::apple_files::ios_clearerr as usize);
+    registry.function("feof", super::libc::apple_files::ios_feof as usize);
+    registry.function("ferror", super::libc::apple_files::ios_ferror as usize);
+    registry.function("fileno", super::libc::apple_files::ios_fileno as usize);
+    registry.function("fputc", super::libc::apple_files::ios_fputc as usize);
+    registry.function("getc", super::libc::apple_files::ios_fgetc as usize);
     registry.function("flock", libc::flock as usize);
     registry.function("ftruncate", libc::ftruncate as usize);
     registry.function("__sincos_stret", sincos_stret as usize);
@@ -178,7 +172,12 @@ extern "C" fn ios_perror(text: *const libc::c_char) {
     }
     line.extend_from_slice(message.as_bytes());
     line.push(b'\n');
-    unsafe { libc::write(2, line.as_ptr() as *const _, line.len()) };
+    let stderr = unsafe { *super::io::STDERR_CELL.as_pointer() as *mut super::libc::apple_files::AppleFile };
+    if let Some(host) = unsafe { super::libc::apple_files::host_stream(stderr) } {
+        unsafe { libc::fwrite(line.as_ptr().cast(), 1, line.len(), host) };
+    } else {
+        unsafe { libc::write(2, line.as_ptr() as *const _, line.len()) };
+    }
 }
 
 unsafe extern "C" fn ios_vprintf(format: *const libc::c_char, arguments: *const u64) -> i32 {

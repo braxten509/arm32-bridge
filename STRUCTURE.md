@@ -141,6 +141,7 @@ for any reason it judges right; the reason cell must say why, or the check refus
 | `ios/src/apple/screens/controls/sliders.rs` | One control, whose measuring, placing and drawing read the same settings. The newer looks add a second set of measures to each of those places, which belong beside the older ones they replace; `slider_tracks.rs` already holds the separable part. |
 | `android/app/src/main/java/dev/braxten/gamebridge/IosGameActivity.kt` | One screen's life and the calls the engine makes to it by name. Its native methods are bound to this class's name in the engine, so moving them to another file changes the engine's entry points. |
 | `ios/src/apple/screens/tables/sizing.rs` | One job, how large a row and its parts are. Each rule of the newer looks sits next to the older rule it replaces; moving them away would split one measurement over two files. |
+| `ios/src/apple/services/system/time_zone.rs` | Holds `NSTimeZone`'s shared zone cache, abbreviation table, TZif `data`/`initWithName:data:` support, and Objective-C methods over one private `Zone` table; splitting would expose internal zone-table locks across modules. |
 
 ## Settings
 

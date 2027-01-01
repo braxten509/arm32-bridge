@@ -136,6 +136,214 @@ pub fn zone(name: &str) -> Option<&'static ZoneData> {
     found
 }
 
+/// Returns the raw TZif bytes of `name` (in TZif version 1/2 form Mono reads), synthesizing a fat
+/// TZif2 representation when a host file is slim or version 3.
+pub fn raw_tzif(name: &str) -> Option<Vec<u8>> {
+    let raw = file_of(name)?;
+    if is_mono_readable_tzif(&raw) {
+        return Some(raw);
+    }
+    let parsed = parse(&raw)?;
+    Some(encode_tzif(&parsed))
+}
+
+/// Parses raw TZif bytes supplied to `initWithName:data:` / `timeZoneWithName:data:`.
+pub fn parse_tzif(bytes: &[u8]) -> Option<ZoneData> {
+    parse(bytes)
+}
+
+/// Builds a valid TZif version 2 blob for a fixed-offset GMT zone (e.g. `GMT`, `GMT+0530`).
+pub fn encode_fixed_tzif(offset: i64, letters: &str) -> Vec<u8> {
+    let abbreviation = if letters.is_empty() { "GMT" } else { letters };
+    let data = ZoneData {
+        first: Period {
+            offset,
+            daylight: false,
+            letters: abbreviation.to_string(),
+        },
+        changes: Vec::new(),
+        rule: None,
+    };
+    encode_tzif(&data)
+}
+
+/// True when `raw` is a TZif v1/v2 blob with a populated 32-bit section (or no transitions at all).
+fn is_mono_readable_tzif(raw: &[u8]) -> bool {
+    if !raw.starts_with(b"TZif") {
+        return false;
+    }
+    let Some(&version) = raw.get(4) else {
+        return false;
+    };
+    if !matches!(version, 0 | b'2') {
+        return false;
+    }
+    let Some([_, _, _, version_one_changes, version_one_types, _]) = counts(raw) else {
+        return false;
+    };
+    if version_one_types == 0 {
+        return false;
+    }
+    if version_one_changes > 0 {
+        return true;
+    }
+    // Zero v1 transitions is fine only when the v2 block also has no transitions and no DST rule.
+    let Some(second) = part_length(raw, 4) else {
+        return false;
+    };
+    if version == b'2' && raw.get(second..).is_some_and(|part| part.starts_with(b"TZif")) {
+        let part = &raw[second..];
+        if counts(part).is_some_and(|part_counts| part_counts[3] > 0) {
+            return false;
+        }
+        if let Some(end) = part_length(part, 8) {
+            let footer = std::str::from_utf8(part.get(end..).unwrap_or(&[])).unwrap_or("");
+            if footer.contains(',') {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Serializes `zone` into a fat TZif version 2 binary (both 32-bit v1 and 64-bit v2 sections + POSIX footer).
+fn encode_tzif(zone: &ZoneData) -> Vec<u8> {
+    let mut transitions = zone.changes.clone();
+    if let Some(rule) = &zone.rule {
+        if let Some((summer, ..)) = &rule.daylight {
+            let last_year = transitions
+                .last()
+                .map(|&(when, _)| civil_from_days(when.div_euclid(SECONDS_PER_DAY)).0 + 1)
+                .unwrap_or(1970);
+            for year in last_year..=2037 {
+                if let Some((start, end)) = rule.changes_in(year) {
+                    if start < end {
+                        transitions.push((start, summer.clone()));
+                        transitions.push((end, rule.standard.clone()));
+                    } else {
+                        transitions.push((end, rule.standard.clone()));
+                        transitions.push((start, summer.clone()));
+                    }
+                }
+            }
+            transitions.sort_by_key(|&(when, _)| when);
+            transitions.dedup_by_key(|entry| entry.0);
+        }
+    }
+    let mut types: Vec<Period> = Vec::new();
+    let mut add_type = |period: &Period| -> u8 {
+        if let Some(position) = types.iter().position(|existing| existing == period) {
+            return position as u8;
+        }
+        let index = types.len();
+        types.push(period.clone());
+        index as u8
+    };
+    add_type(&zone.first);
+    let indexed: Vec<(i64, u8)> = transitions
+        .iter()
+        .map(|(when, period)| (*when, add_type(period)))
+        .collect();
+    let mut abbreviations: Vec<u8> = Vec::new();
+    let mut type_abbr_offsets: Vec<u8> = Vec::with_capacity(types.len());
+    for period in &types {
+        let offset = abbreviations.len().min(u8::MAX as usize) as u8;
+        type_abbr_offsets.push(offset);
+        let text = if period.letters.is_empty() {
+            "GMT"
+        } else {
+            &period.letters
+        };
+        abbreviations.extend_from_slice(text.as_bytes());
+        abbreviations.push(0);
+    }
+    let version_one_transitions: Vec<(i64, u8)> = indexed
+        .iter()
+        .copied()
+        .filter(|&(when, _)| (i32::MIN as i64..=i32::MAX as i64).contains(&when))
+        .collect();
+    let mut out = Vec::new();
+    write_tzif_section(
+        &mut out,
+        b'2',
+        4,
+        &version_one_transitions,
+        &types,
+        &type_abbr_offsets,
+        &abbreviations,
+    );
+    write_tzif_section(&mut out, b'2', 8, &indexed, &types, &type_abbr_offsets, &abbreviations);
+    out.push(b'\n');
+    let footer = posix_footer(zone);
+    out.extend_from_slice(footer.as_bytes());
+    out.push(b'\n');
+    out
+}
+
+fn write_tzif_section(
+    out: &mut Vec<u8>,
+    version: u8,
+    time_bytes: usize,
+    transitions: &[(i64, u8)],
+    types: &[Period],
+    abbr_offsets: &[u8],
+    abbreviations: &[u8],
+) {
+    out.extend_from_slice(b"TZif");
+    out.push(version);
+    out.extend_from_slice(&[0u8; 15]);
+    let counts = [
+        0u32,
+        0u32,
+        0u32,
+        transitions.len() as u32,
+        types.len() as u32,
+        abbreviations.len() as u32,
+    ];
+    for count in counts {
+        out.extend_from_slice(&count.to_be_bytes());
+    }
+    for &(when, _) in transitions {
+        if time_bytes == 8 {
+            out.extend_from_slice(&when.to_be_bytes());
+        } else {
+            out.extend_from_slice(&(when as i32).to_be_bytes());
+        }
+    }
+    for &(_, kind) in transitions {
+        out.push(kind);
+    }
+    for (period, &abbr_index) in types.iter().zip(abbr_offsets.iter()) {
+        out.extend_from_slice(&(period.offset as i32).to_be_bytes());
+        out.push(u8::from(period.daylight));
+        out.push(abbr_index);
+    }
+    out.extend_from_slice(abbreviations);
+}
+
+fn posix_footer(zone: &ZoneData) -> String {
+    let base = zone.rule.as_ref().map(|rule| &rule.standard).unwrap_or(&zone.first);
+    let label = if base.letters.is_empty() { "GMT" } else { &base.letters };
+    let quoted = if label.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        label.to_string()
+    } else {
+        format!("<{label}>")
+    };
+    let west = -base.offset;
+    let sign = if west < 0 { "-" } else { "" };
+    let abs = west.abs();
+    let hours = abs / SECONDS_PER_HOUR;
+    let minutes = (abs % SECONDS_PER_HOUR) / 60;
+    let seconds = abs % 60;
+    if seconds != 0 {
+        format!("{quoted}{sign}{hours}:{minutes:02}:{seconds:02}")
+    } else if minutes != 0 {
+        format!("{quoted}{sign}{hours}:{minutes:02}")
+    } else {
+        format!("{quoted}{sign}{hours}")
+    }
+}
+
 /// The name of every zone the host knows, in order.
 pub fn names() -> Vec<String> {
     let mut names: Vec<String> = match android_file() {

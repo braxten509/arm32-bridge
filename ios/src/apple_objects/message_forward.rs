@@ -69,9 +69,14 @@ pub(crate) fn address() -> usize {
 }
 
 /// Picks where a forwarded message goes on: the same message to another receiver, or the
-/// invocation steps (which end in `-doesNotRecognizeSelector:`).
+/// invocation steps (which end in `-doesNotRecognizeSelector:`). Code set with
+/// `objc_setForwardHandler` takes the message instead, with its arguments as they came.
 #[no_mangle]
 extern "C-unwind" fn ios_objc_forward_target(saved_receiver: *mut Id, selector: Sel) -> usize {
+    let handler = super::hooks::forward_handler();
+    if handler != 0 {
+        return handler;
+    }
     let receiver = unsafe { *saved_receiver };
     // Only its own methods count here: asking the program would forward that question again.
     if runtime::imp_for(receiver, runtime::sel("forwardingTargetForSelector:")).is_some() {

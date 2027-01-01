@@ -207,20 +207,161 @@ unsafe extern "C" fn numbers_of_name(name: *const libc::c_char, out: *mut i32, c
     0
 }
 
+/// POSIX version reported by Darwin `<unistd.h>` (`_POSIX_VERSION` / `_POSIX2_VERSION`).
+const DARWIN_POSIX_VERSION: i64 = 200_112;
+const APPLE_PAGE_SIZE_BYTES: i64 = 16_384;
+
+/// Full Darwin `<unistd.h>` `sysconf` table. Unsupported standard options return `-1` without
+/// changing `errno`; unknown option numbers set `EINVAL` and return `-1`.
 extern "C" fn ios_sysconf(name: i32) -> i64 {
-    let host = match name {
-        3 => libc::_SC_CLK_TCK,
-        5 => libc::_SC_OPEN_MAX,
-        29 => return 16384,
-        57 => libc::_SC_NPROCESSORS_CONF,
-        58 => libc::_SC_NPROCESSORS_ONLN,
-        200 => return phone_models::memory_bytes() as i64 / 16384,
+    let cpus = phone_models::processors() as i64;
+    match name {
+        // _SC_ARG_MAX
+        1 => 262_144,
+        // _SC_CHILD_MAX
+        2 => 266,
+        // _SC_CLK_TCK
+        3 => unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(100),
+        // _SC_NGROUPS_MAX
+        4 => 16,
+        // _SC_OPEN_MAX, _SC_STREAM_MAX
+        5 | 26 => unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.max(256),
+        // _SC_JOB_CONTROL, _SC_SAVED_IDS
+        6 | 7 => 1,
+        // _SC_VERSION
+        8 => DARWIN_POSIX_VERSION,
+        // _SC_BC_BASE_MAX, _SC_BC_DIM_MAX, _SC_BC_SCALE_MAX, _SC_BC_STRING_MAX
+        9 => 99,
+        10 => 2048,
+        11 => 99,
+        12 => 1000,
+        // _SC_COLL_WEIGHTS_MAX, _SC_EXPR_NEST_MAX, _SC_LINE_MAX, _SC_RE_DUP_MAX
+        13 => 2,
+        14 => 32,
+        15 => 2048,
+        16 => 255,
+        // _SC_2_VERSION, _SC_2_C_BIND, _SC_2_C_DEV, _SC_2_CHAR_TERM, _SC_2_FORT_DEV,
+        // _SC_2_FORT_RUN, _SC_2_LOCALEDEF, _SC_2_SW_DEV, _SC_2_UPE
+        17..=20 | 22..=25 => DARWIN_POSIX_VERSION,
+        21 => -1,
+        // _SC_TZNAME_MAX
+        27 => 255,
+        // _SC_ASYNCHRONOUS_IO
+        28 => DARWIN_POSIX_VERSION,
+        // _SC_PAGESIZE / _SC_PAGE_SIZE
+        29 => APPLE_PAGE_SIZE_BYTES,
+        // _SC_MEMLOCK, _SC_MEMLOCK_RANGE, _SC_MEMORY_PROTECTION
+        30 | 31 => -1,
+        32 => DARWIN_POSIX_VERSION,
+        // _SC_MESSAGE_PASSING, _SC_PRIORITIZED_IO, _SC_PRIORITY_SCHEDULING, _SC_REALTIME_SIGNALS
+        33..=36 => -1,
+        // _SC_SEMAPHORES
+        37 => -1,
+        // _SC_FSYNC, _SC_SHARED_MEMORY_OBJECTS
+        38 | 39 => DARWIN_POSIX_VERSION,
+        // _SC_SYNCHRONIZED_IO, _SC_TIMERS
+        40 | 41 => -1,
+        // _SC_AIO_LISTIO_MAX, _SC_AIO_MAX, _SC_AIO_PRIO_DELTA_MAX
+        42 => 16,
+        43 => 90,
+        44 => 0,
+        // _SC_DELAYTIMER_MAX, _SC_MQ_OPEN_MAX
+        45 | 46 => -1,
+        // _SC_MAPPED_FILES
+        47 => DARWIN_POSIX_VERSION,
+        // _SC_RTSIG_MAX, _SC_SEM_NSEMS_MAX
+        48 | 49 => -1,
+        // _SC_SEM_VALUE_MAX
+        50 => 32_767,
+        // _SC_SIGQUEUE_MAX, _SC_TIMER_MAX
+        51 | 52 => -1,
+        // _SC_IOV_MAX
+        56 => 1024,
+        // _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN
+        57 | 58 => cpus,
+        // _SC_2_PBS .. _SC_2_PBS_TRACK, _SC_ADVISORY_INFO, _SC_BARRIERS, _SC_CLOCK_SELECTION, _SC_CPUTIME
+        59..=68 => -1,
+        // _SC_FILE_LOCKING
+        69 => DARWIN_POSIX_VERSION,
+        // _SC_GETGR_R_SIZE_MAX, _SC_GETPW_R_SIZE_MAX
+        70 | 71 => 4096,
+        // _SC_HOST_NAME_MAX, _SC_LOGIN_NAME_MAX
+        72 | 73 => 255,
+        // _SC_MONOTONIC_CLOCK
+        74 => DARWIN_POSIX_VERSION,
+        // _SC_MQ_PRIO_MAX
+        75 => -1,
+        // _SC_READER_WRITER_LOCKS, _SC_REGEXP
+        76 | 77 => DARWIN_POSIX_VERSION,
+        // _SC_SHELL
+        78 => 1,
+        // _SC_SPAWN
+        79 => DARWIN_POSIX_VERSION,
+        // _SC_SPIN_LOCKS, _SC_SPORADIC_SERVER
+        80 | 81 => -1,
+        // _SC_THREAD_ATTR_STACKADDR, _SC_THREAD_ATTR_STACKSIZE
+        82 | 83 => DARWIN_POSIX_VERSION,
+        // _SC_THREAD_CPUTIME
+        84 => -1,
+        // _SC_THREAD_DESTRUCTOR_ITERATIONS, _SC_THREAD_KEYS_MAX
+        85 => 4,
+        86 => 512,
+        // _SC_THREAD_PRIO_INHERIT, _SC_THREAD_PRIO_PROTECT, _SC_THREAD_PRIORITY_SCHEDULING
+        87..=89 => -1,
+        // _SC_THREAD_PROCESS_SHARED, _SC_THREAD_SAFE_FUNCTIONS
+        90 | 91 => DARWIN_POSIX_VERSION,
+        // _SC_THREAD_SPORADIC_SERVER
+        92 => -1,
+        // _SC_THREAD_STACK_MIN
+        93 => APPLE_PAGE_SIZE_BYTES,
+        // _SC_THREAD_THREADS_MAX, _SC_TIMEOUTS
+        94 | 95 => -1,
+        // _SC_THREADS
+        96 => DARWIN_POSIX_VERSION,
+        // _SC_TRACE .. _SC_TRACE_LOG
+        97..=100 => -1,
+        // _SC_TTY_NAME_MAX
+        101 => 128,
+        // _SC_TYPED_MEMORY_OBJECTS
+        102 => -1,
+        // _SC_V6_ILP32_OFF32, _SC_V6_ILP32_OFFBIG, _SC_V6_LP64_OFF64, _SC_V6_LPBIG_OFFBIG
+        103 | 104 => -1,
+        105 | 106 => 1,
+        // _SC_ATEXIT_MAX
+        107 => i32::MAX as i64,
+        // _SC_XOPEN_CRYPT, _SC_XOPEN_ENH_I18N
+        108 | 109 => 1,
+        // _SC_XOPEN_LEGACY, _SC_XOPEN_REALTIME, _SC_XOPEN_REALTIME_THREADS
+        110..=112 => -1,
+        // _SC_XOPEN_SHM
+        113 => 1,
+        // _SC_XOPEN_STREAMS
+        114 => -1,
+        // _SC_XOPEN_UNIX
+        115 => 1,
+        // _SC_XOPEN_VERSION
+        116 => 600,
+        // _SC_IPV6, _SC_RAW_SOCKETS
+        118 | 119 => DARWIN_POSIX_VERSION,
+        // _SC_SYMLOOP_MAX
+        120 => 32,
+        // _SC_XOPEN_XCU_VERSION
+        121 => 4,
+        // _SC_XBS5_ILP32_OFF32, _SC_XBS5_ILP32_OFFBIG, _SC_XBS5_LP64_OFF64, _SC_XBS5_LPBIG_OFFBIG
+        122 | 123 => -1,
+        124 | 125 => 1,
+        // _SC_SS_REPL_MAX, _SC_TRACE_EVENT_NAME_MAX .. _SC_TRACE_USER_EVENT_MAX
+        126..=130 => -1,
+        // _SC_PASS_MAX
+        131 => 128,
+        // _SC_PHYS_PAGES
+        200 => phone_models::memory_bytes() as i64 / APPLE_PAGE_SIZE_BYTES,
         _ => {
             crate::log!("sysconf {name}: not known");
-            return -1;
+            super::set_host_errno(libc::EINVAL);
+            -1
         }
-    };
-    unsafe { libc::sysconf(host) }
+    }
 }
 
 /// The game's program file's own name.

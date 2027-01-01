@@ -45,8 +45,10 @@ pub use calendar_math::{
     days_from_civil, kind_of, week_of_month, week_of_year, weekday_of, CalDate, Kind,
 };
 pub use component_math::{components_of, difference, wall_from_components};
+pub(crate) use format_pattern::format_date_localized;
 pub use format_pattern::{format_date, style_pattern, Moment};
 pub use parse_pattern::{parse_date, Parsed};
+pub(crate) use parse_pattern::{parse_date_localized_prefix, wall_from_parsed};
 pub use time_zone::{call_f64, date_seconds, resolve_wall, unix_to_wall, wall_to_unix, zone_offset};
 
 /// Seconds between the Unix epoch (1970-01-01) and Apple's reference date (2001-01-01).

@@ -17,6 +17,7 @@ use std::os::unix::ffi::OsStrExt;
 
 pub static STDOUT_CELL: CellAddr = CellAddr::new();
 pub static STDIN_CELL: CellAddr = CellAddr::new();
+pub static STDERR_CELL: CellAddr = CellAddr::new();
 
 /// A fixed spot holding a pointer, filled at start-up.
 pub struct CellAddr(std::sync::atomic::AtomicUsize);
@@ -416,7 +417,8 @@ extern "C" fn ios_rename(from: *const libc::c_char, to: *const libc::c_char) -> 
     }
 }
 
-pub(crate) extern "C" fn ios_fopen(path: *const libc::c_char, mode: *const libc::c_char) -> *mut libc::FILE {
+/// Opens a mapped game path as a raw host `libc::FILE` (for `ios/cxxrt/`, which calls host stdio).
+pub(crate) extern "C" fn host_fopen(path: *const libc::c_char, mode: *const libc::c_char) -> *mut libc::FILE {
     if path.is_null() || mode.is_null() {
         crate::apple_system::set_host_errno(libc::EINVAL);
         return std::ptr::null_mut();
@@ -430,6 +432,14 @@ pub(crate) extern "C" fn ios_fopen(path: *const libc::c_char, mode: *const libc:
         }
         stream
     }
+}
+
+pub(crate) extern "C" fn ios_fopen(
+    path: *const libc::c_char,
+    mode: *const libc::c_char,
+) -> *mut super::libc::apple_files::AppleFile {
+    let stream = host_fopen(path, mode);
+    unsafe { super::libc::apple_files::wrap_host(stream, super::libc::apple_files::flags_from_mode(mode)) }
 }
 
 extern "C" fn ios_utimes(path: *const libc::c_char, times: *const libc::timeval) -> i32 {
@@ -506,19 +516,31 @@ pub fn register(registry: &mut Registry) {
                 unsafe { libc::close(duplicate) };
                 0
             } else {
-                file as usize
+                unsafe { super::libc::apple_files::make_standard(file, super::libc::apple_files::APPLE_SRD) as usize }
             }
         }
     };
-    let stdout = output::game_file(1) as usize;
-    let stderr = output::game_file(2) as usize;
+    let stdout = unsafe {
+        super::libc::apple_files::make_standard(
+            output::game_file(1),
+            super::libc::apple_files::APPLE_SWR | super::libc::apple_files::APPLE_SLBF,
+        ) as usize
+    };
+    let stderr = unsafe {
+        super::libc::apple_files::make_standard(
+            output::game_file(2),
+            super::libc::apple_files::APPLE_SWR | super::libc::apple_files::APPLE_SNBF,
+        ) as usize
+    };
     let stdout_cell = leak(stdout);
     STDOUT_CELL.0.store(stdout_cell, std::sync::atomic::Ordering::Relaxed);
     let stdin_cell = leak(stdin);
     STDIN_CELL.0.store(stdin_cell, std::sync::atomic::Ordering::Relaxed);
+    let stderr_cell = leak(stderr);
+    STDERR_CELL.0.store(stderr_cell, std::sync::atomic::Ordering::Relaxed);
     registry.data("__stdinp", stdin_cell);
     registry.data("__stdoutp", stdout_cell);
-    registry.data("__stderrp", leak(stderr));
+    registry.data("__stderrp", stderr_cell);
     registry.function("__error", error_location as usize);
     registry.function("open", ios_open as usize);
     registry.function("openat", ios_openat as usize);
@@ -549,12 +571,12 @@ pub fn register(registry: &mut Registry) {
     registry.function("mprotect", ios_mprotect as usize);
     registry.function("close", ios_close as usize);
     registry.function("lseek", libc::lseek as usize);
-    registry.function("fflush", libc::fflush as usize);
-    registry.function("fwrite", libc::fwrite as usize);
-    registry.function("fread", libc::fread as usize);
-    registry.function("fgets", libc::fgets as usize);
-    registry.function("fseek", libc::fseek as usize);
-    registry.function("ftell", libc::ftell as usize);
-    registry.function("fputs", libc::fputs as usize);
+    registry.function("fflush", super::libc::apple_files::ios_fflush as usize);
+    registry.function("fwrite", super::libc::apple_files::ios_fwrite as usize);
+    registry.function("fread", super::libc::apple_files::ios_fread as usize);
+    registry.function("fgets", super::libc::apple_files::ios_fgets as usize);
+    registry.function("fseek", super::libc::apple_files::ios_fseek as usize);
+    registry.function("ftell", super::libc::apple_files::ios_ftell as usize);
+    registry.function("fputs", super::libc::apple_files::ios_fputs as usize);
     registry.function("gettimeofday", libc::gettimeofday as usize);
 }

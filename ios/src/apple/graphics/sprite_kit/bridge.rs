@@ -118,7 +118,8 @@ pub(super) fn ensure_protocols() {
         for name in ["NSCopying", "NSCoding"] {
             if runtime::protocol_named(name) == 0 {
                 let raw_name = CString::new(name).expect("protocol name").into_raw() as usize;
-                let record = Box::leak(Box::new([0usize, raw_name, 0, 0, 0, 0, 0, 0]));
+                // Up to the word that holds the record's size (0: it ends before the class properties).
+                let record = Box::leak(Box::new([0usize, raw_name, 0, 0, 0, 0, 0, 0, 0]));
                 runtime::register_protocol(name, record.as_ptr() as usize);
             }
         }

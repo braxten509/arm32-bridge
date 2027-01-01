@@ -157,7 +157,7 @@ pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
                 try_retain: fallback(methods.try_retain, defaults.try_retain),
                 allows_weak: fallback(methods.allows_weak, defaults.allows_weak),
                 is_deallocating: fallback(methods.is_deallocating, defaults.is_deallocating),
-                autorelease: methods.autorelease,
+                autorelease: fallback(methods.autorelease, defaults.autorelease),
             },
         );
         return;
@@ -204,9 +204,15 @@ fn write_methods(slot: &Slot, methods: OwnMethods) {
     autorelease_method(slot).store(methods.autorelease.unwrap_or(0), Ordering::Relaxed);
 }
 
-/// Whether this is a block on the heap.
+/// Whether this is a block (malloc block or another `NSBlock` subclass).
 pub fn is_block(object: Id) -> bool {
-    own_slot(object).is_some_and(|slot| std::ptr::eq(slot, &BLOCKS))
+    own_slot(object).is_some_and(|slot| {
+        if std::ptr::eq(slot, &BLOCKS) {
+            return true;
+        }
+        let block_release = BLOCKS.release.load(Ordering::Relaxed);
+        block_release != 0 && slot.release.load(Ordering::Relaxed) == block_release
+    })
 }
 
 /// Remembers the selectors the methods are called with.

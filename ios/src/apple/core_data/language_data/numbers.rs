@@ -16,7 +16,7 @@ use super::reader::{BinaryReader, BlockStore};
 use super::supplemental::{currency_for_region, numbering_digits, supplemental};
 use super::{locale_chain, split_locale};
 
-pub use super::number_rules::plural_category_for;
+pub use super::number_rules::{ordinal_plural_category_for, plural_category_for, plural_category_name};
 
 const NUMBERS_BYTES: &[u8] = include_bytes!("numbers.bin");
 const CURRENCIES_BYTES: &[u8] = include_bytes!("currencies.bin");

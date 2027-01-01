@@ -17,7 +17,10 @@ use super::classes::{
 };
 use super::metadata::{
     attribute_string, get_instance_variable, object_get_indexed_ivars, object_get_ivar, parse_attributes,
-    protocol_copy_method_descriptions, protocol_copy_protocols,
+};
+use super::protocols::{
+    add_included_protocol, add_method_description, add_protocol_property, allocate_protocol, get_protocol_property,
+    protocol_copy_method_descriptions, protocol_copy_protocols, register_protocol,
 };
 use super::{add_method, class_read_only, get_instance_method, method_set_implementation, read, replace_method};
 
@@ -262,6 +265,37 @@ fn method_types_outlive_the_callers_buffer() {
         let types = unsafe { (*(method as *const runtime::MethodObject)).types };
         assert_eq!(unsafe { cstr(types) }, "v@:");
     }
+}
+
+/// A protocol built while running is not known until registered, then reads back as a compiled one
+/// does, and no longer changes.
+#[own_test]
+fn protocol_built_while_running_reads_back() {
+    let parent = allocate_protocol(c"ReflectTestBuiltBase".as_ptr());
+    add_protocol_property(parent, c"inherited".as_ptr(), 0, 0, 1, 1);
+    register_protocol(parent);
+    let built = allocate_protocol(c"ReflectTestBuilt".as_ptr());
+    assert_eq!(runtime::protocol_named("ReflectTestBuilt"), 0);
+    add_included_protocol(built, parent);
+    add_method_description(built, runtime::sel("first"), c"v@:".as_ptr(), 1, 1);
+    add_method_description(built, runtime::sel("second:"), c"v@:@".as_ptr(), 1, 1);
+    register_protocol(built);
+    add_method_description(built, runtime::sel("late"), c"v@:".as_ptr(), 1, 1);
+    assert_eq!(runtime::protocol_named("ReflectTestBuilt"), built);
+    assert_eq!(allocate_protocol(c"ReflectTestBuilt".as_ptr()), 0, "the name is taken");
+
+    let mut count = 0u32;
+    let list = protocol_copy_method_descriptions(built, 1, 1, &mut count);
+    assert_eq!(count, 2);
+    let words = unsafe { std::slice::from_raw_parts(list as *const usize, 4) };
+    let text = |at: usize| unsafe { cstr(words[at]) };
+    assert_eq!(
+        [text(0), text(1), text(2), text(3)],
+        ["first", "v@:", "second:", "v@:@"]
+    );
+    unsafe { libc::free(list as *mut _) };
+    assert_ne!(get_protocol_property(built, c"inherited".as_ptr(), 1, 1), 0);
+    assert_eq!(get_protocol_property(built, c"inherited".as_ptr(), 1, 0), 0);
 }
 
 /// protocol_t { isa, name, protocols, instanceMethods, classMethods, optional... }
