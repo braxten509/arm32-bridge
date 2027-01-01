@@ -14,6 +14,8 @@ use crate::apple::graphics::opengl::{system, Enum};
 use crate::loader::report;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+#[cfg(feature = "own_tests")]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub(super) const EGL_NONE: i32 = 0x3038;
 const EGL_RED_SIZE: i32 = 0x3024;
@@ -139,28 +141,44 @@ pub(super) fn clear_native_window() {
     NATIVE_WINDOW.store(0, Ordering::SeqCst);
 }
 
-/// Replaces the window surface with a headless pbuffer of `width` x `height` for tests.
-///
-/// Passing `0, 0` clears the test window surface again.
+/// Whose turn it is to have the test window: the program has one window, and test threads run side by side.
 #[cfg(feature = "own_tests")]
-pub fn use_test_window(width: i32, height: i32) {
+static TEST_WINDOW_TURN: Mutex<()> = Mutex::new(());
+
+/// The test's turn at the window; dropping it takes the window away again.
+#[cfg(feature = "own_tests")]
+pub struct TestWindow {
+    _turn: MutexGuard<'static, ()>,
+}
+
+#[cfg(feature = "own_tests")]
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        replace_window(0);
+    }
+}
+
+/// Puts a headless pbuffer of `width` x `height` in the window's place until the answer is dropped.
+///
+/// Waits while another test has the window: one that took it away or put its own there between
+/// this test's present and its reading back would leave nothing to read.
+#[cfg(feature = "own_tests")]
+#[must_use]
+pub fn use_test_window(width: i32, height: i32) -> TestWindow {
+    let turn = TEST_WINDOW_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let egl = egl();
-    let surface = if width > 0 && height > 0 {
-        let surface = unsafe {
-            eglCreatePbufferSurface(
-                egl.display,
-                egl.config,
-                [EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE].as_ptr(),
-            )
-        };
-        assert_ne!(surface, 0, "a test window surface was made (EGL error {:#x})", unsafe {
-            eglGetError()
-        });
-        surface
-    } else {
-        0
+    let surface = unsafe {
+        eglCreatePbufferSurface(
+            egl.display,
+            egl.config,
+            [EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE].as_ptr(),
+        )
     };
+    assert_ne!(surface, 0, "a test window surface was made (EGL error {:#x})", unsafe {
+        eglGetError()
+    });
     replace_window(surface);
+    TestWindow { _turn: turn }
 }
 
 /// Initializes and returns the shared host EGL display and configs.
