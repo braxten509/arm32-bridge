@@ -8,8 +8,11 @@
 //!
 //! The video playing is the player's current item; a queue keeps only those after it.
 
-use super::video_player::{close_video_of, CmTime};
+use super::video_player::{close_video_of, playback_generation, reset_for_loop, set_loop_end_seconds};
 use crate::apple::core_data::{collections, foundation, run_loop};
+use crate::apple::media::core_video::{
+    CmTime, CmTimeRange, TIME_INDEFINITE, TIME_NEGATIVE_INFINITY, TIME_POSITIVE_INFINITY, TIME_VALID,
+};
 use crate::apple::media::video_assets;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -25,6 +28,8 @@ const LOOPER: &str = "playerLooper";
 const LOOPED_ITEMS: &str = "loopedItems";
 const LOOPED_PLAYER: &str = "loopedPlayer";
 const LOOP_COUNT: &str = "loopCount";
+const LOOP_START_SECONDS: &str = "loopStartSeconds";
+const LOOP_END_SECONDS: &str = "loopEndSeconds";
 const IS_LOOPING: &str = "isLooping";
 const LOOPER_STATUS: &str = "looperStatus";
 const ADVANCE_AT_END: isize = 0;
@@ -95,7 +100,7 @@ pub(super) fn announce_end(player: Id, item: Id) {
 ///
 /// Every failed item comes through here, and the step waits for the next turn of the run loop: going on at once
 /// would put on the next item, which may fail too and come back one call deeper for each missing file.
-pub(super) fn skip_failed(player: Id, item: Id) {
+pub(super) fn skip_failed(player: Id, item: Id, playback_number: u64) {
     if !runtime::is_kind_of(player, runtime::class_named("AVQueuePlayer")) {
         return;
     }
@@ -103,7 +108,7 @@ pub(super) fn skip_failed(player: Id, item: Id) {
     counted::retain(item);
     run_loop::post(run_loop::Work::Native(Box::new(move || {
         let action = runtime::send(player, "actionAtItemEnd", &[]) as isize;
-        if action == ADVANCE_AT_END && current(player) == item {
+        if action == ADVANCE_AT_END && current(player) == item && playback_generation(player) == playback_number {
             // A looper does not take a failed copy back, or it would try the same file for ever.
             go_on(player, true, false);
         }
@@ -135,6 +140,8 @@ fn go_on(player: Id, plays: bool, loops_back: bool) {
     let looper = property_get(player, LOOPER).unwrap_or(0) as Id;
     let is_looped = || property_get(looper, IS_LOOPING) == Some(1) && looped_items(looper).contains(&ended);
     if loops_back && ended != 0 && looper != 0 && is_looped() {
+        let start_seconds = f64::from_bits(property_get(looper, LOOP_START_SECONDS).unwrap_or(0));
+        reset_for_loop(ended, start_seconds);
         property_set(looper, LOOP_COUNT, property_get(looper, LOOP_COUNT).unwrap_or(0) + 1);
         items.push(ended);
     }
@@ -226,34 +233,78 @@ fn looped_items(looper: Id) -> Vec<Id> {
     property_get(looper, LOOPED_ITEMS).map_or_else(Vec::new, |list| collections::array_items(list as Id))
 }
 
+fn finite_time_seconds(time: CmTime) -> Option<f64> {
+    let non_finite = TIME_INDEFINITE | TIME_POSITIVE_INFINITY | TIME_NEGATIVE_INFINITY;
+    if time.flags & TIME_VALID == 0 || time.flags & non_finite != 0 || time.timescale <= 0 {
+        return None;
+    }
+    let seconds = time.value as f64 / time.timescale as f64;
+    seconds.is_finite().then_some(seconds)
+}
+
+fn range_bounds(range: CmTimeRange) -> (f64, Option<f64>) {
+    let start = finite_time_seconds(range.start)
+        .filter(|&seconds| seconds > 0.0)
+        .unwrap_or(0.0);
+    let end = finite_time_seconds(range.duration)
+        .filter(|&duration| duration > 0.0)
+        .map(|duration| start + duration);
+    (start, end)
+}
+
 extern "C" fn looper_with_item(class: Class, _: Sel, player: Id, item: Id) -> Id {
-    counted::autorelease(start_looping(runtime::alloc_instance(class), player, item, false))
+    counted::autorelease(start_looping(
+        runtime::alloc_instance(class),
+        player,
+        item,
+        false,
+        0.0,
+        None,
+    ))
 }
 
-/// The part of the video a game picks is not cut out: all of it plays.
-extern "C" fn looper_with_range(class: Class, selector: Sel, player: Id, item: Id, _range: *const [CmTime; 2]) -> Id {
-    looper_with_item(class, selector, player, item)
+extern "C" fn looper_with_range(class: Class, _: Sel, player: Id, item: Id, range: CmTimeRange) -> Id {
+    let (start_seconds, end_seconds) = range_bounds(range);
+    counted::autorelease(start_looping(
+        runtime::alloc_instance(class),
+        player,
+        item,
+        false,
+        start_seconds,
+        end_seconds,
+    ))
 }
 
-extern "C" fn looper_init(this: Id, _: Sel, player: Id, item: Id, _range: *const [CmTime; 2]) -> Id {
-    start_looping(this, player, item, false)
+extern "C" fn looper_init(this: Id, _: Sel, player: Id, item: Id, range: CmTimeRange) -> Id {
+    let (start_seconds, end_seconds) = range_bounds(range);
+    start_looping(this, player, item, false, start_seconds, end_seconds)
 }
 
-extern "C" fn looper_init_in_order(
-    this: Id,
-    _: Sel,
-    player: Id,
-    item: Id,
-    _range: *const [CmTime; 2],
-    ordering: isize,
-) -> Id {
-    start_looping(this, player, item, ordering == COPIES_COME_LAST)
+extern "C" fn looper_init_in_order(this: Id, _: Sel, player: Id, item: Id, range: CmTimeRange, ordering: isize) -> Id {
+    let (start_seconds, end_seconds) = range_bounds(range);
+    start_looping(
+        this,
+        player,
+        item,
+        ordering == COPIES_COME_LAST,
+        start_seconds,
+        end_seconds,
+    )
 }
 
 /// Probes the template item asynchronously, then either populates the queue or fails the looper.
-fn start_looping(looper: Id, player: Id, template: Id, copies_last: bool) -> Id {
+fn start_looping(
+    looper: Id,
+    player: Id,
+    template: Id,
+    copies_last: bool,
+    start_seconds: f64,
+    end_seconds: Option<f64>,
+) -> Id {
     property_set(looper, LOOPER_STATUS, STATUS_UNKNOWN as u64);
     property_set(looper, IS_LOOPING, 0);
+    property_set(looper, LOOP_START_SECONDS, start_seconds.to_bits());
+    property_set(looper, LOOP_END_SECONDS, end_seconds.map_or(0, f64::to_bits));
     if player == 0 || template == 0 {
         property_set(looper, LOOPER_STATUS, STATUS_FAILED as u64);
         return looper;
@@ -307,10 +358,17 @@ fn finish_loop_setup(looper: Id, player: Id, template: Id, asset: Id, copies_las
         property_set(looper, IS_LOOPING, 0);
         return;
     }
+    let start_seconds = f64::from_bits(property_get(looper, LOOP_START_SECONDS).unwrap_or(0));
+    let end_seconds = property_get(looper, LOOP_END_SECONDS)
+        .filter(|&bits| bits != 0)
+        .map(f64::from_bits);
     let copies: Vec<Id> = (0..LOOPED_COPIES)
         .map(|_| {
             let copy = runtime::alloc_instance(runtime::class_named("AVPlayerItem"));
-            runtime::send(copy, "initWithAsset:", &[asset])
+            let initialized = runtime::send(copy, "initWithAsset:", &[asset]);
+            set_loop_end_seconds(initialized, end_seconds);
+            reset_for_loop(initialized, start_seconds);
+            initialized
         })
         .collect();
     let list = collections::array_from(&copies);

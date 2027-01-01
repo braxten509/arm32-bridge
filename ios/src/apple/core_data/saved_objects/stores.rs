@@ -80,11 +80,15 @@ fn open_with_existing_keys(
     }
     let (loaded, writer, is_sqlite_wal) = match wish.kind {
         StoreKind::Memory => (memory_loaded.unwrap_or_default(), Writer::Nowhere, false),
-        StoreKind::Whole => (read_whole(&wish)?, Writer::Whole, false),
-        StoreKind::Database => {
+        StoreKind::Whole => super::store_files::with_store_lock(&wish.path, || -> Result<_, Id> {
+            super::store_journal::recover_interrupted_replace_locked(&wish.path)?;
+            Ok((read_whole(&wish)?, Writer::Whole, false))
+        })?,
+        StoreKind::Database => super::store_files::with_store_lock(&wish.path, || -> Result<_, Id> {
+            super::store_journal::recover_interrupted_replace_locked(&wish.path)?;
             let (loaded, database, wal) = open_database(&wish)?;
-            (loaded, Writer::Database(database), wal)
-        }
+            Ok((loaded, Writer::Database(database), wal))
+        })?,
     };
     let uuid = if loaded.uuid.is_empty() {
         wish.uuid.clone()
@@ -243,9 +247,10 @@ fn open_database(wish: &Wish) -> Result<(Loaded, Database, bool), Id> {
                 set_entry(&mut loaded.metadata, CHECKSUM_KEY, Value::String(wish.checksum.clone()));
             }
             // Write beside the original file first and swap atomically so failure leaves the old file untouched.
+            // Caller (`open_with_existing_keys`) already holds the canonical store and process locks.
             drop(database);
             let temp_path = super::store_files::temp_path_beside(&wish.path);
-            super::store_files::copy_store_files(&wish.path, &temp_path)?;
+            super::store_files::copy_store_files_locked(&wish.path, &temp_path)?;
             let temp_database = Database::open(&temp_path, false).map_err(|trouble| {
                 super::store_files::remove_store_files(&temp_path);
                 database_failure(&trouble, &wish.path)
@@ -256,7 +261,7 @@ fn open_database(wish: &Wish) -> Result<(Loaded, Database, bool), Id> {
                 return Err(database_failure(&trouble, &wish.path));
             }
             drop(temp_database);
-            if let Err(problem) = super::store_files::atomic_replace_store(&temp_path, &wish.path) {
+            if let Err(problem) = super::store_files::atomic_replace_store_locked(&temp_path, &wish.path) {
                 super::store_files::remove_store_files(&temp_path);
                 return Err(problem);
             }

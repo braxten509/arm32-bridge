@@ -412,6 +412,7 @@ open class IosGameActivity :
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && started) audioSession.regainFocus()
         // Recheck after queued window events so a brief focus flicker stays invisible to the game.
         mainHandler.removeCallbacks(confirmFocus)
         mainHandler.post(confirmFocus)

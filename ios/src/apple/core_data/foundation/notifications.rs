@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::defaults::save_changed_defaults;
+use super::defaults::save_changed_defaults_final;
+use super::key_value_store::save_changed_key_value_store;
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::game_objects::note_named;
@@ -132,6 +133,18 @@ pub fn notification_registrations_naming(object: Id) -> usize {
 /// Drops the registrations of an observer being destroyed, as iOS 9 and later do.
 pub fn forget_notification_observer(target: Id) {
     remove_observers_where(target, |_| true);
+}
+
+/// Reports whether any observer on the default center listens for `name` from `sender` or any object.
+pub fn has_observer(name: &str, sender: Id) -> bool {
+    let Some(&center) = CENTER.get() else {
+        return false;
+    };
+    OBSERVERS.lock().unwrap().all.values().any(|observer| {
+        observer.center == center
+            && observer.name.as_deref() == Some(name)
+            && (observer.sender == 0 || observer.sender == sender)
+    })
 }
 
 /// Posts a notification named `name` with `sender` and `info` to all matching observers.
@@ -290,12 +303,13 @@ fn deliver(center: Id, note: Id) {
             runtime::send(observer.target, &selector_name, &[note]);
         }
     }
-    // Flush dirty defaults after app background/termination handlers finish, matching CFPreferences.
+    // Flush dirty defaults and iCloud key-value data after app background/termination handlers finish.
     if matches!(
         name.as_str(),
         "UIApplicationDidEnterBackgroundNotification" | "UIApplicationWillTerminateNotification"
     ) {
-        save_changed_defaults();
+        save_changed_defaults_final();
+        save_changed_key_value_store();
     }
 }
 

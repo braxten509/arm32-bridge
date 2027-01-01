@@ -9,12 +9,16 @@
 //! for synchronous notifications, `MPMoviePlayerController` methods, and
 //! `MPMoviePlayerViewController` plus `UIViewController` presentation category methods.
 
-use super::video_player::{close_video_of, make_callback, pause_video_of, show_video};
+use super::video_player::{
+    close_video_of, make_callback, pause_video_of, playback_generation, schedule_displaced_movie_end, set_clock,
+    show_video,
+};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::media::video_assets;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
 use crate::apple::shared::stubs::{ignore_double, return_true};
@@ -26,6 +30,10 @@ const MOVIE_PLAYING: u64 = 1;
 const MOVIE_PAUSED: u64 = 2;
 /// `MPMovieRepeatModeOne`.
 const REPEAT_MODE_ONE: u64 = 1;
+/// `MPMovieFinishReasonPlaybackEnded`.
+const FINISH_REASON_ENDED: i64 = 0;
+/// `MPMovieFinishReasonPlaybackError`.
+const FINISH_REASON_ERROR: i64 = 1;
 /// `MPMovieLoadStatePlayable | MPMovieLoadStatePlaythroughOK`.
 const LOAD_STATE_READY: isize = 3;
 /// `MPMovieControlStyleDefault` (embedded controls).
@@ -155,23 +163,70 @@ extern "C" fn movie_set_background_color(this: Id, _: Sel, color: Id) {
     property_set_object(this, "backgroundColor", color);
 }
 
-/// Restarts a repeating movie or posts `MPMoviePlayerPlaybackDidFinishNotification` on end.
-pub(super) fn movie_player_ended(player: Id) {
-    struct Ended(Id);
-    let ended = Box::into_raw(Box::new(Ended(player))) as usize;
+/// Returns the media duration in seconds for `player`'s movie URL, cached per URL.
+pub(super) fn movie_duration_seconds(player: Id) -> f64 {
+    if let Some(bits) = property_get(player, "movieDurationBits") {
+        let cached = f64::from_bits(bits);
+        if cached.is_finite() && cached >= 0.0 {
+            return cached;
+        }
+    }
+    let path = movie_path(player);
+    let duration = video_assets::file_tracks(&path)
+        .ok()
+        .map(|tracks| {
+            tracks
+                .into_iter()
+                .filter(|track| track.timescale > 0)
+                .map(|track| track.duration as f64 / track.timescale as f64)
+                .fold(0.0f64, f64::max)
+        })
+        .unwrap_or(0.0);
+    property_set(player, "movieDurationBits", duration.to_bits());
+    duration
+}
+
+/// Restarts a repeating movie on normal end, or posts `MPMoviePlayerPlaybackDidFinishNotification`.
+///
+/// A failed playback never repeats and reports `MPMovieFinishReasonPlaybackError`. When displaced
+/// off-screen, a repeating movie continues looping on its headless clock without stealing the screen.
+pub(super) fn movie_player_ended(player: Id, failed: bool, displaced_offscreen: bool) {
+    let playback_number = playback_generation(player);
+    struct Ended(Id, bool, bool, u64);
+    let ended = Box::into_raw(Box::new(Ended(player, failed, displaced_offscreen, playback_number))) as usize;
     let block = make_callback(ended, |data| {
-        let player = unsafe { Box::from_raw(data as *mut Ended) }.0;
-        if property_get(player, "playbackState") != Some(MOVIE_PLAYING) {
+        let Ended(player, failed, displaced_offscreen, expected_playback) =
+            *unsafe { Box::from_raw(data as *mut Ended) };
+        if playback_generation(player) != expected_playback
+            || property_get(player, "playbackState") != Some(MOVIE_PLAYING)
+        {
             return;
         }
-        if property_get(player, "repeatMode") == Some(REPEAT_MODE_ONE) {
+        if !failed && property_get(player, "repeatMode") == Some(REPEAT_MODE_ONE) {
+            if displaced_offscreen {
+                set_clock(player, 0.0, 1.0);
+                schedule_displaced_movie_end(player);
+                return;
+            }
             return show_video(player, player, &movie_path(player));
         }
         set_movie_state(player, MOVIE_STOPPED);
-        let info = collections::dictionary_from(&[(
+        let reason = if failed {
+            FINISH_REASON_ERROR
+        } else {
+            FINISH_REASON_ENDED
+        };
+        let mut entries = vec![(
             string::hand_out("MPMoviePlayerPlaybackDidFinishReasonUserInfoKey"),
-            collections::number_int(0),
-        )]);
+            collections::number_int(reason),
+        )];
+        if failed {
+            let error = property_get(player, "loadError").unwrap_or(0) as Id;
+            if error != 0 {
+                entries.push((string::hand_out("error"), error));
+            }
+        }
+        let info = collections::dictionary_from(&entries);
         foundation::post("MPMoviePlayerPlaybackDidFinishNotification", player, info);
     });
     run_loop::post(run_loop::Work::Block(block));
@@ -244,6 +299,7 @@ extern "C" fn movie_set_url(this: Id, _selector: Sel, url: Id) {
     }
     property_set_held(this, "url", url);
     property_set(this, "loadTold", 0);
+    property_set(this, "movieDurationBits", f64::NAN.to_bits());
     if was_playing && property_get(this, "shouldAutoplay").unwrap_or(1) != 0 {
         run_loop::post(run_loop::Work::Native(Box::new(move || {
             if property_get(this, "playbackState").unwrap_or(MOVIE_STOPPED) == MOVIE_STOPPED {

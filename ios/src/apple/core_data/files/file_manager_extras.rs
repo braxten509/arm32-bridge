@@ -13,8 +13,9 @@
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::file_errors::{file_error, give, Doing};
 use super::file_manager::{answered, attributes_from_metadata, copied, path_of, set_error};
@@ -95,34 +96,116 @@ pub(super) fn register(manager: Class) {
     );
 }
 
-/// Copies a file, symlink, or directory tree from `source` to `destination`.
+/// Copies `source` into a unique temporary folder beside `destination` and renames it into place
+/// without overwriting any existing item. Cleans up the temporary staging folder on failure.
+pub(super) fn copy_item_staged(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let source_metadata = fs::symlink_metadata(source)?;
+    let parent = match destination.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(_) => Path::new("."),
+        None => return Err(std::io::Error::from_raw_os_error(libc::EEXIST)),
+    };
+    if source_metadata.is_dir() {
+        check_not_copying_into_self(source, parent)?;
+    }
+    let staging_folder = create_staging_folder(parent)?;
+    let staged_item = staging_folder.join("item");
+    let result = copy_tree(source, &staged_item).and_then(|()| {
+        super::replacing::rename_with_flags(&staged_item, destination, super::replacing::KEEP_WHAT_IS_THERE)
+    });
+    remove_staging_folder(&staging_folder);
+    result
+}
+
+/// Copies a file, symlink, or directory tree from `source` to `destination`, keeping links,
+/// permissions, and modification timestamps.
 pub(super) fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
         let target = fs::read_link(source)?;
-        symlink(target, destination)
+        symlink(target, destination)?;
+        copy_timestamps(&metadata, destination);
+        Ok(())
     } else if metadata.is_dir() {
-        if let Ok(canonical_source) = fs::canonicalize(source) {
-            if let Some(parent) = destination.parent() {
-                if let Ok(canonical_parent) = fs::canonicalize(parent) {
-                    if canonical_parent.starts_with(&canonical_source) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "cannot copy a directory into itself",
-                        ));
-                    }
-                }
-            }
+        if let Some(parent) = destination.parent() {
+            check_not_copying_into_self(source, parent)?;
         }
         let children: Vec<_> = fs::read_dir(source)?.collect::<std::io::Result<_>>()?;
         fs::create_dir(destination)?;
         for entry in children {
             copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
         }
+        fs::set_permissions(destination, metadata.permissions())?;
+        copy_timestamps(&metadata, destination);
         Ok(())
     } else {
-        fs::copy(source, destination).map(|_| ())
+        fs::copy(source, destination)?;
+        copy_timestamps(&metadata, destination);
+        Ok(())
     }
+}
+
+fn check_not_copying_into_self(source: &Path, destination_parent: &Path) -> std::io::Result<()> {
+    if let (Ok(canonical_source), Ok(canonical_parent)) =
+        (fs::canonicalize(source), fs::canonicalize(destination_parent))
+    {
+        if canonical_parent.starts_with(&canonical_source) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cannot copy a directory into itself",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn create_staging_folder(parent: &Path) -> std::io::Result<PathBuf> {
+    static COPY_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let number = COPY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let folder = parent.join(format!(".gamebridge-copy-{}-{number}", std::process::id()));
+        match fs::create_dir(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(problem) => return Err(problem),
+        }
+    }
+}
+
+fn remove_staging_folder(folder: &Path) {
+    if fs::remove_dir_all(folder).is_err() {
+        make_directories_writable(folder);
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+fn make_directories_writable(directory: &Path) {
+    let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+    if let Ok(entries) = fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                make_directories_writable(&entry.path());
+            }
+        }
+    }
+}
+
+fn copy_timestamps(metadata: &fs::Metadata, destination: &Path) {
+    let Ok(path) = CString::new(destination.as_os_str().as_bytes()) else {
+        return;
+    };
+    let times = [
+        libc::timespec {
+            tv_sec: metadata.atime() as libc::time_t,
+            tv_nsec: metadata.atime_nsec() as libc::c_long,
+        },
+        libc::timespec {
+            tv_sec: metadata.mtime() as libc::time_t,
+            tv_nsec: metadata.mtime_nsec() as libc::c_long,
+        },
+    ];
+    // SAFETY: `path` is NUL-terminated and `times` contains two valid `timespec` structs.
+    let _ = unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
 }
 
 fn url_path_id(url: Id) -> Id {

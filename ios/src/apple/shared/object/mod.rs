@@ -26,7 +26,7 @@ pub use fields::{float_as_double, set_extra_fields, set_extra_method_types, type
 pub use kind_questions::register_kind_questions;
 pub use observing::{
     changing, did_change, is_observed_setter, kvo_active, kvo_forget_object, kvo_notify, kvo_object_gone,
-    kvo_registrations_naming, observed_setter_key, tells_itself, will_change, SETTERS_ADDED,
+    kvo_observes_key, kvo_registrations_naming, observed_setter_key, tells_itself, will_change, SETTERS_ADDED,
 };
 
 use crate::apple_objects::reflect::get_method_implementation;

@@ -57,6 +57,9 @@ mod sqlite_file;
 mod staged_migration;
 mod state;
 mod store_files;
+#[cfg(feature = "own_tests")]
+mod store_files_tests;
+mod store_journal;
 mod store_migration;
 mod store_registry;
 mod stores;

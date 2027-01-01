@@ -66,7 +66,7 @@ pub(super) fn register() {
             ("isPlaybackBufferFull", is_full as usize),
             ("loadedTimeRanges", loaded as usize),
             ("seekableTimeRanges", seekable as usize),
-            ("forwardPlaybackEndTime", no_time as usize),
+            ("forwardPlaybackEndTime", forward_end_time as usize),
             ("reversePlaybackEndTime", no_time as usize),
         ],
     );
@@ -236,7 +236,7 @@ pub(in crate::apple::media::media) fn tell_status(item: Id, old: isize) {
         } else {
             settle(player);
             if status != READY && player_rate(player, 0) != 0.0 {
-                super::super::queue_player::skip_failed(player, item);
+                super::super::queue_player::skip_failed(player, item, super::playback_generation(player));
             }
         }
     }
@@ -335,6 +335,13 @@ pub(in crate::apple::media::media) fn buffering_changed(item: Id, player: Id) {
     kvo_notify(item, "seekableTimeRanges", nothing, value(item, "seekableTimeRanges"));
     if player != 0 {
         settle(player);
+    }
+}
+
+extern "C" fn forward_end_time(item: Id, _: Sel) -> CmTime {
+    match super::loop_end_seconds(item) {
+        Some(seconds) => CmTime::valid((seconds * 1e6).round() as i64, 1_000_000),
+        None => no_time(item, 0),
     }
 }
 
@@ -453,6 +460,11 @@ extern "C" fn layer_with_player(class: Class, _selector: Sel, player: Id) -> Id 
     let object = runtime::alloc_instance(class);
     put_on(object, player);
     object
+}
+
+/// Returns all `AVPlayer` instances currently holding `item`.
+pub(super) fn players_of(item: Id) -> Vec<Id> {
+    noted(item, PLAYERS)
 }
 
 /// Returns all `AVPlayerLayer` instances currently attached to `player`.
@@ -635,7 +647,7 @@ fn reach(token: Id, now: f64, time: CmTime) -> f64 {
     next
 }
 
-/// The player's video ended: every moment in it has come.
+/// The player's video ended: every moment up to its effective end has come.
 pub(super) fn reach_end(player: Id, item: Id) {
     let tokens: Vec<Id> = observers().as_ref().map_or_else(Vec::new, |table| {
         table
@@ -647,15 +659,11 @@ pub(super) fn reach_end(player: Id, item: Id) {
     if tokens.is_empty() {
         return;
     }
-    let selector = runtime::sel("duration");
-    let Some(implementation) = runtime::imp_for(item, selector) else {
-        return;
-    };
-    let duration: extern "C" fn(Id, Sel) -> CmTime = unsafe { std::mem::transmute(implementation) };
-    let end = duration(item, selector);
-    if end.flags & TIME_INDEFINITE == 0 {
+    let end_seconds = super::effective_end_seconds(item);
+    if end_seconds.is_finite() {
+        let end = CmTime::valid((end_seconds * 1e6).round() as i64, 1_000_000);
         for token in tokens {
-            reach(token, super::cm_time_get_seconds(end), end);
+            reach(token, end_seconds, end);
         }
     }
 }

@@ -9,6 +9,7 @@ package dev.braxten.gamebridge
 import android.app.Activity
 import android.graphics.Color
 import android.view.Gravity
+import android.view.SurfaceHolder
 import android.widget.FrameLayout
 import android.widget.VideoView
 
@@ -47,6 +48,9 @@ internal class IosVideo(
     /** Where the video was when the player left (ms), or -1. */
     private var leftAt = -1
 
+    /** True only after Android actually destroyed the video surface while leaving. */
+    private var surfaceWasLost = false
+
     private fun current(token: Long) = showing?.takeIf { it.token == token }
 
     fun play(
@@ -69,6 +73,28 @@ internal class IosVideo(
                 { micros, host, rate -> news.clock(token, micros, host, rate) },
                 { number, finished -> news.seekFinished(token, number, finished) },
             )
+        player.holder.addCallback(
+            object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                override fun surfaceChanged(
+                    holder: SurfaceHolder,
+                    format: Int,
+                    width: Int,
+                    height: Int,
+                ) = Unit
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    if (current(token) != null) {
+                        surfaceWasLost = true
+                        if (leftAt < 0) {
+                            leftAt = runCatching { player.currentPosition }.getOrDefault(-1)
+                        }
+                        timing.surfaceLost()
+                    }
+                }
+            },
+        )
         player.setOnPreparedListener { media ->
             if (current(token) != null) {
                 timing.prepared(media, held)
@@ -105,7 +131,13 @@ internal class IosVideo(
     ) {
         val video = current(token) ?: return
         held = hold
-        if (hold) video.player.pause() else video.player.start()
+        if (hold) {
+            video.player.pause()
+        } else {
+            audio.regainFocus()
+            video.timing.mute(audio.interrupted)
+            video.player.start()
+        }
         video.timing.snapshot(!hold)
     }
 
@@ -136,13 +168,16 @@ internal class IosVideo(
      */
     fun leave() {
         val video = showing ?: return
-        leftAt = video.player.currentPosition
+        leftAt = runCatching { video.player.currentPosition }.getOrDefault(leftAt)
         video.timing.snapshot(false)
     }
 
     fun comeBack() {
         val video = showing ?: return
-        if (leftAt > 0) video.timing.seek(0, leftAt.toLong())
+        audio.regainFocus()
+        video.timing.mute(audio.interrupted)
+        if (surfaceWasLost && leftAt > 0) video.timing.restorePosition(leftAt.toLong())
+        surfaceWasLost = false
         leftAt = -1
         if (!held) {
             video.player.start()
@@ -163,6 +198,7 @@ internal class IosVideo(
         root.removeView(video.frame)
         held = false
         leftAt = -1
+        surfaceWasLost = false
     }
 }
 

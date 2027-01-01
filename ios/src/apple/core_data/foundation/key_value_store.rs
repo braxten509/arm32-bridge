@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::{bundle, notifications};
@@ -37,6 +37,9 @@ static DEFAULT_STORE: OnceLock<Id> = OnceLock::new();
 static VALUES: Mutex<Option<Values>> = Mutex::new(None);
 /// Whether a write is already on its way.
 static WRITE_WAITING: AtomicBool = AtomicBool::new(false);
+/// Incremented on every accepted edit; compared against `SAVED_GENERATION` to track unsaved edits.
+static DIRTY_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SAVED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn file_path() -> Option<PathBuf> {
     if std::env::var_os("IOS_HOME").is_none() && loader::try_loaded().is_none() {
@@ -95,25 +98,48 @@ fn entries() -> Vec<(String, plist::Value)> {
         .collect()
 }
 
+fn has_unsaved() -> bool {
+    DIRTY_GENERATION.load(Ordering::Acquire) != SAVED_GENERATION.load(Ordering::Acquire)
+}
+
+/// Flushes unsaved iCloud key-value entries to disk when the app moves to the background or shuts down.
+pub fn save_changed_key_value_store() {
+    if usable() && has_unsaved() {
+        write_file();
+    }
+}
+
 /// Writes the file aside and renames it into place.
 fn write_file() -> bool {
     let Some(path) = file_path() else {
+        SAVED_GENERATION.store(DIRTY_GENERATION.load(Ordering::Acquire), Ordering::Release);
         return true;
     };
     static WRITING: Mutex<()> = Mutex::new(());
     let _turn = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let target_generation = DIRTY_GENERATION.load(Ordering::Acquire);
     let bytes = plist::to_binary(&plist::Value::Dict(entries()));
-    path.parent()
+    let written = path
+        .parent()
         .is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
-        && super::super::files::save_atomically(&path, &bytes).is_ok()
+        && super::super::files::save_atomically(&path, &bytes).is_ok();
+    if written {
+        SAVED_GENERATION.store(target_generation, Ordering::Release);
+    }
+    written
 }
 
 /// With iCloud on this phone a change is saved without being asked, once for many at a time.
+///
+/// A failed write leaves the store marked unsaved so the next change, `synchronize`, or app
+/// backgrounding tries again without endless immediate retries.
 fn write_soon() {
     if cloud_switch::on() && !WRITE_WAITING.swap(true, Ordering::AcqRel) {
         run_loop::post(run_loop::Work::Native(Box::new(|| {
             WRITE_WAITING.store(false, Ordering::Release);
-            write_file();
+            if has_unsaved() {
+                write_file();
+            }
         })));
     }
 }
@@ -210,6 +236,7 @@ fn put(key: Id, value: Option<plist::Value>) {
     if over {
         tell_over_quota(name);
     } else {
+        DIRTY_GENERATION.fetch_add(1, Ordering::AcqRel);
         write_soon();
     }
 }

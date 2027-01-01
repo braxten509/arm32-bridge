@@ -117,7 +117,7 @@ fn look(player: Id, heard_before: f64) -> Option<(f64, f64)> {
         video_player::set_clock(item, place, rate);
         now = place;
     }
-    let left = video_player::duration_of(item) - now;
+    let left = video_player::effective_end_seconds(item) - now;
     if heard.is_some_and(|heard| heard.was_last) || left <= 0.0 {
         video_player::end(player, item, true);
         return None;

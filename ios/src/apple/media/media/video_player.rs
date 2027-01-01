@@ -9,8 +9,6 @@
 //! and `CmTime` types, public video-screen and callback functions, `register`, module-internal
 //! playback helpers, and private `AVPlayer` Objective-C and `CMTimeGetSeconds` handlers.
 
-use super::movie_player::movie_player_ended;
-use super::queue_player::{announce_end, skip_failed};
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::media::video_assets::{asset_path, gather_then, is_ready};
@@ -27,12 +25,19 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 mod playback;
 #[path = "video_speed.rs"]
 mod speed;
+#[path = "video_transitions.rs"]
+mod transitions;
 #[path = "video_watching.rs"]
 pub(super) mod watching;
 pub(in crate::apple::media) use playback::audio_mix_set;
 use playback::{cancel_seek, item_current_time, item_error, item_status, player_current_time};
-pub(super) use playback::{duration_of, item_time_at_host, seconds_now, set_clock, set_status};
+pub(super) use playback::{item_time_at_host, schedule_displaced_movie_end, seconds_now, set_clock, set_status};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
+use transitions::bump_playback_generation;
+pub(super) use transitions::{
+    effective_end_seconds, end, finish_composition_playback, loop_end_seconds, playback_generation, reset_for_loop,
+    set_loop_end_seconds, tell_ended,
+};
 
 const TIME_VALID: u32 = 1;
 const TIME_POSITIVE_INFINITY: u32 = 4;
@@ -40,8 +45,6 @@ const TIME_NEGATIVE_INFINITY: u32 = 8;
 const TIME_INDEFINITE: u32 = 16;
 const BLOCK_IS_GLOBAL_FLAG: i32 = 1 << 28;
 const BOOL_BYTE_MASK: usize = 0xFF;
-/// Delay between repeated end-of-video notices when a looping movie is skipped headlessly.
-const REPEATED_VIDEO_SKIP_DELAY_SECONDS: f64 = 0.25;
 
 static VIDEO_SCREEN: OnceLock<VideoScreen> = OnceLock::new();
 /// Currently active video on the phone player, held across player calls to preserve ordering.
@@ -92,6 +95,7 @@ struct Showing {
     token: u64,
     player: Id,
     item: Id,
+    playback_number: u64,
     paused: bool,
 }
 
@@ -112,21 +116,28 @@ pub fn video_ended(token: u64, failed: bool) {
         match *active {
             Some(current) if current.token == token => {
                 *active = None;
-                Some((current.player, current.item))
+                Some((current.player, current.item, current.playback_number))
             }
             _ => None,
         }
     };
-    if let Some((player, item)) = finished {
+    if let Some((player, item, expected_playback)) = finished {
         super::audio_mix_player::stop_for_player(player);
         run_loop::post(run_loop::Work::Native(Box::new(move || {
+            if playback_generation(player) != expected_playback {
+                return;
+            }
+            let is_movie = property_get(player, "moviePlayer").is_some();
+            if !is_movie && player_item(player, 0) != item {
+                return;
+            }
             cancel_seek(item, 0);
             if failed {
-                set_status(item, Some("The platform could not play the media"));
+                transitions::playback_failed(player, item, "The platform could not play the media");
             } else {
                 property_set(item, "skipCount", 0);
+                tell_ended(player, item);
             }
-            tell_ended(player, item);
         })));
     }
 }
@@ -220,6 +231,14 @@ pub(super) fn register(registry: &mut Registry) {
             "AVPlayerItemDidPlayToEndTimeNotification",
             "AVPlayerItemDidPlayToEndTimeNotification",
         ),
+        (
+            "AVPlayerItemFailedToPlayToEndTimeNotification",
+            "AVPlayerItemFailedToPlayToEndTimeNotification",
+        ),
+        (
+            "AVPlayerItemFailedToPlayToEndTimeErrorKey",
+            "AVPlayerItemFailedToPlayToEndTimeErrorKey",
+        ),
         ("AVLayerVideoGravityResizeAspect", "AVLayerVideoGravityResizeAspect"),
         (
             "AVLayerVideoGravityResizeAspectFill",
@@ -293,6 +312,7 @@ extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
 
 /// Takes `player`'s video off the phone screen when the game stops or detaches it.
 pub(super) fn close_video_of(player: Id) {
+    bump_playback_generation(player);
     super::composition_layer::stop(player);
     super::audio_mix_player::stop_for_player(player);
     super::streaming::detach(player);
@@ -323,6 +343,7 @@ pub(super) fn resume_when_ready(player: Id, item: Id) {
 
 /// Shows or resumes the video at `path` for `player`, or advances its clock headlessly when no video screen exists.
 pub(super) fn show_video(player: Id, item: Id, path: &str) {
+    let playback_number = bump_playback_generation(player);
     let desired = property_get(player, "requestedRate")
         .map(|bits| f32::from_bits(bits as u32))
         .filter(|rate| *rate != 0.0)
@@ -335,7 +356,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         playback::note_rate(item, if held { 0.0 } else { f64::from(desired) });
         return;
     }
-    let mix_owns_sound = match playback::prepare_show_video(
+    let mix_owns_sound = match transitions::prepare_show_video(
         player,
         item,
         path,
@@ -343,26 +364,17 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         player_volume(player, 0),
         player_is_muted(player, 0),
     ) {
-        playback::ShowPreparation::Failed(reason) => {
-            watching::clear_waiting(player);
-            playback::note_rate(item, 0.0);
-            set_status(item, Some(reason));
-            cancel_seek(item, 0);
-            watching::settle(player);
-            if property_get(player, "moviePlayer").is_some() {
-                tell_ended(player, item);
-            } else {
-                skip_failed(player, item);
-            }
+        transitions::ShowPreparation::Failed(reason) => {
+            transitions::playback_failed(player, item, reason);
             return;
         }
-        playback::ShowPreparation::CompositionHandled(should_end) => {
+        transitions::ShowPreparation::CompositionHandled(should_end) => {
             if should_end {
                 tell_ended(player, item);
             }
             return;
         }
-        playback::ShowPreparation::Normal(owns_sound) => owns_sound,
+        transitions::ShowPreparation::Normal(owns_sound) => owns_sound,
     };
     let only_sound = mix_owns_sound && super::sound_only::is_sound_only(item);
     if let Some(screen) = VIDEO_SCREEN.get().filter(|_| !only_sound) {
@@ -371,6 +383,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
             let mut active = showing();
             match active.as_mut() {
                 Some(current) if current.player == player && current.item == item => {
+                    current.playback_number = playback_number;
                     let resume = std::mem::replace(&mut current.paused, false);
                     (current.token, None, Some(resume))
                 }
@@ -382,6 +395,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
                             token,
                             player,
                             item,
+                            playback_number,
                             paused: false,
                         }),
                         None,
@@ -398,15 +412,25 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
             if mix_owns_sound {
                 (screen.volume)(token, 0.0);
             }
+            if let Some(end_seconds) = transitions::loop_end_seconds(item) {
+                transitions::watch_screen_end(player, item, playback_number, end_seconds);
+            }
         } else {
             if let Some(old) = old {
                 super::audio_mix_player::stop_for_player(old.player);
-                cancel_seek(old.item, 0);
+                if old.player == player {
+                    cancel_seek(old.item, 0);
+                } else {
+                    playback::handoff_from_screen(old.token, old.player, old.item, old.paused);
+                }
                 (screen.stop)(old.token);
             }
             let start = property_get(item, "positionMicros").unwrap_or(0) as i64 / 1000;
             if (screen.show)(path, token, start) {
                 send_volume(player);
+                if let Some(end_seconds) = transitions::loop_end_seconds(item) {
+                    transitions::watch_screen_end(player, item, playback_number, end_seconds);
+                }
             } else {
                 video_ended(token, true);
             }
@@ -417,6 +441,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
 }
 
 pub(super) fn pause_video_of(player: Id) {
+    bump_playback_generation(player);
     super::composition_layer::pause(player);
     super::audio_mix_player::pause_for_player(player);
     super::streaming::pause(player);
@@ -445,46 +470,6 @@ fn showing() -> MutexGuard<'static, Option<Showing>> {
     SHOWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(super) fn tell_ended(player: Id, item: Id) {
-    if property_get(player, "moviePlayer").is_some() {
-        return movie_player_ended(player);
-    }
-    let prior_skips = property_get(item, "skipCount").unwrap_or(0);
-    property_set(item, "skipCount", prior_skips.saturating_add(1));
-    let generation = bump_skip_generation(item);
-    if prior_skips > 0 {
-        run_loop::post_after(
-            REPEATED_VIDEO_SKIP_DELAY_SECONDS,
-            Box::new(move || {
-                if property_get(item, "skipGeneration").unwrap_or(0) == generation {
-                    end(player, item, true);
-                }
-            }),
-        );
-        return;
-    }
-    struct Ended(Id, Id, u64);
-    let ended = Box::into_raw(Box::new(Ended(player, item, generation))) as usize;
-    let block = make_callback(ended, |data| {
-        let Ended(player, item, expected) = *unsafe { Box::from_raw(data as *mut Ended) };
-        if property_get(item, "skipGeneration").unwrap_or(0) == expected {
-            end(player, item, true);
-        }
-    });
-    run_loop::post(run_loop::Work::Block(block));
-}
-
-/// Finishes an active composition playback when its timeline reaches `clamped_seconds`.
-pub(super) fn finish_composition_playback(player: Id, item: Id, clamped_seconds: f64) {
-    playback::note_rate(item, 0.0);
-    let micros = (clamped_seconds.max(0.0) * 1e6) as u64;
-    property_set(item, "positionMicros", micros);
-    // The end is told once each time it is played up to; a jump back allows it again.
-    let news = property_get(item, playback::END_TOLD) != Some(micros);
-    property_set(item, playback::END_TOLD, micros);
-    end(player, item, news);
-}
-
 /// The item `player` has now (0: none).
 pub(super) fn item_of(player: Id) -> Id {
     player_item(player, 0)
@@ -493,23 +478,6 @@ pub(super) fn item_of(player: Id) -> Id {
 /// Returns the current playback rate of `player`.
 pub(super) fn rate_of(player: Id) -> f32 {
     player_rate(player, 0)
-}
-
-/// The video stopped by itself: the player's rate falls, the game hears of the end, then of the pause.
-pub(super) fn end(player: Id, item: Id, news: bool) {
-    super::composition_layer::stop(player);
-    super::audio_mix_player::stop_for_player(player);
-    super::streaming::pause(player);
-    playback::note_rate(item, 0.0);
-    watching::clear_waiting(player);
-    if news {
-        watching::reach_end(player, item);
-    }
-    watching::set_rate(player, 0.0);
-    if news {
-        announce_end(player, item);
-    }
-    watching::settle(player);
 }
 
 pub(super) fn bump_skip_generation(item: Id) -> u64 {

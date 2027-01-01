@@ -17,7 +17,11 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
+
+#[path = "observing_delivery.rs"]
+mod delivery;
+use delivery::{describe_chain, kvo_trace, tell_observer, value_at, ChangeNotice};
 
 use crate::apple::shared::game_objects::note_named;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -29,8 +33,6 @@ const OPTION_NEW: usize = 1;
 const OPTION_OLD: usize = 2;
 const OPTION_INITIAL: usize = 4;
 const OPTION_PRIOR: usize = 8;
-/// `NSKeyValueChangeSetting` kind value stored in KVO change dictionaries.
-const CHANGE_KIND_SETTING: i64 = 1;
 /// Guard against circular `+keyPathsForValuesAffecting<Key>` chains.
 const MAX_DEPENDENCY_DEPTH: usize = 8;
 /// Maximum number of indirect key-path notifications logged once per process.
@@ -125,6 +127,18 @@ pub fn kvo_registrations_naming(object: Id) -> usize {
         .iter()
         .filter(|watcher| watcher.observer == object || watcher.object == object)
         .count()
+}
+
+/// Reports whether any KVO observer currently watches `key` on `object` (directly or via key path).
+pub fn kvo_observes_key(object: Id, key: &str) -> bool {
+    if object == 0 || !kvo_active() {
+        return false;
+    }
+    let state = observing();
+    if !state.link_objects.contains_key(&object) {
+        return false;
+    }
+    state.observers.iter().any(|watcher| watcher.watches(object, key))
 }
 
 /// Reports whether any KVO observer is currently registered (cheap fast-path check).
@@ -623,70 +637,18 @@ fn observers_of(object: Id, key: &str) -> Vec<KeyObserver> {
         .collect()
 }
 
-/// Boxes nil as `NSNull` for KVO change dictionary entries, as Apple does.
-fn change_value(value: Id) -> Id {
-    if value == 0 {
-        runtime::send(runtime::class_named("NSNull"), "null", &[])
-    } else {
-        value
-    }
-}
-
 /// Delivers one KVO notification to `watcher` with the requested `new`, `old`, and `prior` entries.
 fn tell(watcher: &KeyObserver, new_value: Option<Id>, old_value: Option<Id>, prior: bool) {
-    let make_string = crate::apple::core_data::string::make;
-    let mut entries = vec![(
-        make_string("kind"),
-        crate::apple::core_data::collections::number_int(CHANGE_KIND_SETTING),
-    )];
-    if let Some(new_value) = new_value.filter(|_| watcher.options & OPTION_NEW != 0) {
-        entries.push((make_string("new"), change_value(new_value)));
-    }
-    if let Some(old_value) = old_value.filter(|_| watcher.options & OPTION_OLD != 0) {
-        entries.push((make_string("old"), change_value(old_value)));
-    }
-    if prior {
-        entries.push((
-            make_string("notificationIsPrior"),
-            crate::apple::core_data::collections::number_bool(true),
-        ));
-    }
-    let change = crate::apple::core_data::collections::dictionary_from(&entries);
-    runtime::send(
-        watcher.observer,
-        "observeValueForKeyPath:ofObject:change:context:",
-        &[make_string(&watcher.path), watcher.object, change, watcher.context],
-    );
-}
-
-/// Checks whether `IOS_TRACE_KVO=<regex>` matches `path`.
-fn kvo_trace(path: &str) -> bool {
-    static TRACE: OnceLock<Option<regex::Regex>> = OnceLock::new();
-    TRACE
-        .get_or_init(|| {
-            std::env::var("IOS_TRACE_KVO")
-                .ok()
-                .filter(|pattern| !pattern.is_empty())
-                .and_then(|pattern| regex::Regex::new(&pattern).ok())
-        })
-        .as_ref()
-        .is_some_and(|regex| regex.is_match(path))
-}
-
-fn describe_chain(chain: &[Id]) -> String {
-    chain
-        .iter()
-        .map(|&item| format!("{} {item:#x}", crate::apple::core_data::string::describe_class_of(item)))
-        .collect::<Vec<_>>()
-        .join(" -> ")
-}
-
-fn value_at(object: Id, path: &str) -> Id {
-    runtime::send(
-        object,
-        "valueForKeyPath:",
-        &[crate::apple::core_data::string::make(path)],
-    )
+    tell_observer(ChangeNotice {
+        observer: watcher.observer,
+        object: watcher.object,
+        path: &watcher.path,
+        options: watcher.options,
+        context: watcher.context,
+        new_value,
+        old_value,
+        prior,
+    });
 }
 
 /// Removes the latest matching registration (optionally filtered by `context`), or raises `NSRangeException`.

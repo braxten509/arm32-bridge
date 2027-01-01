@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::{player_item, showing, watching, CmTime, VIDEO_SCREEN};
-use crate::apple::core_data::{collections, run_loop};
+use crate::apple::core_data::run_loop;
 use crate::apple::media::{core_video, video_assets};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
@@ -45,80 +45,6 @@ struct Seek {
 
 fn seeks() -> MutexGuard<'static, Option<HashMap<Id, Seek>>> {
     SEEKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Prepares audio-mix playback and validates edited composition playability before showing `item`.
-pub(super) enum ShowPreparation {
-    /// Proceed with normal `VideoScreen` or headless track playback (`bool` = audio mix owns sound).
-    Normal(bool),
-    /// Handled via composition/video-output playback (`bool` = should immediately end headlessly).
-    CompositionHandled(bool),
-    /// Cannot play; set error message and end.
-    Failed(&'static str),
-}
-
-pub(super) fn prepare_show_video(
-    player: Id,
-    item: Id,
-    path: &str,
-    desired: f32,
-    volume: f32,
-    muted: bool,
-) -> ShowPreparation {
-    let asset = property_get(item, "asset").unwrap_or(0) as Id;
-    let is_composition = video_assets::is_composition(asset);
-    if is_composition {
-        if let Err(reason) = video_assets::composition_validate_sources(asset) {
-            return ShowPreparation::Failed(reason);
-        }
-    } else {
-        let path_exists = !path.is_empty() && (path.contains("://") || std::fs::File::open(path).is_ok());
-        if !path_exists {
-            return ShowPreparation::Failed("The media file could not be opened");
-        }
-    }
-    let start_seconds = property_get(item, "positionMicros").unwrap_or(0) as f64 * 1e-6;
-    let mix_owns_sound =
-        super::super::audio_mix_player::start_for_player(player, item, start_seconds, desired, volume, muted);
-    super::super::audio_mix_player::set_rate_for_player(player, desired);
-    super::super::audio_mix_player::set_volume_and_mute(player, volume, muted);
-    let video_composition = property_get(item, "videoComposition").unwrap_or(0) as Id;
-    if (is_composition && video_assets::composition_is_edited(asset)) || video_composition != 0 {
-        let video_output_class = runtime::class_named("AVPlayerItemVideoOutput");
-        let has_item_video_output = property_get(item, "videoOutputs").is_some_and(|list| {
-            list != 0
-                && collections::array_items(list as Id)
-                    .into_iter()
-                    .any(|output| runtime::is_kind_of(output, video_output_class))
-        });
-        let has_video_output = has_item_video_output || property_get(player, "playerVideoOutput").unwrap_or(0) != 0;
-        let has_layer = !watching::layers_of(player).is_empty();
-        set_status(item, None);
-        watching::clear_waiting(player);
-        note_rate(item, f64::from(desired));
-        watching::settle(player);
-        if VIDEO_SCREEN.get().is_some() || has_layer {
-            let total_duration = if is_composition {
-                video_assets::composition_duration_seconds(asset)
-            } else {
-                let selector = runtime::sel("duration");
-                runtime::imp_for(item, selector)
-                    .map(|imp| {
-                        let query: extern "C" fn(Id, Sel) -> CmTime = unsafe { std::mem::transmute(imp) };
-                        super::cm_time_get_seconds(query(item, selector))
-                    })
-                    .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-                    .unwrap_or(0.0)
-            };
-            if total_duration <= 0.0 {
-                return ShowPreparation::CompositionHandled(true);
-            }
-            super::super::composition_layer::start(player, item, asset, video_composition, total_duration);
-            return ShowPreparation::CompositionHandled(false);
-        }
-        return ShowPreparation::CompositionHandled(!has_video_output);
-    }
-    ShowPreparation::Normal(mix_owns_sound)
 }
 
 pub(super) fn probe_item(item: Id, asset: Id) {
@@ -218,6 +144,86 @@ fn moved_to(item: Id, micros: u64) {
     if property_get(item, END_TOLD).is_some_and(|told| micros + PLAYED_AGAIN_MICROS < told) {
         property_set(item, END_TOLD, 0);
     }
+}
+
+/// Hands a video displaced from the single native `VideoScreen` over to its own headless clock.
+///
+/// Snapshots its media time from the screen clock, completes any pending seek onto the headless
+/// timeline, and schedules end-of-playback delivery if it was actively playing.
+pub(super) fn handoff_from_screen(token: u64, player: Id, item: Id, paused: bool) {
+    let now = mach::now_nanos();
+    let clock = *CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let micros = match clock {
+        Some(clock) if clock.token == token => {
+            let elapsed = (now as i128 - clock.host as i128) as f64 * 0.001;
+            (clock.micros as f64 + elapsed * clock.rate).max(0.0) as u64
+        }
+        _ => property_get(item, "positionMicros").unwrap_or(0),
+    };
+    let is_movie_player = property_get(player, "moviePlayer").is_some();
+    let movie_playing = property_get(player, "playbackState") == Some(1);
+    let rate = if paused {
+        0.0
+    } else if is_movie_player {
+        if movie_playing {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        f64::from(super::player_rate(player, 0))
+    };
+    property_set(item, "positionMicros", micros);
+    property_set(item, "clockHostNanos", now);
+    property_set(item, "clockRate", rate.to_bits());
+
+    let pending = seeks().as_mut().and_then(|table| table.remove(&item));
+    if let Some(seek) = pending {
+        remember_time(item, seek.time);
+        let target_seconds = super::cm_time_get_seconds(seek.time).max(0.0);
+        super::super::audio_mix_player::seek_for_item(item, target_seconds);
+        super::super::composition_layer::did_seek(item);
+        super::super::legible_output::item_did_seek(item);
+        super::super::metrics_events::publish_seek(
+            item,
+            true,
+            core_video::CmTime::new(seek.time.value, seek.time.timescale),
+        );
+        complete(seek, true);
+    }
+
+    if !paused && rate != 0.0 {
+        if is_movie_player {
+            schedule_displaced_movie_end(player);
+        } else {
+            schedule_headless_end(player, item, rate as f32);
+        }
+    }
+}
+
+/// Schedules a displaced `MPMoviePlayerController`'s end after its remaining duration without
+/// stealing the screen back on repeat.
+pub(in crate::apple::media::media) fn schedule_displaced_movie_end(player: Id) {
+    let duration = super::super::movie_player::movie_duration_seconds(player);
+    let remaining = if duration.is_finite() && duration > 0.0 {
+        let now = super::cm_time_get_seconds(time_at(player, mach::now_nanos()));
+        (duration - now).max(0.0)
+    } else {
+        0.0
+    };
+    let generation = super::bump_skip_generation(player);
+    let playback_number = super::playback_generation(player);
+    run_loop::post_after(
+        remaining,
+        Box::new(move || {
+            if property_get(player, "skipGeneration").unwrap_or(0) == generation
+                && super::playback_generation(player) == playback_number
+                && property_get(player, "playbackState") == Some(1)
+            {
+                super::super::movie_player::movie_player_ended(player, false, true);
+            }
+        }),
+    );
 }
 
 /// Puts the item's clock at `seconds`, running at `rate` from now on.
@@ -364,6 +370,7 @@ pub(super) fn seek(item: Id, time: CmTime, completion: usize) {
                 }
             } else {
                 remember_time(item, time);
+                reschedule_headless_end_for_item(item);
                 run_loop::post(run_loop::Work::Native(Box::new(move || finish(item, number, true))));
             }
             return;
@@ -380,9 +387,16 @@ pub(super) fn seek(item: Id, time: CmTime, completion: usize) {
 }
 
 pub fn video_seek_finished(token: u64, number: u64, finished: bool) {
-    let current = *showing();
-    if let Some(current) = current.filter(|current| current.token == token) {
-        finish(current.item, number, finished);
+    let item = showing()
+        .filter(|current| current.token == token)
+        .map(|current| current.item)
+        .or_else(|| {
+            seeks()
+                .as_ref()
+                .and_then(|table| table.iter().find(|(_, seek)| seek.number == number).map(|(&id, _)| id))
+        });
+    if let Some(item) = item {
+        finish(item, number, finished);
     }
 }
 
@@ -534,21 +548,35 @@ pub(in crate::apple::media::media) fn duration_of(item: Id) -> f64 {
     super::cm_time_get_seconds(duration(item, selector))
 }
 
+/// Reschedules headless end timers for any playing player holding `item` off-screen after a seek.
+fn reschedule_headless_end_for_item(item: Id) {
+    let active_player = showing().map(|current| current.player);
+    for player in watching::players_of(item) {
+        if active_player == Some(player) || super::player_item(player, 0) != item {
+            continue;
+        }
+        let rate = super::player_rate(player, 0);
+        if rate != 0.0 && !watching::is_waiting(player) && item_status(item, 0) == READY {
+            schedule_headless_end(player, item, rate);
+        }
+    }
+}
+
 /// Schedules headless playback completion after the item's remaining duration at `rate`.
 fn schedule_headless_end(player: Id, item: Id, rate: f32) {
     if property_get(player, "moviePlayer").is_some() {
-        return super::tell_ended(player, item);
+        return super::super::movie_player::movie_player_ended(player, false, false);
     }
     if rate > 0.0 && super::super::sound_only::plays(player, item) {
         return super::super::sound_only::watch(player);
     }
-    let duration = duration_of(item);
-    if !duration.is_finite() || duration <= 0.0 || !rate.is_finite() || rate == 0.0 {
+    let end_seconds = super::transitions::effective_end_seconds(item);
+    if !end_seconds.is_finite() || end_seconds <= 0.0 || !rate.is_finite() || rate == 0.0 {
         return super::tell_ended(player, item);
     }
     let now = super::cm_time_get_seconds(time_at(item, mach::now_nanos()));
     let remaining = if rate > 0.0 {
-        (duration - now).max(0.0) / f64::from(rate)
+        (end_seconds - now).max(0.0) / f64::from(rate)
     } else {
         now.max(0.0) / f64::from(-rate)
     };
@@ -583,11 +611,17 @@ pub(super) fn resume_when_ready(player: Id, item: Id) {
 /// Advances playback by its own clock: no native video screen is attached, or there is only sound.
 pub(super) fn show_headless_video(player: Id, item: Id, path: &str, desired: f32) {
     if property_get(player, "moviePlayer").is_some() {
-        match video_assets::file_tracks(path) {
-            Ok(tracks) if !tracks.is_empty() => set_status(item, None),
-            _ => set_status(item, Some("The media format could not be read")),
-        }
-        super::tell_ended(player, item);
+        let failed = match video_assets::file_tracks(path) {
+            Ok(tracks) if !tracks.is_empty() => {
+                set_status(item, None);
+                false
+            }
+            _ => {
+                set_status(item, Some("The media format could not be read"));
+                true
+            }
+        };
+        super::super::movie_player::movie_player_ended(player, failed, false);
         return;
     }
     let status = item_status(item, 0);
@@ -598,7 +632,7 @@ pub(super) fn show_headless_video(player: Id, item: Id, path: &str, desired: f32
     if status != READY {
         watching::clear_waiting(player);
         watching::settle(player);
-        super::super::queue_player::skip_failed(player, item);
+        super::super::queue_player::skip_failed(player, item, super::playback_generation(player));
         return;
     }
     if watching::waits_to_minimize_stalling(player) {

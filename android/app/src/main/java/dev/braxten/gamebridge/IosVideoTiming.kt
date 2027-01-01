@@ -27,6 +27,9 @@ internal class IosVideoTiming(
         media: MediaPlayer,
         held: Boolean,
     ) {
+        val abandoned = seeking
+        seeking = null
+        if (abandoned != null && abandoned.number != 0L) finished(abandoned.number, false)
         player = media
         applyVolume()
         media.setOnMediaTimeDiscontinuityListener { current, stamp ->
@@ -63,6 +66,27 @@ internal class IosVideoTiming(
         sendSeek()
     }
 
+    /** Restores the position saved before leaving, unless the game already queued a newer seek. */
+    fun restorePosition(milliseconds: Long) {
+        if (milliseconds <= 0L || pending != null) return
+        pending = Seek(0L, milliseconds)
+        sendSeek()
+    }
+
+    /**
+     * Detaches the released MediaPlayer when its surface goes away and settles any interrupted seek
+     * with `finished = false` so the game's completion block is called once instead of hanging.
+     */
+    fun surfaceLost() {
+        player = null
+        val interruptedSeek = seeking
+        val interruptedPending = pending
+        seeking = null
+        pending = null
+        if (interruptedSeek != null && interruptedSeek.number != 0L) finished(interruptedSeek.number, false)
+        if (interruptedPending != null && interruptedPending.number != 0L) finished(interruptedPending.number, false)
+    }
+
     private fun sendSeek() {
         val media = player ?: return
         if (seeking != null) return
@@ -96,8 +120,12 @@ internal class IosVideoTiming(
     }
 
     fun close() {
+        val cutSeeking = seeking
+        val cutPending = pending
         player = null
         pending = null
         seeking = null
+        if (cutSeeking != null && cutSeeking.number != 0L) finished(cutSeeking.number, false)
+        if (cutPending != null && cutPending.number != 0L) finished(cutPending.number, false)
     }
 }

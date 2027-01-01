@@ -239,7 +239,7 @@ extern "C" fn copy_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut
     copied(&path_of(from), &path_of(to), error)
 }
 
-/// Copies a file or folder; Apple never copies over another item.
+/// Copies a file or folder atomically beside `destination`; Apple never copies over another item.
 pub(super) fn copied(source: &str, destination: &str, error: *mut Id) -> bool {
     if let Err(problem) = std::fs::symlink_metadata(source) {
         return answered(Err(problem), Doing::Reading, source, error);
@@ -248,7 +248,7 @@ pub(super) fn copied(source: &str, destination: &str, error: *mut Id) -> bool {
     let result = if std::fs::symlink_metadata(to).is_ok() {
         Err(io::Error::from_raw_os_error(libc::EEXIST))
     } else {
-        super::file_manager_extras::copy_tree(from, to)
+        super::file_manager_extras::copy_item_staged(from, to)
     };
     answered(result, Doing::Copying(destination), source, error)
 }

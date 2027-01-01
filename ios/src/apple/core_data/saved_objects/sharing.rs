@@ -8,6 +8,7 @@
 //! Main parts, in order: `others_with`, `note_saved`, `number_taken`, `turn_of`, `catch_up` and `own_key`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::contexts::coordinator_of;
@@ -55,11 +56,33 @@ pub(super) fn number_taken(state: &mut State, store: Id, root: usize, number: i6
     }
 }
 
+/// Resolves parent symlinks and relative segments so aliases of one store share one lock key.
+pub(super) fn canonical_store_path(path: &str) -> String {
+    if path.is_empty() || path == "/dev/null" {
+        return path.to_string();
+    }
+    let raw = Path::new(path);
+    if let Ok(resolved) = std::fs::canonicalize(raw) {
+        return resolved.to_string_lossy().into_owned();
+    }
+    if let Some(name) = raw.file_name() {
+        let parent = raw
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Ok(resolved_parent) = std::fs::canonicalize(parent) {
+            return resolved_parent.join(name).to_string_lossy().into_owned();
+        }
+    }
+    path.to_string()
+}
+
 /// Whose turn it is to save or back up a file path, across all openings of it.
 pub(super) fn turn_for_path(path: &str) -> Arc<Mutex<()>> {
     static TURNS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let key = canonical_store_path(path);
     let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
-    turns.entry(path.to_string()).or_default().clone()
+    turns.entry(key).or_default().clone()
 }
 
 /// Whose turn it is to save to a file, for all openings of it.

@@ -379,20 +379,26 @@ fn remove_folder(path: &str) -> std::io::Result<()> {
 /// Removes a store's files, as the game asks.
 extern "C" fn destroy_store(_: Id, _: Sel, url: Id, _type: Id, _options: Id, error: *mut Id) -> bool {
     let path = path_of(url);
-    for ending in BESIDE {
-        match std::fs::remove_file(format!("{path}{ending}")) {
-            Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => {
-                let sentence = format!("The store could not be removed: {problem}");
-                give(error, failure(errors::CANNOT_SAVE, &sentence, &[]));
-                return false;
-            }
-            _ => {}
+    super::store_files::with_store_lock(&path, || {
+        if let Err(problem) = super::store_journal::recover_interrupted_replace_locked(&path) {
+            give(error, problem);
+            return false;
         }
-    }
-    if let Err(problem) = remove_folder(&folder_beside(&path)) {
-        crate::log!("Core Data: the data beside {path} could not be removed: {problem}");
-    }
-    true
+        for ending in BESIDE {
+            match std::fs::remove_file(format!("{path}{ending}")) {
+                Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => {
+                    let sentence = format!("The store could not be removed: {problem}");
+                    give(error, failure(errors::CANNOT_SAVE, &sentence, &[]));
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        if let Err(problem) = remove_folder(&folder_beside(&path)) {
+            crate::log!("Core Data: the data beside {path} could not be removed: {problem}");
+        }
+        true
+    })
 }
 
 #[allow(clippy::too_many_arguments, reason = "the message has this many parts")]
@@ -503,32 +509,35 @@ extern "C" fn perform_and_wait(_: Id, _: Sel, block: usize) {
 // ----- Asking about a file -----
 
 fn metadata_in(path: &str, type_name: &str) -> Result<Id, Id> {
-    if !std::path::Path::new(path).exists() {
-        return Err(failure(
-            errors::NO_SUCH_FILE,
-            "The file couldn’t be opened because there is no such file.",
-            &[("NSFilePath", text(path))],
-        ));
-    }
-    let unreadable = || failure(errors::FILE_CANNOT_BE_READ, "The file isn’t a Core Data store.", &[]);
-    let loaded = if kind_of(type_name) == Some(StoreKind::Whole) {
-        let nothing = super::shapes::Model::of(&[]);
-        let bytes = std::fs::read(path).map_err(|_| unreadable())?;
-        whole_file::read(&bytes, &nothing).ok_or_else(unreadable)?
-    } else {
-        // Where nothing can be written beside it, it has to be opened as one that never changes.
-        let tables = |database: &Database| database.columns("Z_METADATA");
-        let opened = Database::open(path, false).and_then(|database| tables(&database).map(|_| database));
-        let database = opened
-            .or_else(|_| Database::open(path, true))
-            .map_err(|trouble| errors::database_failure(&trouble, path))?;
-        database::metadata(&database).map_err(|_| unreadable())?
-    };
-    let mut entries = loaded.metadata;
-    entries.retain(|(name, _)| name != "NSStoreType" && name != "NSStoreUUID");
-    entries.push(("NSStoreType".into(), Value::String(type_name.into())));
-    entries.push(("NSStoreUUID".into(), Value::String(loaded.uuid)));
-    Ok(counted::autorelease(plist::to_immutable_object(&Value::Dict(entries))))
+    super::store_files::with_store_lock(path, || {
+        super::store_journal::recover_interrupted_replace_locked(path)?;
+        if !std::path::Path::new(path).exists() {
+            return Err(failure(
+                errors::NO_SUCH_FILE,
+                "The file couldn’t be opened because there is no such file.",
+                &[("NSFilePath", text(path))],
+            ));
+        }
+        let unreadable = || failure(errors::FILE_CANNOT_BE_READ, "The file isn’t a Core Data store.", &[]);
+        let loaded = if kind_of(type_name) == Some(StoreKind::Whole) {
+            let nothing = super::shapes::Model::of(&[]);
+            let bytes = std::fs::read(path).map_err(|_| unreadable())?;
+            whole_file::read(&bytes, &nothing).ok_or_else(unreadable)?
+        } else {
+            // Where nothing can be written beside it, it has to be opened as one that never changes.
+            let tables = |database: &Database| database.columns("Z_METADATA");
+            let opened = Database::open(path, false).and_then(|database| tables(&database).map(|_| database));
+            let database = opened
+                .or_else(|_| Database::open(path, true))
+                .map_err(|trouble| errors::database_failure(&trouble, path))?;
+            database::metadata(&database).map_err(|_| unreadable())?
+        };
+        let mut entries = loaded.metadata;
+        entries.retain(|(name, _)| name != "NSStoreType" && name != "NSStoreUUID");
+        entries.push(("NSStoreType".into(), Value::String(type_name.into())));
+        entries.push(("NSStoreUUID".into(), Value::String(loaded.uuid)));
+        Ok(counted::autorelease(plist::to_immutable_object(&Value::Dict(entries))))
+    })
 }
 
 extern "C" fn metadata_at(_: Class, _: Sel, type_name: Id, url: Id, error: *mut Id) -> Id {

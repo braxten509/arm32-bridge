@@ -133,7 +133,6 @@ pub(super) fn rename_with_flags(source_path: &Path, destination_path: &Path, fla
 
 /// What `rename_with_flags` does on shared storage, which knows only plain renames.
 fn rename_in_steps(source: &Path, destination: &Path, flags: u32) -> std::io::Result<()> {
-    let taken = fs::symlink_metadata(destination).is_ok();
     if flags == SWAP_THE_TWO {
         let aside = backup_folder(destination.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
         let kept = aside.join("item");
@@ -146,8 +145,28 @@ fn rename_in_steps(source: &Path, destination: &Path, flags: u32) -> std::io::Re
         let _ = fs::remove_dir(&aside);
         return result;
     }
-    if taken {
-        return Err(std::io::ErrorKind::AlreadyExists.into());
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_dir() {
+        // `mkdir` atomically claims the destination name; renaming onto an empty dir replaces it.
+        fs::create_dir(destination)?;
+        return fs::rename(source, destination).inspect_err(|_| {
+            let _ = fs::remove_dir(destination);
+        });
     }
-    fs::rename(source, destination)
+    match fs::hard_link(source, destination) {
+        Ok(()) => fs::remove_file(source),
+        Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => Err(problem),
+        Err(problem)
+            if matches!(
+                problem.raw_os_error(),
+                Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EMLINK | libc::EINVAL)
+            ) =>
+        {
+            if fs::symlink_metadata(destination).is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(source, destination)
+        }
+        Err(problem) => Err(problem),
+    }
 }

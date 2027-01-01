@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::apple::core_data::string;
+use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{define_class, methods};
@@ -22,6 +22,15 @@ use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 const INSTANCE_SIZE: usize = 8;
 /// What stands in for a target while its next message is caught.
 const CATCHER: &str = "GamebridgeUndoCatcher";
+const CHECKPOINT_NOTIFICATION: &str = "NSUndoManagerCheckpointNotification";
+const DID_OPEN_GROUP_NOTIFICATION: &str = "NSUndoManagerDidOpenUndoGroupNotification";
+const WILL_CLOSE_GROUP_NOTIFICATION: &str = "NSUndoManagerWillCloseUndoGroupNotification";
+const DID_CLOSE_GROUP_NOTIFICATION: &str = "NSUndoManagerDidCloseUndoGroupNotification";
+const WILL_UNDO_NOTIFICATION: &str = "NSUndoManagerWillUndoChangeNotification";
+const DID_UNDO_NOTIFICATION: &str = "NSUndoManagerDidUndoChangeNotification";
+const WILL_REDO_NOTIFICATION: &str = "NSUndoManagerWillRedoChangeNotification";
+const DID_REDO_NOTIFICATION: &str = "NSUndoManagerDidRedoChangeNotification";
+const GROUP_IS_DISCARDABLE_KEY: &str = "NSUndoManagerGroupIsDiscardableKey";
 
 /// One thing to do. The target is not held; the object handed to it is.
 enum Step {
@@ -193,18 +202,36 @@ fn limit(this: Id) -> usize {
     usize::try_from(most(this, 0)).unwrap_or(0)
 }
 
+fn post_notice(this: Id, name: &str, with_discardable: bool) {
+    if with_discardable {
+        let key = string::make(GROUP_IS_DISCARDABLE_KEY);
+        let value = collections::number_bool(false);
+        let info = collections::dictionary_from(&[(key, value)]);
+        foundation::post(name, this, info);
+        counted::release(info);
+        counted::release(key);
+    } else {
+        foundation::post(name, this, 0);
+    }
+}
+
+fn bump_done_serial(this: Id) {
+    let next = property_get(this, "undoDoneSerial").unwrap_or(0).wrapping_add(1);
+    property_set(this, "undoDoneSerial", next);
+}
+
 /// Puts a step where it belongs: into the open group, or as a group of its own.
 fn record(this: Id, step: Step) {
     let limit = limit(this);
     // Dropped after the lock is gone: letting go of an object can run the game's code.
     let mut dropped = Vec::new();
-    with(this, |manager| {
+    let implicit_group = with(this, |manager| {
         if manager.disabled > 0 {
             dropped.push(Group {
                 steps: vec![step],
                 ..Default::default()
             });
-            return;
+            return None;
         }
         if manager.doing == Doing::Nothing {
             // Something new was done, so what was taken back can't be done again.
@@ -212,14 +239,28 @@ fn record(this: Id, step: Step) {
         }
         if let Some(group) = manager.open.last_mut() {
             group.steps.push(step);
-            return;
+            return None;
         }
-        let group = Group {
+        Some(Group {
             steps: vec![step],
             ..Default::default()
-        };
-        dropped.extend(manager.add(group, limit));
+        })
     });
+    drop(dropped);
+    if let Some(group) = implicit_group {
+        post_notice(this, DID_OPEN_GROUP_NOTIFICATION, false);
+        post_notice(this, CHECKPOINT_NOTIFICATION, false);
+        post_notice(this, WILL_CLOSE_GROUP_NOTIFICATION, true);
+        let (evicted, recorded_done) = with(this, |manager| {
+            let is_done = manager.doing == Doing::Nothing && !group.steps.is_empty();
+            (manager.add(group, limit), is_done)
+        });
+        drop(evicted);
+        if recorded_done {
+            bump_done_serial(this);
+        }
+        post_notice(this, DID_CLOSE_GROUP_NOTIFICATION, true);
+    }
 }
 
 extern "C" fn record_message(this: Id, _: Sel, target: Id, selector: Sel, object: Id) {
@@ -276,26 +317,51 @@ extern "C" fn catch(this: Id, _: Sel, message: Id) {
 }
 
 extern "C" fn begin(this: Id, _: Sel) {
+    let was_nested = with(this, |manager| !manager.open.is_empty());
+    if was_nested {
+        post_notice(this, CHECKPOINT_NOTIFICATION, false);
+    }
     with(this, |manager| manager.open.push(Group::default()));
+    post_notice(this, DID_OPEN_GROUP_NOTIFICATION, false);
 }
 
 extern "C" fn end(this: Id, _: Sel) {
+    if !with(this, |manager| !manager.open.is_empty()) {
+        return;
+    }
+    post_notice(this, CHECKPOINT_NOTIFICATION, false);
+    post_notice(this, WILL_CLOSE_GROUP_NOTIFICATION, true);
     let limit = limit(this);
-    let dropped = with(this, |manager| {
-        let group = manager.open.pop()?;
+    let (dropped, recorded_done) = with(this, |manager| {
+        let Some(group) = manager.open.pop() else {
+            return (None, false);
+        };
         match manager.open.last_mut() {
             Some(outer) => {
                 outer.steps.extend(group.steps);
-                None
+                (None, false)
             }
-            None => manager.add(group, limit),
+            None => {
+                let is_done = manager.doing == Doing::Nothing && !group.steps.is_empty();
+                (manager.add(group, limit), is_done)
+            }
         }
     });
     drop(dropped);
+    if recorded_done {
+        bump_done_serial(this);
+    }
+    post_notice(this, DID_CLOSE_GROUP_NOTIFICATION, true);
 }
 
 /// Runs a group backwards; what its steps record goes to the other list, as one group.
 fn run_back(this: Id, group: &Group, doing: Doing) {
+    let (will_notice, did_notice) = if doing == Doing::Undo {
+        (WILL_UNDO_NOTIFICATION, DID_UNDO_NOTIFICATION)
+    } else {
+        (WILL_REDO_NOTIFICATION, DID_REDO_NOTIFICATION)
+    };
+    post_notice(this, will_notice, false);
     with(this, |manager| {
         manager.doing = doing;
         manager.open.push(Group {
@@ -313,9 +379,11 @@ fn run_back(this: Id, group: &Group, doing: Doing) {
         made
     });
     drop(dropped);
+    post_notice(this, did_notice, false);
 }
 
 fn take_back(this: Id, doing: Doing) {
+    post_notice(this, CHECKPOINT_NOTIFICATION, false);
     // An app may ask with a group still open; it counts as ended.
     while with(this, |manager| !manager.open.is_empty()) {
         end(this, 0);
@@ -334,13 +402,14 @@ fn take_back(this: Id, doing: Doing) {
 
 /// Takes back only the innermost group still open, or, with at most one open, the newest group.
 extern "C" fn undo_nested(this: Id, _: Sel) {
-    let inner = with(this, |manager| match manager.open.len() {
-        0 | 1 => None,
-        _ => manager.open.pop(),
-    });
-    match inner {
-        Some(inner) => run_back(this, &inner, Doing::Undo),
-        None => take_back(this, Doing::Undo),
+    let is_nested = with(this, |manager| manager.open.len() >= 2);
+    if is_nested {
+        post_notice(this, CHECKPOINT_NOTIFICATION, false);
+        if let Some(inner) = with(this, |manager| manager.open.pop()) {
+            run_back(this, &inner, Doing::Undo);
+        }
+    } else {
+        take_back(this, Doing::Undo);
     }
 }
 

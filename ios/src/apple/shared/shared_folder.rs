@@ -240,8 +240,13 @@ pub struct Held {
     _locked: File,
 }
 
-/// Takes the lock beside `file`, trying for a while. `None`: it is busy, and nothing may be written.
+/// Takes the lock beside `file`, trying for up to `LOCK_WAIT`. `None`: it is busy.
 pub fn lock(file: &Path) -> Option<Held> {
+    lock_for(file, LOCK_WAIT)
+}
+
+/// Takes the lock beside `file`, trying at least once and for up to `wait_limit`.
+pub fn lock_for(file: &Path, wait_limit: Duration) -> Option<Held> {
     let mut name = file.as_os_str().to_os_string();
     name.push(".lock");
     let name = PathBuf::from(name);
@@ -255,7 +260,7 @@ pub fn lock(file: &Path) -> Option<Held> {
         .open(&name)
         .inspect_err(|error| crate::log!("shared data: no lock for {}: {error}", file.display()))
         .ok()?;
-    let until = Instant::now() + LOCK_WAIT;
+    let until = Instant::now() + wait_limit;
     loop {
         // SAFETY: the descriptor is open; the call takes no memory of ours.
         if unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {

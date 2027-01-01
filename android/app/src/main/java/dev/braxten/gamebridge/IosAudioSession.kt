@@ -31,6 +31,8 @@ internal class IosAudioSession(
     private var watching = false
     private var call = false
     private var focusLost = false
+    private var focusLostPermanently = false
+    private var focusGeneration = 0L
     private var movieFocus: AudioFocusRequest? = null
     private var selected: AudioDeviceInfo? = null
     var interrupted = false
@@ -54,6 +56,7 @@ internal class IosAudioSession(
             manager.registerAudioDeviceCallback(devices, handler)
         }
         updateCall(manager.mode)
+        regainFocus()
         refreshRoute()
     }
 
@@ -71,6 +74,9 @@ internal class IosAudioSession(
             mode == AudioManager.MODE_IN_CALL ||
             mode == AudioManager.MODE_IN_COMMUNICATION ||
             mode == AudioManager.MODE_CALL_SCREENING
+        if (!call && focusLostPermanently && watching) {
+            regainFocus()
+        }
         updateInterruption(true)
     }
 
@@ -83,29 +89,55 @@ internal class IosAudioSession(
 
     fun openMovie(view: VideoView) {
         val manager = audio ?: return
+        movieFocus?.let { manager.abandonAudioFocusRequest(it) }
         // Own the same request VideoView would make so we can receive its focus callbacks.
         view.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
+        val generation = ++focusGeneration
         val request =
             AudioFocusRequest
                 .Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(movieSound)
                 .setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener({ change ->
-                    if (movieFocus != null) {
-                        focusLost = change < 0
-                        updateInterruption(change > 0)
+                    if (focusGeneration == generation && movieFocus != null) {
+                        if (change > 0) {
+                            focusLost = false
+                            focusLostPermanently = false
+                            updateInterruption(true)
+                        } else if (change < 0) {
+                            focusLost = true
+                            focusLostPermanently = change == AudioManager.AUDIOFOCUS_LOSS
+                            updateInterruption(false)
+                        }
                     }
                 }, handler)
                 .build()
         movieFocus = request
-        manager.requestAudioFocus(request)
+        val granted = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        focusLost = !granted
+        focusLostPermanently = !granted
+        updateInterruption(granted)
+    }
+
+    /** Re-requests focus only after a permanent loss once in front or playing again, unless in a call. */
+    fun regainFocus() {
+        val manager = audio ?: return
+        val request = movieFocus ?: return
+        if (call || !focusLostPermanently) return
+        if (manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            focusLost = false
+            focusLostPermanently = false
+            updateInterruption(true)
+        }
     }
 
     fun closeMovie() {
         val request = movieFocus ?: return
+        focusGeneration++
         movieFocus = null
         audio?.abandonAudioFocusRequest(request)
         focusLost = false
+        focusLostPermanently = false
         updateInterruption(false)
     }
 

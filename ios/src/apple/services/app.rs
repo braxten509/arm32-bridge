@@ -169,7 +169,8 @@ pub fn prepare_shutdown() {
     enqueue(|| {
         transition(STATE_BACKGROUND);
         background_tasks::expire();
-        foundation::save_changed_defaults();
+        foundation::save_changed_defaults_final();
+        foundation::save_changed_key_value_store();
     });
 }
 

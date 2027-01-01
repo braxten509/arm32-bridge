@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::bundle::{bundle_identifier, home};
 use super::defaults_shared;
@@ -24,6 +25,8 @@ const DEFAULTS_INSTANCE_SIZE: usize = 8;
 
 /// Delay in seconds before unsaved preference edits flush automatically on the main loop.
 const DEFAULTS_SAVE_DELAY: f64 = 5.0;
+/// Maximum total time spent waiting on busy group locks during final background/shutdown flush.
+const FINAL_GROUP_FLUSH_LIMIT: Duration = Duration::from_secs(2);
 
 /// Keys of the global domain, which holds the phone's own settings.
 const LANGUAGES_KEY: &str = "AppleLanguages";
@@ -58,6 +61,16 @@ struct Defaults {
 pub fn save_changed_defaults() {
     if DEFAULTS_CHANGED.load(Ordering::SeqCst) {
         defaults_synchronize(0, 0);
+    }
+}
+
+/// Final background or shutdown flush: waits at most `FINAL_GROUP_FLUSH_LIMIT` in all for busy
+/// group locks instead of scheduling a run-loop retry, spilling unwritten group edits if still busy.
+pub fn save_changed_defaults_final() {
+    if DEFAULTS_CHANGED.load(Ordering::SeqCst) {
+        locked_defaults(|| {
+            flush_all_defaults(Some(Instant::now() + FINAL_GROUP_FLUSH_LIMIT));
+        });
     }
 }
 
@@ -173,9 +186,14 @@ fn with_suite_defaults<R>(suite: &str, action: impl FnOnce(&mut Defaults) -> R) 
         defaults_shared::refresh(suite, values);
     }
     let mut guard = SUITE_DEFAULTS.lock().unwrap();
-    let entry = guard
-        .entry(suite.to_string())
-        .or_insert_with(|| load_defaults_from(&suite_path(suite)));
+    let entry = guard.entry(suite.to_string()).or_insert_with(|| {
+        let mut loaded = load_defaults_from(&suite_path(suite));
+        if defaults_shared::load_into(suite, loaded.values) {
+            loaded.dirty = true;
+            defaults_changed();
+        }
+        loaded
+    });
     action(entry)
 }
 
@@ -296,11 +314,18 @@ fn store(this: Id, key: Id, value: Id) {
         } else {
             runtime::send(values, "setObject:forKey:", &[copy, key]);
         }
-        // A group's settings are on disk at once, for its other apps and extensions.
+        // A group's settings are merged onto disk at once, or stay dirty for deferred merge if busy.
         if let Some(suite) = suite_name_for(this) {
-            if defaults_shared::write_through(&suite, values, key, copy) {
-                with_suite_defaults(&suite, |defaults| defaults.dirty = false);
-                return;
+            match defaults_shared::write_through(&suite, values, key, copy) {
+                defaults_shared::WriteOutcome::NotGroup => {}
+                defaults_shared::WriteOutcome::Written => {
+                    with_suite_defaults(&suite, |defaults| defaults.dirty = false);
+                    return;
+                }
+                defaults_shared::WriteOutcome::Deferred => {
+                    defaults_changed();
+                    return;
+                }
             }
         }
         defaults_changed();
@@ -537,38 +562,55 @@ extern "C" fn defaults_synchronize(this: Id, _: Sel) -> bool {
     locked_defaults(|| {
         if let Some(suite) = suite_name_for(this) {
             let values = with_suite_defaults(&suite, |defaults| defaults.values);
-            let written = write_plist_atomic(values, &suite_path(&suite));
+            let written = write_suite(&suite, values, None);
             if written {
                 with_suite_defaults(&suite, |defaults| defaults.dirty = false);
+            } else if defaults_shared::is_group(&suite) {
+                defaults_changed();
             }
             return written;
         }
-        let values = with_defaults(|defaults| defaults.values);
-        let mut all_written = write_plist_atomic(values, &defaults_path());
-        if all_written {
-            with_defaults(|defaults| defaults.dirty = false);
-        }
-        let dirty_suites: Vec<(String, Id)> = SUITE_DEFAULTS
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, defaults)| defaults.dirty)
-            .map(|(name, defaults)| (name.clone(), defaults.values))
-            .collect();
-        for (suite, suite_values) in dirty_suites {
-            if write_plist_atomic(suite_values, &suite_path(&suite)) {
-                with_suite_defaults(&suite, |defaults| defaults.dirty = false);
-            } else {
-                all_written = false;
-            }
-        }
-        if all_written {
-            DEFAULTS_CHANGED.store(false, Ordering::SeqCst);
-        } else if DEFAULTS_CHANGED.load(Ordering::SeqCst) {
-            save_later();
-        }
-        all_written
+        flush_all_defaults(None)
     })
+}
+
+fn flush_all_defaults(final_deadline: Option<Instant>) -> bool {
+    let values = with_defaults(|defaults| defaults.values);
+    let mut all_written = write_plist_atomic(values, &defaults_path());
+    if all_written {
+        with_defaults(|defaults| defaults.dirty = false);
+    }
+    let dirty_suites: Vec<(String, Id)> = SUITE_DEFAULTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, defaults)| defaults.dirty)
+        .map(|(name, defaults)| (name.clone(), defaults.values))
+        .collect();
+    for (suite, suite_values) in dirty_suites {
+        if write_suite(&suite, suite_values, final_deadline) {
+            with_suite_defaults(&suite, |defaults| defaults.dirty = false);
+        } else {
+            all_written = false;
+        }
+    }
+    if all_written {
+        DEFAULTS_CHANGED.store(false, Ordering::SeqCst);
+    } else if final_deadline.is_none() && DEFAULTS_CHANGED.load(Ordering::SeqCst) {
+        save_later();
+    }
+    all_written
+}
+
+fn write_suite(suite: &str, values: Id, final_deadline: Option<Instant>) -> bool {
+    if defaults_shared::is_group(suite) {
+        match final_deadline {
+            Some(deadline) => defaults_shared::flush_final(suite, values, deadline),
+            None => defaults_shared::flush(suite, values),
+        }
+    } else {
+        write_plist_atomic(values, &suite_path(suite))
+    }
 }
 
 extern "C" fn defaults_dictionary(this: Id, _: Sel) -> Id {
@@ -627,6 +669,13 @@ extern "C" fn defaults_set_persistent_domain(_this: Id, _: Sel, domain: Id, name
             defaults.values = copy;
             defaults.dirty = true;
         });
+        if defaults_shared::is_group(&target) {
+            defaults_shared::record_replace(&target, copy);
+            if defaults_shared::flush(&target, copy) {
+                with_suite_defaults(&target, |defaults| defaults.dirty = false);
+                return;
+            }
+        }
         defaults_changed();
     });
 }
