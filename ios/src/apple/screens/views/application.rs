@@ -263,13 +263,11 @@ extern "C" fn app_status_bar_turn_seconds(_this: Id, _selector: Sel) -> f64 {
     0.3
 }
 
-/// Queries the app delegate for supported orientations, falling back to `Info.plist`.
-extern "C" fn app_supported_orientations(this: Id, _selector: Sel, window: Id) -> usize {
-    let delegate = runtime::send(this, "delegate", &[]);
-    let ask = "application:supportedInterfaceOrientationsForWindow:";
-    if delegate != 0 && runtime::responds(delegate, ask) {
-        return runtime::send(delegate, ask, &[this, window]);
-    }
+/// Returns the app's default supported orientations from `Info.plist` without asking the delegate.
+///
+/// Apple's UIKit asks the delegate first at the system decision point and falls back to this method;
+/// delegates themselves may call this method to query the default mask.
+extern "C" fn app_supported_orientations(_this: Id, _selector: Sel, _window: Id) -> usize {
     current_interface().mask
 }
 

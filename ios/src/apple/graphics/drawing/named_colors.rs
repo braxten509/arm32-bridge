@@ -74,7 +74,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// The RGB or gray space called `name`; 0 for a name that isn't one of Core Graphics' own.
-pub(super) fn named_space(name: &str) -> Id {
+pub fn named_space(name: &str) -> Id {
     if !name.starts_with(PREFIX) {
         return 0;
     }

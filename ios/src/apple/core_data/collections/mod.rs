@@ -95,6 +95,8 @@ pub(super) struct Classes {
     pub(super) dictionary: Class,
     pub(super) mutable_dictionary: Class,
     pub(super) number: Class,
+    pub(super) boolean: Class,
+    pub(super) decimal: Class,
 }
 
 /// A primitive method name and its cached selector, looked up once to avoid repeated locks.
@@ -108,7 +110,8 @@ pub fn register(_registry: &mut Registry) {
     let mutable_dictionary_class = define_class("NSMutableDictionary", "NSDictionary", COLLECTION_INSTANCE_SIZE);
     let value_class = define_class("NSValue", "NSObject", VALUE_INSTANCE_SIZE);
     let number_class = define_class("NSNumber", "NSValue", VALUE_INSTANCE_SIZE);
-    define_class("NSDecimalNumber", "NSNumber", DECIMAL_INSTANCE_SIZE);
+    let boolean_class = define_class("__NSCFBoolean", "NSNumber", VALUE_INSTANCE_SIZE);
+    let decimal_class = define_class("NSDecimalNumber", "NSNumber", DECIMAL_INSTANCE_SIZE);
 
     CLASSES
         .set(Classes {
@@ -117,6 +120,8 @@ pub fn register(_registry: &mut Registry) {
             dictionary: dictionary_class,
             mutable_dictionary: mutable_dictionary_class,
             number: number_class,
+            boolean: boolean_class,
+            decimal: decimal_class,
         })
         .ok();
 

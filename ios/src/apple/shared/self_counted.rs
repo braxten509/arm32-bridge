@@ -43,6 +43,9 @@ pub struct OwnMethods {
     pub retain: Option<usize>,
     pub release: Option<usize>,
     pub retain_weakly: Option<usize>,
+    pub try_retain: Option<usize>,
+    pub allows_weak: Option<usize>,
+    pub is_deallocating: Option<usize>,
     pub autorelease: Option<usize>,
 }
 
@@ -65,13 +68,22 @@ static BLOCKS: Slot = Slot {
 };
 /// Separate from the reference-counting slots to keep retain and release lookups unchanged.
 static AUTORELEASE_METHODS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static TRY_RETAIN_METHODS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static ALLOWS_WEAK_METHODS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static IS_DEALLOCATING_METHODS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
 static BLOCK_AUTORELEASE: AtomicUsize = AtomicUsize::new(0);
+static BLOCK_TRY_RETAIN: AtomicUsize = AtomicUsize::new(0);
+static BLOCK_ALLOWS_WEAK: AtomicUsize = AtomicUsize::new(0);
+static BLOCK_IS_DEALLOCATING: AtomicUsize = AtomicUsize::new(0);
 static BLOCK_DEFAULTS: std::sync::OnceLock<OwnMethods> = std::sync::OnceLock::new();
 
 static RETAIN: AtomicUsize = AtomicUsize::new(0);
 static RELEASE: AtomicUsize = AtomicUsize::new(0);
 static AUTORELEASE: AtomicUsize = AtomicUsize::new(0);
 static RETAIN_WEAKLY: AtomicUsize = AtomicUsize::new(0);
+static TRY_RETAIN: AtomicUsize = AtomicUsize::new(0);
+static ALLOWS_WEAK: AtomicUsize = AtomicUsize::new(0);
+static IS_DEALLOCATING: AtomicUsize = AtomicUsize::new(0);
 
 /// The table's slot for `class`, or the empty one where it would go.
 #[inline]
@@ -128,6 +140,9 @@ pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
         retain: Some(keep(own.retain, |slot| &slot.retain)),
         release: Some(keep(own.release, |slot| &slot.release)),
         retain_weakly: Some(keep(own.retain_weakly, |slot| &slot.retain_weakly)),
+        try_retain: Some(keep(own.try_retain, try_retain_method)),
+        allows_weak: Some(keep(own.allows_weak, allows_weak_method)),
+        is_deallocating: Some(keep(own.is_deallocating, is_deallocating_method)),
         autorelease: Some(keep(own.autorelease, autorelease_method)),
     };
     if for_block {
@@ -139,6 +154,9 @@ pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
                 retain: fallback(methods.retain, defaults.retain),
                 release: fallback(methods.release, defaults.release),
                 retain_weakly: fallback(methods.retain_weakly, defaults.retain_weakly),
+                try_retain: fallback(methods.try_retain, defaults.try_retain),
+                allows_weak: fallback(methods.allows_weak, defaults.allows_weak),
+                is_deallocating: fallback(methods.is_deallocating, defaults.is_deallocating),
                 autorelease: methods.autorelease,
             },
         );
@@ -148,6 +166,9 @@ pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
         methods.retain,
         methods.release,
         methods.retain_weakly,
+        methods.try_retain,
+        methods.allows_weak,
+        methods.is_deallocating,
         methods.autorelease,
     ]
     .into_iter()
@@ -177,6 +198,9 @@ fn write_methods(slot: &Slot, methods: OwnMethods) {
     slot.release.store(methods.release.unwrap_or(0), Ordering::Relaxed);
     slot.retain_weakly
         .store(methods.retain_weakly.unwrap_or(0), Ordering::Relaxed);
+    try_retain_method(slot).store(methods.try_retain.unwrap_or(0), Ordering::Relaxed);
+    allows_weak_method(slot).store(methods.allows_weak.unwrap_or(0), Ordering::Relaxed);
+    is_deallocating_method(slot).store(methods.is_deallocating.unwrap_or(0), Ordering::Relaxed);
     autorelease_method(slot).store(methods.autorelease.unwrap_or(0), Ordering::Relaxed);
 }
 
@@ -193,6 +217,13 @@ pub fn note_selectors(retain: Sel, release: Sel, retain_weakly: Sel, autorelease
     RETAIN_WEAKLY.store(retain_weakly, Ordering::Relaxed);
 }
 
+/// Remembers the weak-reference helper selectors (`_tryRetain`, `allowsWeakReference`, `_isDeallocating`).
+pub fn note_weak_selectors(try_retain: Sel, allows_weak: Sel, is_deallocating: Sel) {
+    TRY_RETAIN.store(try_retain, Ordering::Relaxed);
+    ALLOWS_WEAK.store(allows_weak, Ordering::Relaxed);
+    IS_DEALLOCATING.store(is_deallocating, Ordering::Relaxed);
+}
+
 /// Whether the object's class counts references itself.
 #[inline]
 pub fn counts_itself(object: Id) -> bool {
@@ -202,7 +233,7 @@ pub fn counts_itself(object: Id) -> bool {
 /// Calls the object's own `-retain`, if its class has one.
 #[inline]
 pub fn retain(object: Id) -> Option<Id> {
-    call(object, |slot| &slot.retain, &RETAIN)
+    call_slot(object, own_slot(object)?, |slot| &slot.retain, &RETAIN)
 }
 
 /// Keeps an object for good where our code stores it plainly.
@@ -249,25 +280,87 @@ pub fn autorelease(object: Id) -> Result<Id, bool> {
     Ok(implementation(object, AUTORELEASE.load(Ordering::Relaxed)))
 }
 
-fn autorelease_method(slot: &Slot) -> &AtomicUsize {
+fn side_method(
+    slot: &Slot,
+    table: &'static [AtomicUsize; SLOTS],
+    block_slot: &'static AtomicUsize,
+) -> &'static AtomicUsize {
     if std::ptr::eq(slot, &BLOCKS) {
-        &BLOCK_AUTORELEASE
+        block_slot
     } else {
         let offset = std::ptr::from_ref(slot).addr() - CLASSES.as_ptr().addr();
-        &AUTORELEASE_METHODS[offset / size_of::<Slot>()]
+        &table[offset / size_of::<Slot>()]
     }
+}
+
+fn autorelease_method(slot: &Slot) -> &'static AtomicUsize {
+    side_method(slot, &AUTORELEASE_METHODS, &BLOCK_AUTORELEASE)
+}
+
+fn try_retain_method(slot: &Slot) -> &'static AtomicUsize {
+    side_method(slot, &TRY_RETAIN_METHODS, &BLOCK_TRY_RETAIN)
+}
+
+fn allows_weak_method(slot: &Slot) -> &'static AtomicUsize {
+    side_method(slot, &ALLOWS_WEAK_METHODS, &BLOCK_ALLOWS_WEAK)
+}
+
+fn is_deallocating_method(slot: &Slot) -> &'static AtomicUsize {
+    side_method(slot, &IS_DEALLOCATING_METHODS, &BLOCK_IS_DEALLOCATING)
+}
+
+/// How `weak_references::load_weak_retained` should retain a self-counted object or block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WeakLoadKind {
+    None,
+    RetainWeakly,
+    Retain,
+}
+
+/// Classifies `object` for weak loading in a single `own_slot` lookup.
+#[inline]
+pub fn weak_load_kind(object: Id) -> WeakLoadKind {
+    let Some(slot) = own_slot(object) else {
+        return WeakLoadKind::None;
+    };
+    if std::ptr::eq(slot, &BLOCKS)
+        || slot.retain_weakly.load(Ordering::Relaxed) != 0
+        || try_retain_method(slot).load(Ordering::Relaxed) != 0
+    {
+        return WeakLoadKind::RetainWeakly;
+    }
+    if slot.counts() {
+        WeakLoadKind::Retain
+    } else {
+        WeakLoadKind::None
+    }
+}
+
+/// Asks a class with custom `-allowsWeakReference` or `-_isDeallocating` whether a weak reference
+/// may be formed to `object`. `None` when the class leaves weak storage to the root runtime.
+pub fn allows_weak(object: Id) -> Option<bool> {
+    let slot = own_slot(object)?;
+    if let Some(answer) = call_slot(object, slot, allows_weak_method, &ALLOWS_WEAK) {
+        return Some(answer as u8 != 0);
+    }
+    call_slot(object, slot, is_deallocating_method, &IS_DEALLOCATING).map(|answer| answer as u8 == 0)
 }
 
 /// Asks the object for one more reference on behalf of a weak one.
 ///
-/// `Some(false)` means that it is already ending; `None` that its class does not say.
+/// Prefers `-retainWeakReference` and falls back to `-_tryRetain`. `Some(false)` means that it
+/// is already ending; `None` that its class does not override either.
 pub fn retain_weakly(object: Id) -> Option<bool> {
-    call(object, |slot| &slot.retain_weakly, &RETAIN_WEAKLY).map(|answer| answer as u8 != 0)
+    let slot = own_slot(object)?;
+    if let Some(answer) = call_slot(object, slot, |slot| &slot.retain_weakly, &RETAIN_WEAKLY) {
+        return Some(answer as u8 != 0);
+    }
+    call_slot(object, slot, try_retain_method, &TRY_RETAIN).map(|answer| answer as u8 != 0)
 }
 
 #[inline]
-fn call(object: Id, method: fn(&Slot) -> &AtomicUsize, selector: &AtomicUsize) -> Option<usize> {
-    let implementation = method(own_slot(object)?).load(Ordering::Relaxed);
+fn call_slot(object: Id, slot: &Slot, method: fn(&Slot) -> &AtomicUsize, selector: &AtomicUsize) -> Option<usize> {
+    let implementation = method(slot).load(Ordering::Relaxed);
     if implementation == 0 {
         return None;
     }

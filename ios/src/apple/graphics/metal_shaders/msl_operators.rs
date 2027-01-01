@@ -7,6 +7,7 @@
 
 use super::air_operators::{rearranged, unsigned_value};
 use super::glsl_shapes::{Scalar, Shape};
+use super::msl_expressions::is_default_constructible;
 use super::msl_scope::{common_base, convert, Term, Translator};
 use super::msl_types::{MslExpression, MslType};
 
@@ -306,11 +307,37 @@ impl Translator<'_> {
     ) -> Result<Term, String> {
         let condition = self.condition(condition)?;
         let outer_pending = std::mem::take(&mut self.pending);
-        let true_term = self.expression(when_true);
-        let true_pending = std::mem::take(&mut self.pending);
-        let false_term = self.expression(when_false);
-        let false_pending = std::mem::replace(&mut self.pending, outer_pending);
-        let (true_term, false_term) = (true_term?, false_term?);
+        let true_default = is_default_constructible(when_true);
+        let false_default = is_default_constructible(when_false);
+        let (true_term, true_pending, false_term, false_pending) = if true_default && !false_default {
+            let false_term = self.expression(when_false);
+            let false_pending = std::mem::replace(&mut self.pending, outer_pending);
+            let false_term = false_term?;
+            let (false_text, shape) = self.read(false_term)?;
+            (
+                Term::value(shape.zero(), shape.clone()),
+                Vec::new(),
+                Term::value(false_text, shape),
+                false_pending,
+            )
+        } else if false_default && !true_default {
+            let true_term = self.expression(when_true);
+            let true_pending = std::mem::replace(&mut self.pending, outer_pending);
+            let true_term = true_term?;
+            let (true_text, shape) = self.read(true_term)?;
+            (
+                Term::value(true_text, shape.clone()),
+                true_pending,
+                Term::value(shape.zero(), shape),
+                Vec::new(),
+            )
+        } else {
+            let true_term = self.expression(when_true);
+            let true_pending = std::mem::take(&mut self.pending);
+            let false_term = self.expression(when_false);
+            let false_pending = std::mem::replace(&mut self.pending, outer_pending);
+            (true_term?, true_pending, false_term?, false_pending)
+        };
 
         let is_void = matches!(true_term, Term::Nothing(_)) || matches!(false_term, Term::Nothing(_));
         if is_void {

@@ -337,7 +337,7 @@ fn call_block_observer(block: usize, queue: Id, note: Id) {
         return;
     }
     let header = BlockHeader {
-        isa: 0,
+        isa: crate::apple_system::mach::global_block_class(),
         flags: GLOBAL_BLOCK_FLAG,
         reserved: 0,
         invoke: run_queued_note as usize,

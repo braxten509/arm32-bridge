@@ -24,7 +24,7 @@ pub(super) const SHA224_START: [u32; 8] = [
 ];
 
 /// Block size in bytes shared by MD5, SHA-1, SHA-256, and HMAC over them.
-const BLOCK_BYTES: usize = 64;
+pub(super) const BLOCK_BYTES: usize = 64;
 
 // Apple `CC_MD5_CTX` (92 bytes): state A..D, bit count (low/high), 64 waiting bytes, used count.
 #[repr(C)]
@@ -49,20 +49,20 @@ pub(super) struct Sha1Context {
 // Apple `CC_SHA256_CTX` (104 bytes): bit count (low/high), 8 state words, 64 waiting bytes.
 #[repr(C)]
 pub(super) struct Sha256Context {
-    bits_low: u32,
-    bits_high: u32,
-    state: [u32; 8],
-    waiting: [u8; BLOCK_BYTES],
+    pub(super) bits_low: u32,
+    pub(super) bits_high: u32,
+    pub(super) state: [u32; 8],
+    pub(super) waiting: [u8; BLOCK_BYTES],
 }
 
 /// Incremental hash state borrowing a caller's Apple C context structure.
-struct Stream<'a, const WORDS: usize> {
-    block: fn(&mut [u32; WORDS], &[u8]),
-    big_endian: bool,
-    state: &'a mut [u32; WORDS],
-    bits_low: &'a mut u32,
-    bits_high: &'a mut u32,
-    waiting: &'a mut [u8; BLOCK_BYTES],
+pub(super) struct Stream<'a, const WORDS: usize> {
+    pub(super) block: fn(&mut [u32; WORDS], &[u8]),
+    pub(super) big_endian: bool,
+    pub(super) state: &'a mut [u32; WORDS],
+    pub(super) bits_low: &'a mut u32,
+    pub(super) bits_high: &'a mut u32,
+    pub(super) waiting: &'a mut [u8; BLOCK_BYTES],
 }
 
 impl<const WORDS: usize> Stream<'_, WORDS> {
@@ -71,11 +71,11 @@ impl<const WORDS: usize> Stream<'_, WORDS> {
     }
 
     /// Returns the number of buffered bytes currently waiting for a full 64-byte block.
-    fn used(&self) -> usize {
+    pub(super) fn used(&self) -> usize {
         (self.bits() / 8 % BLOCK_BYTES as u64) as usize
     }
 
-    fn update(&mut self, mut data: &[u8]) {
+    pub(super) fn update(&mut self, mut data: &[u8]) {
         let used = self.used();
         let bits = self.bits().wrapping_add((data.len() as u64).wrapping_mul(8));
         (*self.bits_low, *self.bits_high) = (bits as u32, (bits >> 32) as u32);
@@ -98,7 +98,7 @@ impl<const WORDS: usize> Stream<'_, WORDS> {
     }
 
     /// Appends the `0x80` terminator, zero padding, and 64-bit message length.
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         let bits = self.bits();
         let used = self.used();
         let mut tail = vec![0x80u8];
@@ -325,7 +325,7 @@ pub(super) extern "C" fn cc_sha256_final(digest: *mut u8, context: *mut Sha256Co
 }
 
 /// Converts state words to digest bytes (little-endian for MD5, big-endian for SHA).
-fn words_out<const WORDS: usize, const BYTES: usize>(state: &[u32; WORDS], big_endian: bool) -> [u8; BYTES] {
+pub(super) fn words_out<const WORDS: usize, const BYTES: usize>(state: &[u32; WORDS], big_endian: bool) -> [u8; BYTES] {
     let mut out = [0u8; BYTES];
     for (i, word) in state.iter().enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&if big_endian {
@@ -338,7 +338,7 @@ fn words_out<const WORDS: usize, const BYTES: usize>(state: &[u32; WORDS], big_e
 }
 
 /// Pads `data` with `0x80`, zero bytes, and its 64-bit length in the requested byte order.
-fn padded(data: &[u8], big_endian: bool) -> Vec<u8> {
+pub(super) fn padded(data: &[u8], big_endian: bool) -> Vec<u8> {
     let mut message = data.to_vec();
     message.push(0x80);
     while message.len() % BLOCK_BYTES != 56 {
@@ -508,7 +508,7 @@ fn sha1_stream(context: &mut Sha1Context) -> Stream<'_, 5> {
     }
 }
 
-fn sha256_stream(context: &mut Sha256Context) -> Stream<'_, 8> {
+pub(super) fn sha256_stream(context: &mut Sha256Context) -> Stream<'_, 8> {
     Stream {
         block: sha256_block,
         big_endian: true,

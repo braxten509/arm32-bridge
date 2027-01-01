@@ -5,9 +5,11 @@
 //!
 //! Main parts, in order: the protocol table, `register`, protocols, services, and sockets.
 
+use std::cell::Cell;
+
 use libc::c_char;
 
-use super::lookup::ios_gethostbyname;
+use super::lookup::{host_entry, ios_gethostbyname};
 use crate::apple_system::set_host_errno;
 use crate::apple_system::user_accounts::MOBILE_ID;
 use crate::loader::symbols::{leak, leak_cstr, Registry};
@@ -65,7 +67,8 @@ pub(super) fn register(registry: &mut Registry) {
     functions!(
         "getprotobyname": protocol_named, "getprotobynumber": protocol_numbered, "getservbyname": service_named,
         "getservbyport": service_at, "if_nameindex": libc::if_nameindex, "if_freenameindex": libc::if_freenameindex,
-        "gethostbyname2": host_named, "inet_network": address_in_own_order, "socketpair": pair,
+        "gethostbyname2": host_named, "gethostent": next_host_entry, "sethostent": reset_host_entries,
+        "endhostent": close_host_entries, "inet_network": address_in_own_order, "socketpair": pair,
         "sockatmark": at_mark, "getpeereid": owner_of_peer, "connectx": not_supported, "disconnectx": not_supported,
     );
 }
@@ -152,6 +155,30 @@ extern "C" fn host_named(name: *const c_char, family: i32) -> usize {
     } else {
         0
     }
+}
+
+thread_local! {
+    static HOST_ENTRY_INDEX: Cell<u8> = const { Cell::new(0) };
+}
+
+/// `sethostent`: rewinds the host-table cursor so the next `gethostent` starts from `localhost`.
+extern "C" fn reset_host_entries(_stay_open: i32) {
+    HOST_ENTRY_INDEX.set(0);
+}
+
+/// `endhostent`: closes and resets the host-table cursor.
+extern "C" fn close_host_entries() {
+    HOST_ENTRY_INDEX.set(0);
+}
+
+/// `gethostent`: yields `localhost` (`127.0.0.1`) once per scan, then null at end of table.
+extern "C" fn next_host_entry() -> usize {
+    let index = HOST_ENTRY_INDEX.get();
+    if index > 0 {
+        return 0;
+    }
+    HOST_ENTRY_INDEX.set(1);
+    host_entry("localhost", libc::AF_INET, &[127, 0, 0, 1])
 }
 
 /// `inet_network`: one to four numbers with points between, one byte each, the last one lowest.

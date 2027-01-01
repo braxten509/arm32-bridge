@@ -71,10 +71,22 @@ pub fn number_unsigned_value(object: Id) -> Option<u64> {
 
 /// The one boolean `NSNumber` for yes, or the one for no: `kCFBooleanTrue` and `kCFBooleanFalse`.
 ///
-/// Games compare a number with these two by address to tell a boolean from a 1 or a 0.
+/// Uses the distinct `__NSCFBoolean` subclass of `NSNumber`, matching Apple's toll-free bridge
+/// so class-based dispatch (such as Kotlin/Native's `CFBoolean` interop) distinguishes booleans
+/// from signed-char `NSNumber` values while preserving singleton pointer identity.
 pub fn number_bool(value: bool) -> Id {
     static BOTH: OnceLock<[Id; 2]> = OnceLock::new();
-    BOTH.get_or_init(|| [number(KIND_BOOL, 0), number(KIND_BOOL, 1)])[usize::from(value)]
+    BOTH.get_or_init(|| {
+        let make = |flag: u64| {
+            let object = runtime::alloc_instance(classes().boolean);
+            unsafe {
+                *((object + PAYLOAD_OFFSET) as *mut usize) = KIND_BOOL | (b'c' as usize) << TYPE_CODE_SHIFT;
+                *((object + SECOND_WORD_OFFSET) as *mut u64) = flag;
+            }
+            object
+        };
+        [make(0), make(1)]
+    })[usize::from(value)]
 }
 
 /// Allocates a double-precision floating-point `NSNumber`.
@@ -121,7 +133,7 @@ pub fn is_number(object: Id) -> bool {
         return false;
     }
     let class = isa(object);
-    if class == classes().number || literals::is_constant_number(object) {
+    if class == classes().number || class == classes().boolean || literals::is_constant_number(object) {
         return true;
     }
     let runtime_state = lock();
@@ -135,7 +147,7 @@ pub(super) fn is_plain_number(object: Id) -> bool {
         return false;
     }
     let class = isa(object);
-    class == classes().number || literals::is_constant_number(object)
+    class == classes().number || class == classes().boolean || literals::is_constant_number(object)
 }
 
 /// Direct numeric equality for two exact instances of our own `NSNumber` classes.
@@ -302,10 +314,58 @@ fn words(object: Id) -> (usize, u64) {
         let words = (object + PAYLOAD_OFFSET) as *const usize;
         (*words, *(words.add(1) as *const u64))
     };
-    if isa(object) == classes().number {
+    let class = isa(object);
+    if class == classes().number || class == classes().boolean || class == classes().decimal {
         return own();
     }
-    literals::number_words(object).unwrap_or_else(own)
+    if let Some(constant) = literals::number_words(object) {
+        return constant;
+    }
+    subclass_words(object).unwrap_or_else(own)
+}
+
+/// Reads an external `NSNumber` subclass (such as Kotlin/Native's boxed numbers) via Foundation's
+/// class-cluster primitives `-objCType` and `-getValue:`.
+fn subclass_words(object: Id) -> Option<(usize, u64)> {
+    static OBJC_TYPE_SEL: OnceLock<Sel> = OnceLock::new();
+    static GET_VALUE_SEL: OnceLock<Sel> = OnceLock::new();
+    let objc_type_sel = *OBJC_TYPE_SEL.get_or_init(|| runtime::sel("objCType"));
+    let get_value_sel = *GET_VALUE_SEL.get_or_init(|| runtime::sel("getValue:"));
+    let objc_type_imp = runtime::imp_for(object, objc_type_sel)?;
+    let get_value_imp = runtime::imp_for(object, get_value_sel)?;
+    if objc_type_imp == number_objc_type as usize || get_value_imp == super::value::get_value_imp() {
+        return None;
+    }
+    let read_type: extern "C" fn(Id, Sel) -> *const u8 = unsafe { std::mem::transmute(objc_type_imp) };
+    let type_pointer = read_type(object, objc_type_sel);
+    if type_pointer.is_null() {
+        return None;
+    }
+    let code = unsafe { *type_pointer };
+    let mut buffer = [0u8; 16];
+    let read_value: extern "C" fn(Id, Sel, *mut u8) = unsafe { std::mem::transmute(get_value_imp) };
+    read_value(object, get_value_sel, buffer.as_mut_ptr());
+    let (kind, bits) = match code {
+        b'B' => (KIND_BOOL, u64::from(buffer[0] != 0)),
+        b'c' => (KIND_INT, i64::from(buffer[0] as i8) as u64),
+        b'C' => (KIND_INT, u64::from(buffer[0])),
+        b's' => (KIND_INT, i64::from(i16::from_ne_bytes([buffer[0], buffer[1]])) as u64),
+        b'S' => (KIND_INT, u64::from(u16::from_ne_bytes([buffer[0], buffer[1]]))),
+        b'i' => (
+            KIND_INT,
+            i64::from(i32::from_ne_bytes(buffer[..4].try_into().ok()?)) as u64,
+        ),
+        b'I' => (KIND_INT, u64::from(u32::from_ne_bytes(buffer[..4].try_into().ok()?))),
+        b'l' | b'q' => (KIND_INT, i64::from_ne_bytes(buffer[..8].try_into().ok()?) as u64),
+        b'L' | b'Q' => (KIND_INT, u64::from_ne_bytes(buffer[..8].try_into().ok()?)),
+        b'f' => (
+            KIND_FLOAT,
+            f64::from(f32::from_ne_bytes(buffer[..4].try_into().ok()?)).to_bits(),
+        ),
+        b'd' => (KIND_FLOAT, f64::from_ne_bytes(buffer[..8].try_into().ok()?).to_bits()),
+        _ => return None,
+    };
+    Some((kind | (code as usize) << TYPE_CODE_SHIFT, bits))
 }
 
 /// The kind and bits a number reads as; a decimal reads as an integer when it is one exactly.
@@ -416,11 +476,11 @@ extern "C" fn number_init_long(this: Id, _: Sel, value: i64) -> Id {
 }
 
 extern "C" fn number_init_bool(this: Id, _: Sel, value: u8) -> Id {
-    unsafe {
-        *((this + PAYLOAD_OFFSET) as *mut usize) = KIND_BOOL;
-        *((this + SECOND_WORD_OFFSET) as *mut u64) = (value != 0) as u64;
+    let class = isa(this);
+    if class == classes().number || class == classes().boolean {
+        return number_bool(value != 0);
     }
-    this
+    store_number(this, KIND_BOOL, b'c', (value != 0) as u64)
 }
 
 extern "C" fn number_init_float(this: Id, _: Sel, value: f32) -> Id {

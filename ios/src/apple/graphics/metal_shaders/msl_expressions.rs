@@ -7,6 +7,8 @@
 //! Main parts, in order: `expression` and `value_as`, then private translators for names
 //! and calls, and `construct`.
 
+use std::iter::Peekable;
+
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{float_literal, Scalar, Shape};
 use super::msl_builtins::built_in;
@@ -18,6 +20,9 @@ use super::msl_types::{MslExpression, MslType};
 impl Translator<'_> {
     /// Translates an expression and converts the result to the wanted shape.
     pub(crate) fn value_as(&mut self, expression: &MslExpression, wanted: &Shape) -> Result<String, String> {
+        if is_default_constructible(expression) {
+            return Ok(wanted.zero());
+        }
         if let MslExpression::InitializerList(items) = expression {
             return self.construct(wanted, items);
         }
@@ -238,6 +243,14 @@ impl Translator<'_> {
         for prefix in ["metal::", "fast::", "precise::", "simd::"] {
             name = name.strip_prefix(prefix).unwrap_or(name);
         }
+        if let Some(limit) = name.strip_prefix("numeric_limits::") {
+            let target = open
+                .first()
+                .map(|text| self.resolve(&type_from_text(text)))
+                .transpose()?
+                .unwrap_or(Shape::Scalar(Scalar::Float));
+            return numeric_limit(limit, &target);
+        }
         if name == "sizeof" {
             let [target] = arguments else {
                 return Err("'sizeof' takes one argument".to_string());
@@ -338,57 +351,214 @@ impl Translator<'_> {
         built_in(&mut self.helpers, name, values)
     }
 
-    /// A constructor call or braced initializer for a shape.
+    /// A constructor call or braced initializer for a shape, following C++ aggregate rules.
     pub(crate) fn construct(&mut self, shape: &Shape, items: &[MslExpression]) -> Result<String, String> {
         if items.is_empty() {
             return Ok(shape.zero());
         }
-        let mut parts = Vec::with_capacity(items.len());
         match shape {
-            Shape::Struct(fields) if matches!(items[0], MslExpression::NamedInitializer { .. }) => {
-                parts.extend(fields.fields.iter().map(|(_, field)| field.zero()));
-                for item in items {
-                    let MslExpression::NamedInitializer { field, value } = item else {
-                        return Err(format!("{} mixes named and unnamed members", fields.name));
-                    };
-                    let place = fields.fields.iter().position(|(name, _)| name == field);
-                    let place = place.ok_or_else(|| format!("{} has no member {field}", fields.name))?;
-                    parts[place] = self.value_as(value, &fields.fields[place].1)?;
+            Shape::Struct(_) | Shape::Array(..) => {
+                let mut rest = items.iter().peekable();
+                let built = self.construct_aggregate(shape, &mut rest, true)?;
+                if rest.peek().is_some() {
+                    return Err(format!("too many initializers for {}", shape.glsl()));
                 }
-            }
-            Shape::Struct(fields) => {
-                if items.len() != fields.fields.len() {
-                    return Err(format!("{} needs every member in its initializer", fields.name));
-                }
-                for (item, (_, field)) in items.iter().zip(&fields.fields) {
-                    parts.push(self.value_as(item, field)?);
-                }
-            }
-            Shape::Array(element, count) => {
-                if items.len() > *count as usize {
-                    return Err("too many array initializers".to_string());
-                }
-                for item in items {
-                    parts.push(self.value_as(item, element)?);
-                }
-                parts.resize(*count as usize, element.zero());
+                Ok(built)
             }
             Shape::Matrix(..) if items.len() == 1 => {
                 let (text, from) = self.value_of(&items[0])?;
                 if let Ok(converted) = convert(text.clone(), &from, shape) {
                     return Ok(converted);
                 }
-                parts.push(text);
+                Ok(format!("{}({text})", shape.glsl()))
             }
-            // GLSL vector and matrix constructors convert their arguments themselves.
+            Shape::Vector(base, lanes) | Shape::Packed(base, lanes) => {
+                let mut parts = Vec::with_capacity(items.len());
+                let mut supplied_lanes = 0u32;
+                for item in items {
+                    let (text, item_shape) = self.value_of(item)?;
+                    supplied_lanes += item_shape.lanes();
+                    parts.push(text);
+                }
+                if items.len() > 1 && supplied_lanes < *lanes {
+                    let zero = Shape::Scalar(*base).zero();
+                    for _ in supplied_lanes..*lanes {
+                        parts.push(zero.clone());
+                    }
+                }
+                Ok(format!("{}({})", shape.glsl(), parts.join(", ")))
+            }
+            // GLSL scalar and matrix constructors convert their arguments themselves.
             _ => {
+                let mut parts = Vec::with_capacity(items.len());
                 for item in items {
                     parts.push(self.value_of(item)?.0);
                 }
+                Ok(format!("{}({})", shape.glsl(), parts.join(", ")))
             }
         }
-        Ok(format!("{}({})", shape.glsl(), parts.join(", ")))
     }
+
+    /// Consumes initializers for `shape` from `rest`, zero-filling omitted members and allowing
+    /// nested structs/arrays with or without inner braces (C++ aggregate initialization).
+    fn construct_aggregate<'e, I>(
+        &mut self,
+        shape: &Shape,
+        rest: &mut Peekable<I>,
+        braced: bool,
+    ) -> Result<String, String>
+    where
+        I: Iterator<Item = &'e MslExpression>,
+    {
+        let Some(&next) = rest.peek() else {
+            return Ok(shape.zero());
+        };
+        if !braced {
+            if is_default_constructible(next) {
+                rest.next();
+                return Ok(shape.zero());
+            }
+            if let MslExpression::InitializerList(inner) = next {
+                rest.next();
+                return self.construct(shape, inner);
+            }
+            if !matches!(shape, Shape::Struct(_) | Shape::Array(..)) {
+                rest.next();
+                return self.value_as(next, shape);
+            }
+            if !matches!(next, MslExpression::NamedInitializer { .. }) {
+                if let Some(whole) = self.try_whole_value(next, shape)? {
+                    rest.next();
+                    return Ok(whole);
+                }
+            }
+        }
+        match shape {
+            Shape::Struct(fields) => {
+                if braced && rest.size_hint() == (1, Some(1)) {
+                    if let Some(&only) = rest.peek() {
+                        if !matches!(
+                            only,
+                            MslExpression::InitializerList(_) | MslExpression::NamedInitializer { .. }
+                        ) {
+                            if let Some(whole) = self.try_whole_value(only, shape)? {
+                                rest.next();
+                                return Ok(whole);
+                            }
+                        }
+                    }
+                }
+                if matches!(rest.peek(), Some(MslExpression::NamedInitializer { .. })) {
+                    let mut parts: Vec<String> = fields.fields.iter().map(|(_, field)| field.zero()).collect();
+                    for item in rest.by_ref() {
+                        let MslExpression::NamedInitializer { field, value } = item else {
+                            return Err(format!("{} mixes named and unnamed members", fields.name));
+                        };
+                        let place = fields.fields.iter().position(|(name, _)| name == field);
+                        let place = place.ok_or_else(|| format!("{} has no member {field}", fields.name))?;
+                        parts[place] = self.value_as(value, &fields.fields[place].1)?;
+                    }
+                    return Ok(format!("{}({})", shape.glsl(), parts.join(", ")));
+                }
+                let mut parts = Vec::with_capacity(fields.fields.len());
+                for (_, field) in &fields.fields {
+                    parts.push(self.construct_aggregate(field, rest, false)?);
+                }
+                Ok(format!("{}({})", shape.glsl(), parts.join(", ")))
+            }
+            Shape::Array(element, count) => {
+                if braced && rest.size_hint() == (1, Some(1)) {
+                    if let Some(&only) = rest.peek() {
+                        if !matches!(only, MslExpression::InitializerList(_)) {
+                            if let Some(whole) = self.try_whole_value(only, shape)? {
+                                rest.next();
+                                return Ok(whole);
+                            }
+                        }
+                    }
+                }
+                let mut parts = Vec::with_capacity(*count as usize);
+                for _ in 0..*count {
+                    parts.push(self.construct_aggregate(element, rest, false)?);
+                }
+                Ok(format!("{}({})", shape.glsl(), parts.join(", ")))
+            }
+            _ => match rest.next() {
+                Some(item) => self.value_as(item, shape),
+                None => Ok(shape.zero()),
+            },
+        }
+    }
+
+    /// Evaluates `expression` as a whole aggregate value when its type already matches or converts to `wanted`.
+    fn try_whole_value(&mut self, expression: &MslExpression, wanted: &Shape) -> Result<Option<String>, String> {
+        let pending_before = self.pending.len();
+        let temporaries_before = self.temporaries;
+        let Ok((text, from)) = self.value_of(expression) else {
+            self.pending.truncate(pending_before);
+            self.temporaries = temporaries_before;
+            return Ok(None);
+        };
+        if let Ok(converted) = convert(text, &from, wanted) {
+            return Ok(Some(converted));
+        }
+        self.pending.truncate(pending_before);
+        self.temporaries = temporaries_before;
+        Ok(None)
+    }
+}
+
+/// Whether `expression` is naga's `DefaultConstructible()` universal zero-value helper.
+pub(crate) fn is_default_constructible(expression: &MslExpression) -> bool {
+    matches!(
+        expression,
+        MslExpression::Call {
+            callee,
+            arguments,
+            ..
+        } if callee.strip_prefix("metal::").unwrap_or(callee) == "DefaultConstructible" && arguments.is_empty()
+    )
+}
+
+fn numeric_limit(limit: &str, target: &Shape) -> Result<Term, String> {
+    let base = target.base().unwrap_or(Scalar::Float);
+    let text = match (limit, base) {
+        ("infinity", Scalar::Float | Scalar::Half) => float_literal(f32::INFINITY),
+        ("quiet_NaN" | "signaling_NaN", Scalar::Float | Scalar::Half) => float_literal(f32::NAN),
+        ("epsilon", Scalar::Half) => float_literal(f32::from_bits(0x3a80_0000)),
+        ("epsilon", Scalar::Float) => float_literal(f32::EPSILON),
+        ("denorm_min", Scalar::Half) => float_literal(f32::from_bits(0x3380_0000)),
+        ("denorm_min", Scalar::Float) => float_literal(f32::from_bits(1)),
+        ("max", Scalar::Half) => float_literal(65504.0),
+        ("lowest", Scalar::Half) => float_literal(-65504.0),
+        ("min", Scalar::Half) => float_literal(f32::from_bits(0x3880_0000)),
+        ("max", Scalar::Float) => float_literal(f32::MAX),
+        ("lowest", Scalar::Float) => float_literal(f32::MIN),
+        ("min", Scalar::Float) => float_literal(f32::MIN_POSITIVE),
+        ("max", Scalar::Bool) => "true".to_string(),
+        ("min" | "lowest" | "epsilon" | "denorm_min" | "infinity" | "quiet_NaN" | "signaling_NaN", Scalar::Bool) => {
+            "false".to_string()
+        }
+        ("max", Scalar::Char) => i8::MAX.to_string(),
+        ("min" | "lowest", Scalar::Char) => i8::MIN.to_string(),
+        ("max", Scalar::Uchar) => format!("{}u", u8::MAX),
+        ("max", Scalar::Short) => i16::MAX.to_string(),
+        ("min" | "lowest", Scalar::Short) => i16::MIN.to_string(),
+        ("max", Scalar::Ushort) => format!("{}u", u16::MAX),
+        ("max", Scalar::Int) => i32::MAX.to_string(),
+        ("min" | "lowest", Scalar::Int) => "(-2147483647 - 1)".to_string(),
+        ("max", Scalar::Uint) => format!("{}u", u32::MAX),
+        (
+            "min" | "lowest" | "epsilon" | "denorm_min" | "infinity" | "quiet_NaN" | "signaling_NaN",
+            Scalar::Uchar | Scalar::Ushort | Scalar::Uint,
+        ) => "0u".to_string(),
+        (
+            "epsilon" | "denorm_min" | "infinity" | "quiet_NaN" | "signaling_NaN",
+            Scalar::Char | Scalar::Short | Scalar::Int,
+        ) => "0".to_string(),
+        _ => return Err(format!("numeric_limits::{limit} is not supported")),
+    };
+    Ok(Term::value(text, Shape::Scalar(base)))
 }
 
 fn integer(raw: &str) -> Result<Term, String> {

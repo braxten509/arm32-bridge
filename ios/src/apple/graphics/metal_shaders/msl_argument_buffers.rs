@@ -37,7 +37,11 @@ impl<'p> Translator<'p> {
         let struct_name = declared.name.clone();
         let layout = self.build_argument_layout(&struct_name, 0)?;
         self.argument_layouts.push((metal_index, layout));
-        if self.buffers.iter().any(|item| item.metal_index == metal_index) {
+        if self
+            .buffers
+            .iter()
+            .any(|item| !item.shared && item.metal_index == metal_index)
+        {
             return Err(format!("buffer index {metal_index} is used twice"));
         }
         let compute = self.stage == ShaderStage::Compute;
@@ -52,6 +56,7 @@ impl<'p> Translator<'p> {
             },
             writable: false,
             is_storage,
+            shared: false,
             used_bytes: 0,
             indexed_at_run_time: false,
             whole: None,
@@ -242,7 +247,11 @@ impl<'p> Translator<'p> {
     }
 
     fn ensure_held_buffer(&mut self, metal_index: u32, writable: bool, is_argument_buffer: bool) -> usize {
-        if let Some(position) = self.buffers.iter().position(|item| item.metal_index == metal_index) {
+        if let Some(position) = self
+            .buffers
+            .iter()
+            .position(|item| !item.shared && item.metal_index == metal_index)
+        {
             self.buffers[position].writable |= writable;
             return position;
         }
@@ -257,6 +266,7 @@ impl<'p> Translator<'p> {
             },
             writable,
             is_storage,
+            shared: false,
             used_bytes: 0,
             indexed_at_run_time: false,
             whole: None,

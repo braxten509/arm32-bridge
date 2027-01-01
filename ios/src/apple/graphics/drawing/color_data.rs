@@ -111,7 +111,7 @@ extern "C" fn icc_based(components: usize, _range: *const f64, profile: Id, alte
 }
 
 /// A space from a `CFData` with a profile, or from a data provider with one.
-pub(super) extern "C" fn from_profile(source: Id) -> Id {
+pub extern "C" fn from_profile(source: Id) -> Id {
     if source == 0 {
         return 0;
     }

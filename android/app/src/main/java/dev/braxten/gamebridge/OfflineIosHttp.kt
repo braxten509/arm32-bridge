@@ -315,7 +315,13 @@ object OfflineIosHttp {
                         read.first
                     }
                 }
-            transfer.timeout()
+            try {
+                transfer.timeout()
+            } catch (late: SocketTimeoutException) {
+                // Nobody will hear of a copy made for an answer that came too late.
+                spooledPath?.let { File(it).delete() }
+                throw late
+            }
             encodeResponse(status, responseHeaders, responseBody, spooledPath)
         } catch (missing: NoSecureServer) {
             throw missing

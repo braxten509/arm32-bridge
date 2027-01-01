@@ -272,15 +272,23 @@ impl Translator<'_> {
             let value = self.root_handle(RootField::Samplers, slot);
             self.values.insert(id, value);
         } else if space == Some(GROUP_SPACE) {
-            // The game sizes this memory as it runs; the pipeline is made with that size.
-            let length = self.builder.specialization(3 + slot, 1);
-            let region = self.add_region_of_length(GROUP_SPACE, length)?;
+            let region = if let Some(bytes) = description.integer_after("air.buffer_size") {
+                // Fixed-size threadgroup references carry their byte size in `air.buffer_size`.
+                let words = bytes.div_ceil(4).max(1);
+                self.add_region(GROUP_SPACE, words)?
+            } else {
+                // Runtime-sized threadgroup pointers are sized per dispatch via specialization constants.
+                let length = self.builder.specialization(3 + slot, 1);
+                if !self.arguments.shared_buffers.contains(&slot) {
+                    self.arguments.shared_buffers.push(slot);
+                }
+                self.add_region_of_length(GROUP_SPACE, length)?
+            };
             self.pointers.set_origin(id, region);
             let value = self
                 .builder
                 .constant_u32(u32::from(region) << super::pointers::OFFSET_BITS);
             self.values.insert(id, value);
-            self.arguments.shared_buffers.push(slot);
             self.reflect_one_buffer(slot, type_index, true, description);
         } else {
             let mut value = self.buffer_address(slot)?;

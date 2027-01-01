@@ -99,6 +99,7 @@ impl Parser<'_> {
             "center_no_perspective" | "centroid_no_perspective" | "sample_no_perspective" => MslAttribute::Straight,
             "attribute" => MslAttribute::Attribute(index()?),
             "buffer" => MslAttribute::Buffer(index()?),
+            "threadgroup" => MslAttribute::Threadgroup(index()?),
             "texture" => MslAttribute::Texture(index()?),
             "sampler" => MslAttribute::Sampler(index()?),
             "color" => MslAttribute::Color(index()?),

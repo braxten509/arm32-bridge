@@ -25,7 +25,7 @@ use super::{
     is_common_mode, mode_name, running, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET,
     TRACKING_MODE,
 };
-use crate::apple::core_data::core_foundation::{tell_observers, Activity};
+use crate::apple::core_data::core_foundation::{tell_before_waiting, tell_observers, Activity};
 use crate::apple::core_data::{changes, collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -537,11 +537,13 @@ pub(super) fn run_turns(
         tell(turn_mode, Activity::BeforeTimers);
         tell(turn_mode, Activity::BeforeSources);
         // Only a run that never waits has its timers and main-queue blocks here; else they follow the wait.
+        // Core Animation commits layout and display at BeforeWaiting order 2_000_000 (0x1e8480),
+        // so observers below it run before layout/display and higher ones (e.g. winit's CFIndex::MAX) after.
         if never_waits {
             handled |= run_woken(run_loop, turn_mode, main, Part::Everything, once);
         } else {
             handled |= run_queued(run_loop, turn_mode, main, Part::Sources, once);
-            tell(turn_mode, Activity::BeforeWaiting);
+            main_work(main, || tell_before_waiting(turn_mode, false));
         }
         if main {
             // Lay out dirty views and draw marked ones once per turn, matching CA's BeforeWaiting commit.
@@ -549,6 +551,10 @@ pub(super) fn run_turns(
             main_work(main, doors::display_pass);
         }
         if once && handled {
+            // The run ends here, so the observers behind the commit hear of the turn now.
+            if !never_waits {
+                main_work(main, || tell_before_waiting(turn_mode, true));
+            }
             counted::pool_drain(pool);
             if main {
                 main_work(main, counted::dealloc_pending);
@@ -567,6 +573,9 @@ pub(super) fn run_turns(
         #[cfg(feature = "own_tests")]
         if let Some(check) = AT_COMMIT.with(|cell| cell.borrow_mut().take()) {
             check();
+        }
+        if !never_waits {
+            main_work(main, || tell_before_waiting(turn_mode, true));
         }
         // Drain the autorelease pool after commit so autoreleased objects live through rendering.
         counted::pool_drain(pool);

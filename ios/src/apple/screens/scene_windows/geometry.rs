@@ -27,15 +27,20 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// `UISceneErrorCodeGeometryRequestUnsupported` and `…Denied`.
 const UNSUPPORTED: isize = 100;
 const DENIED: isize = 101;
-/// What the phone is told for "stay as you are" and "as the game was started".
+/// What the phone is told besides one way (a `UIInterfaceOrientation`, 1 to 4): "stay as you are", "as the
+/// game was started", and "either side of a shape, as the phone is held".
 const STAY: i32 = 0;
 const AS_STARTED: i32 = -1;
+const EITHER_SIDEWAYS: i32 = 5;
+const EITHER_UPRIGHT: i32 = 6;
 const RECT_KEYS: [&str; 4] = ["frameX", "frameY", "frameWidth", "frameHeight"];
 const PHONE_PREFERENCES: &str = "UIWindowSceneGeometryPreferencesIOS";
 
 static TURN_SCREEN: OnceLock<fn(i32)> = OnceLock::new();
 /// What the phone was last told about which way to face.
 static TOLD: AtomicI32 = AtomicI32::new(AS_STARTED);
+/// The last of those that came of the game's own turning, given back when a held screen is let go.
+static ASKED: AtomicI32 = AtomicI32::new(AS_STARTED);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// The way the phone's screen is held because the game refused its other side; 0 while it is free to turn.
 static HELD: AtomicIsize = AtomicIsize::new(0);
@@ -45,18 +50,54 @@ pub fn set_turn_screen(turn: fn(i32)) {
     let _ = TURN_SCREEN.set(turn);
 }
 
-pub(super) fn tell_screen(orientation: i32) {
-    HELD.store(0, Ordering::Relaxed);
-    TOLD.store(orientation, Ordering::Relaxed);
+fn say(request: i32) {
+    TOLD.store(request, Ordering::Relaxed);
     if let Some(turn) = TURN_SCREEN.get() {
-        turn(orientation);
+        turn(request);
+    }
+}
+
+fn ask_screen(request: i32) {
+    HELD.store(0, Ordering::Relaxed);
+    ASKED.store(request, Ordering::Relaxed);
+    say(request);
+}
+
+/// What to ask of the phone for a game facing `way` that allows the ways in `allowed`: either side of
+/// that shape where it allows both, so that the phone may be held either way round, else that side alone.
+fn request_for(way: isize, allowed: usize) -> i32 {
+    let (sides, either) = match way {
+        3 | 4 => ([3, 4], EITHER_SIDEWAYS),
+        _ => ([1, 2], EITHER_UPRIGHT),
+    };
+    if sides.iter().all(|side| allowed & (1 << side) != 0) {
+        either
+    } else {
+        way as i32
+    }
+}
+
+/// Turns the phone's screen after the game turned itself to `way`.
+pub(super) fn turn_screen_to(way: isize) {
+    ask_screen(request_for(way, turning::allowed()));
+}
+
+/// A screen the game has turned follows what the game allows now.
+fn follow_allowed(way: isize, allowed: usize) {
+    let told = TOLD.load(Ordering::Relaxed);
+    if told == AS_STARTED || HELD.load(Ordering::Relaxed) != 0 || LOCKED.load(Ordering::Relaxed) {
+        return;
+    }
+    let request = request_for(way, allowed);
+    if request != told {
+        ask_screen(request);
     }
 }
 
 /// Has the phone's screen stay facing `way`, as the game refused the other side of it.
 pub(super) fn hold_screen(way: isize) {
-    tell_screen(way as i32);
     HELD.store(way, Ordering::Relaxed);
+    say(way as i32);
 }
 
 /// Lets a screen held facing `way` turn again, and says whether it was held there.
@@ -66,7 +107,7 @@ pub(super) fn release_screen(way: isize) -> bool {
             .compare_exchange(way, 0, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok();
     if released {
-        tell_screen(AS_STARTED);
+        say(ASKED.load(Ordering::Relaxed));
     }
     released
 }
@@ -242,7 +283,9 @@ extern "C" fn update_supported(_this: Id, _: Sel) {
 /// screen appears.
 pub(in crate::apple::screens) fn face_an_allowed_way() {
     let allowed = turning::allowed();
-    if allowed & (1 << turning::current()) != 0 {
+    let current = turning::current();
+    if allowed & (1 << current) != 0 {
+        follow_allowed(current, allowed);
         return;
     }
     if let Some(orientation) = turning::pick(allowed) {

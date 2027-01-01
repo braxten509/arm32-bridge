@@ -176,7 +176,7 @@ pub(super) fn post_event(stream: Id, target_loop: Id, event: usize) {
     counted::keep(stream);
     let block = Box::into_raw(Box::new(StreamEventBlock {
         header: BlockHeader {
-            isa: 0,
+            isa: crate::apple_system::mach::global_block_class(),
             flags: GLOBAL_BLOCK_FLAG,
             reserved: 0,
             invoke: invoke_stream_event as usize,

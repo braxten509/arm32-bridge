@@ -290,7 +290,7 @@ fn position(class: Id, after: usize) -> usize {
     const GLOBAL_BLOCK_FLAG: i32 = 1 << 28;
     leak(Position {
         header: BlockHeader {
-            isa: 0,
+            isa: crate::apple_system::mach::global_block_class(),
             flags: GLOBAL_BLOCK_FLAG,
             reserved: 0,
             invoke: place_beside as usize,

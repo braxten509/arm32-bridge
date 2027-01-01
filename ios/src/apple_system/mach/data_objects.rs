@@ -294,7 +294,7 @@ fn unmap_destructor() -> usize {
 fn marker_block(invoke: extern "C" fn(usize)) -> usize {
     static DESCRIPTOR: [usize; 4] = [0, std::mem::size_of::<BlockHeader>(), 0, 0];
     leak(BlockHeader {
-        isa: 0,
+        isa: super::blocks::global_block_class(),
         flags: BLOCK_IS_GLOBAL,
         reserved: 0,
         invoke: invoke as usize,

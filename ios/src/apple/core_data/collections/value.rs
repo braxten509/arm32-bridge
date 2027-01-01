@@ -107,9 +107,17 @@ pub(super) fn register_methods(value_class: Class) {
             ("valueWithCGPoint:", value_with_point as usize),
             ("valueWithCGSize:", value_with_size as usize),
             ("valueWithCGRect:", value_with_rect as usize),
+            ("valueWithPoint:", value_with_point as usize),
+            ("valueWithSize:", value_with_size as usize),
+            ("valueWithRect:", value_with_rect as usize),
             ("valueWithCGAffineTransform:", value_with_transform as usize),
             ("valueWithCATransform3D:", value_with_transform_3d as usize),
             ("valueWithUIEdgeInsets:", value_with_edge_insets as usize),
+            ("valueWithEdgeInsets:", value_with_edge_insets as usize),
+            (
+                "valueWithDirectionalEdgeInsets:",
+                value_with_directional_edge_insets as usize,
+            ),
             ("valueWithUIOffset:", value_with_offset as usize),
             ("valueWithCMTime:", value_with_time as usize),
             ("valueWithCMTimeRange:", value_with_time_range as usize),
@@ -133,9 +141,14 @@ pub(super) fn register_methods(value_class: Class) {
             ("CGPointValue", value_point as usize),
             ("CGSizeValue", value_size as usize),
             ("CGRectValue", value_rect as usize),
+            ("pointValue", value_point as usize),
+            ("sizeValue", value_size as usize),
+            ("rectValue", value_rect as usize),
             ("CGAffineTransformValue", value_transform as usize),
             ("CATransform3DValue", value_transform_3d as usize),
             ("UIEdgeInsetsValue", value_edge_insets as usize),
+            ("edgeInsetsValue", value_edge_insets as usize),
+            ("directionalEdgeInsetsValue", value_edge_insets as usize),
             ("UIOffsetValue", value_double_pair as usize),
             ("CMTimeValue", value_time as usize),
             ("CMTimeRangeValue", value_time_range as usize),
@@ -152,6 +165,10 @@ pub(super) fn register_methods(value_class: Class) {
             ("initWithCoder:", value_init_with_coder as usize),
         ],
     );
+}
+
+pub(super) fn get_value_imp() -> usize {
+    value_get as usize
 }
 
 fn value_kind(object: Id) -> usize {
@@ -202,6 +219,10 @@ extern "C" fn value_with_transform_3d(class: Class, _: Sel, value: Transform3D) 
 
 extern "C" fn value_with_edge_insets(class: Class, _: Sel, value: EdgeInsets) -> Id {
     value_with_bytes(class, EDGE_INSETS_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_directional_edge_insets(class: Class, _: Sel, value: EdgeInsets) -> Id {
+    value_with_bytes(class, DIRECTIONAL_TYPE, bytes_of(&value))
 }
 
 extern "C" fn value_with_offset(class: Class, _: Sel, value: DoublePair) -> Id {

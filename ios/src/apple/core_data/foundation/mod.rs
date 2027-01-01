@@ -96,6 +96,8 @@ const SELF_NAMED_CONSTANTS: &[&str] = &[
     "NSMetadataQueryUbiquitousDocumentsScope",
     "NSMetadataQueryUbiquitousDataScope",
     "NSURLUbiquitousItemIsDownloadedKey",
+    "NSURLUbiquitousItemIsSyncPausedKey",
+    "NSURLUbiquitousItemSupportedSyncControlsKey",
 ];
 
 const MAPPED_CONSTANTS: &[(&str, &str)] = &[

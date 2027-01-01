@@ -13,6 +13,7 @@ mod descriptors;
 mod file_tree;
 pub mod folders;
 mod limits;
+mod shared_memory;
 mod streams;
 mod terminals;
 mod tree_reader;
@@ -30,6 +31,7 @@ pub(super) fn register(registry: &mut Registry) {
     file_tree::register(registry);
     folders::register(registry);
     limits::register(registry);
+    shared_memory::register(registry);
     streams::register(registry);
     terminals::register(registry);
     tree_reader::register(registry);

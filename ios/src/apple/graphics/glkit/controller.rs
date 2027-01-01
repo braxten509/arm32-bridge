@@ -182,11 +182,12 @@ extern "C" fn set_paused(this: Id, _: Sel, value: bool) {
     if paused(this, 0) == value {
         return;
     }
+    // Record the new state before notifying the delegate so a re-entrant `setPaused:` call does not loop.
+    property_set(this, PAUSED, value as u64);
     let delegate = delegate(this, 0);
     if delegate != 0 && runtime::responds(delegate, "glkViewController:willPause:") {
         runtime::send(delegate, "glkViewController:willPause:", &[this, value as usize]);
     }
-    property_set(this, PAUSED, value as u64);
     let link = property_get(this, LINK).unwrap_or(0) as Id;
     if link != 0 {
         runtime::send(link, "setPaused:", &[value as usize]);

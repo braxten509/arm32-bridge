@@ -48,6 +48,8 @@ const ENDING: &[&str] = &[
     "AVCapturePhotoSettings",
     "AVCaptureResolvedPhotoSettings",
     "AVCapturePhoto",
+    "AVMetadataObject",
+    "AVMetadataFaceObject",
     "AVMetadataMachineReadableCodeObject",
     "AVCaptureAudioDataOutput",
     "AVCaptureAudioChannel",
@@ -55,8 +57,19 @@ const ENDING: &[&str] = &[
 
 /// Gives the capture classes the phone's cameras, if it has some.
 pub fn register() {
-    // The film output's defaults and its refusal to start unconnected are the same on every phone.
+    // The film output's defaults, connection class, and metadata classes exist on every host.
     movie_output::register();
+    session::register_connection_classes();
+    codes::register_metadata_classes();
+    for name in [
+        "AVCaptureInputPort",
+        "AVCaptureConnection",
+        "AVMetadataObject",
+        "AVMetadataFaceObject",
+        "AVMetadataMachineReadableCodeObject",
+    ] {
+        sweeper::sweep_releasing_class(runtime::class_named(name), |_| {});
+    }
     if !cameras::cameras().is_empty() || microphone::present() {
         devices::register();
         sound_output::register();

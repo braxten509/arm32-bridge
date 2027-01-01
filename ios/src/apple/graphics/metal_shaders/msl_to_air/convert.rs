@@ -514,6 +514,16 @@ impl Lowerer<'_> {
                 Ok(self.gather(kind, &parts))
             }
             Type::Struct(fields) => {
+                if braced && items.len_is_one() {
+                    if let Some(&only) = items.peek() {
+                        if !matches!(only, E::InitializerList(_) | E::NamedInitializer { .. }) {
+                            if let Some(value) = self.whole(only, kind)? {
+                                items.next();
+                                return Ok(value);
+                            }
+                        }
+                    }
+                }
                 let fields = fields.clone();
                 if let Some(E::NamedInitializer { .. }) = items.peek() {
                     let mut parts: Vec<Option<usize>> = vec![None; fields.fields.len()];

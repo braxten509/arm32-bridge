@@ -8,6 +8,7 @@
 //! Main parts, in order: `register`, passwords, then single-app mode and the like.
 
 use super::extras;
+use crate::apple::core_data::collections;
 use crate::apple::shared::done_blocks;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::call_block;
@@ -28,7 +29,9 @@ pub fn register(registry: &mut Registry) {
         "SecRequestSharedWebCredential": no_saved_password, "SecAddSharedWebCredential": password_not_saved,
         "UIAccessibilityRequestGuidedAccessSession": no_single_app_mode,
         "UIGuidedAccessConfigureAccessibilityFeatures": no_feature_change, "PKPayLaterValidateAmount": no_paying_later,
-        "MACaptionAppearanceExecuteBlockForProfileID": run_with_profile, "AXOpenSettingsFeature": no_settings_page,
+        "MACaptionAppearanceExecuteBlockForProfileID": run_with_profile,
+        "MACaptionAppearanceCopyPreferredCaptioningMediaCharacteristics": preferred_caption_characteristics,
+        "AXOpenSettingsFeature": no_settings_page,
     );
 }
 
@@ -65,6 +68,11 @@ unsafe extern "C" fn run_with_profile(_profile: Id, block: usize) {
     if block != 0 {
         call_block(block);
     }
+}
+
+/// Returns a retained empty array when no forced captioning media characteristics are enabled in settings.
+extern "C" fn preferred_caption_characteristics(_domain: isize) -> Id {
+    collections::array_from(&[])
 }
 
 extern "C" fn no_settings_page(_feature: isize, block: usize) {

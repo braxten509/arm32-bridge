@@ -244,8 +244,7 @@ impl CompiledComputePipeline {
             "gl_NumWorkGroups",
             ASKED_GROUP,
         ];
-        let sees_groups =
-            without_grid.contains("shared uint") || marks.iter().any(|mark| has_name(&without_grid, mark));
+        let sees_groups = without_grid.contains("shared ") || marks.iter().any(|mark| has_name(&without_grid, mark));
         let mut pipeline = Self {
             limits,
             blocks: Arc::new(blocks),

@@ -119,21 +119,38 @@ pub fn load_images(files: &[&Loaded]) -> Result<(), String> {
                 std::ptr::write_unaligned(cell as *mut usize, selector);
             }
         }
-        // Protocols: the first one of a name is the one every file uses.
+        // Protocols: set `isa` to the Objective-C `Protocol` class and unify duplicates by name.
+        let protocol_class = runtime.by_name.get("Protocol").copied().unwrap_or(0);
         for cell in section_words(file, DATA_SEGMENTS, "__objc_protolist") {
             unsafe {
                 let protocol = read::<usize>(cell);
+                if protocol == 0 {
+                    continue;
+                }
+                if protocol_class != 0 && read::<usize>(protocol) == 0 {
+                    std::ptr::write_unaligned(protocol as *mut usize, protocol_class);
+                }
                 let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
                 runtime.protocols.entry(name).or_insert(protocol);
             }
         }
-        if file.number != 0 {
-            for cell in section_words(file, DATA_SEGMENTS, "__objc_protorefs") {
-                unsafe {
-                    let name = cstr(read::<usize>(read::<usize>(cell) + PROTOCOL_NAME_OFFSET));
-                    if let Some(&protocol) = runtime.protocols.get(&name) {
-                        std::ptr::write_unaligned(cell as *mut usize, protocol);
+        for cell in section_words(file, DATA_SEGMENTS, "__objc_protorefs") {
+            unsafe {
+                let protocol = read::<usize>(cell);
+                if protocol == 0 {
+                    continue;
+                }
+                let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
+                if let Some(&canonical) = runtime.protocols.get(&name) {
+                    if protocol_class != 0 && read::<usize>(canonical) == 0 {
+                        std::ptr::write_unaligned(canonical as *mut usize, protocol_class);
                     }
+                    std::ptr::write_unaligned(cell as *mut usize, canonical);
+                } else {
+                    if protocol_class != 0 && read::<usize>(protocol) == 0 {
+                        std::ptr::write_unaligned(protocol as *mut usize, protocol_class);
+                    }
+                    runtime.protocols.insert(name, protocol);
                 }
             }
         }

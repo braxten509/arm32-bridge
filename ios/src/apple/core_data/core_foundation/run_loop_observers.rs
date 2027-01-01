@@ -11,7 +11,7 @@
 //! `tell_observers`, and the `CFRunLoopObserver*` C entry points.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::run_loop_control::loop_extras;
@@ -23,6 +23,10 @@ use crate::loader::symbols::Registry;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const COMMON_MODES_NAME: &str = "kCFRunLoopCommonModes";
+/// Core Animation commits layout and display as a `BeforeWaiting` observer at order `0x1e8480`.
+const CORE_ANIMATION_COMMIT_ORDER: isize = 2_000_000;
+/// Stack-buffered observer capacity so turns with few observers make zero heap allocations.
+const INLINE_OBSERVERS: usize = 8;
 
 /// The points of a run loop's turn, with the bits of `CFRunLoopActivity`.
 #[derive(Clone, Copy)]
@@ -60,8 +64,12 @@ struct ObserverState {
 
 static OBSERVER_CLASS: OnceLock<Class> = OnceLock::new();
 static OBSERVER_TYPE_ID: OnceLock<usize> = OnceLock::new();
-/// Set once any loop has an observer; until then a turn has nothing to look up.
-static ANY_ADDED: AtomicBool = AtomicBool::new(false);
+/// Bitmask of `CFRunLoopActivity` values that at least one added observer has ever requested.
+static OBSERVED_ACTIVITIES: AtomicUsize = AtomicUsize::new(0);
+/// Whether any added `BeforeWaiting` observer has `order < CORE_ANIMATION_COMMIT_ORDER`.
+static BEFORE_WAITING_EARLY: AtomicBool = AtomicBool::new(false);
+/// Whether any added `BeforeWaiting` observer has `order >= CORE_ANIMATION_COMMIT_ORDER`.
+static BEFORE_WAITING_LATE: AtomicBool = AtomicBool::new(false);
 
 fn observers() -> &'static Mutex<HashMap<Id, ObserverState>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, ObserverState>>> = OnceLock::new();
@@ -91,52 +99,157 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFRunLoopObserverIsValid", cf_run_loop_observer_is_valid as usize);
 }
 
-/// Remembers that a loop has an observer now.
-pub(super) fn note_added() {
-    ANY_ADDED.store(true, Ordering::Relaxed);
-}
-
 /// Runs `change` if `observer` is still valid, with no invalidation able to come in between.
-/// The observers' table is locked before the loops' table wherever both are needed.
-pub(super) fn while_valid(observer: Id, change: impl FnOnce()) {
+///
+/// When `change` returns `true` (an observer was newly attached), records its activity bits so
+/// hot run-loop turns skip locking and allocation whenever no matching observer exists. The
+/// observers' table is locked before the loops' table wherever both are needed.
+pub(super) fn while_valid_add(observer: Id, change: impl FnOnce() -> bool) {
     let table = observers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if table.get(&observer).is_some_and(|state| state.valid) {
-        change();
+    let Some(state) = table.get(&observer).filter(|state| state.valid) else {
+        return;
+    };
+    if change() {
+        OBSERVED_ACTIVITIES.fetch_or(state.activities, Ordering::Relaxed);
+        if state.activities & Activity::BeforeWaiting as usize != 0 {
+            if state.order < CORE_ANIMATION_COMMIT_ORDER {
+                BEFORE_WAITING_EARLY.store(true, Ordering::Relaxed);
+            } else {
+                BEFORE_WAITING_LATE.store(true, Ordering::Relaxed);
+            }
+        }
     }
 }
 
 /// Calls the current loop's observers that wait for `activity` in `mode`, lowest order first.
 pub(in crate::apple::core_data) fn tell_observers(mode: &str, activity: Activity) {
-    if !ANY_ADDED.load(Ordering::Relaxed) {
+    if OBSERVED_ACTIVITIES.load(Ordering::Relaxed) & activity as usize == 0 {
         return;
     }
+    tell_matching(mode, activity, |_| true);
+}
+
+/// Calls `BeforeWaiting` observers ordered before (`after_commit == false`) or at/after
+/// (`after_commit == true`) Core Animation's commit order (`2_000_000`).
+pub(in crate::apple::core_data) fn tell_before_waiting(mode: &str, after_commit: bool) {
+    let present = if after_commit {
+        BEFORE_WAITING_LATE.load(Ordering::Relaxed)
+    } else {
+        BEFORE_WAITING_EARLY.load(Ordering::Relaxed)
+    };
+    if !present {
+        return;
+    }
+    tell_matching(mode, Activity::BeforeWaiting, |order| {
+        if after_commit {
+            order >= CORE_ANIMATION_COMMIT_ORDER
+        } else {
+            order < CORE_ANIMATION_COMMIT_ORDER
+        }
+    });
+}
+
+/// Stack-backed small list so turns with up to `INLINE_OBSERVERS` entries never allocate.
+struct SmallList<T: Copy> {
+    inline: [T; INLINE_OBSERVERS],
+    count: usize,
+    overflow: Vec<T>,
+}
+
+impl<T: Copy> SmallList<T> {
+    fn new(zero: T) -> Self {
+        Self {
+            inline: [zero; INLINE_OBSERVERS],
+            count: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, value: T) {
+        if !self.overflow.is_empty() {
+            self.overflow.push(value);
+        } else if self.count < INLINE_OBSERVERS {
+            self.inline[self.count] = value;
+            self.count += 1;
+        } else {
+            self.overflow.reserve(INLINE_OBSERVERS * 2);
+            self.overflow.extend_from_slice(&self.inline);
+            self.overflow.push(value);
+        }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        if self.overflow.is_empty() {
+            &self.inline[..self.count]
+        } else {
+            &self.overflow
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        if self.overflow.is_empty() {
+            &mut self.inline[..self.count]
+        } else {
+            &mut self.overflow
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0 && self.overflow.is_empty()
+    }
+}
+
+fn tell_matching(mode: &str, activity: Activity, accept: impl Fn(isize) -> bool) {
     let run_loop = current_run_loop();
-    let listed: Vec<Id> = loop_extras()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&run_loop)
-        .into_iter()
-        .flat_map(|entry| &entry.observers)
-        .filter(|(added, _)| *added == mode || (*added == COMMON_MODES_NAME && is_loop_common_mode(run_loop, mode)))
-        .flat_map(|(_, list)| list.iter().copied())
-        .collect();
+    let mut listed = SmallList::new(0usize);
+    {
+        let extras = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = extras.get(&run_loop) {
+            for (added, list) in &entry.observers {
+                if added == mode || (added == COMMON_MODES_NAME && is_loop_common_mode(run_loop, mode)) {
+                    for &observer in list {
+                        listed.push(observer);
+                    }
+                }
+            }
+        }
+    }
     if listed.is_empty() {
         return;
     }
-    let mut due: Vec<(isize, Id)> = {
+    let mut due = SmallList::new((0isize, 0usize));
+    {
         let table = observers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let wants = |state: &ObserverState| state.valid && state.activities & activity as usize != 0;
-        listed
-            .into_iter()
-            .filter_map(|observer| Some((table.get(&observer).filter(|state| wants(state))?.order, observer)))
-            .collect()
+        for &observer in listed.as_slice() {
+            if let Some(state) = table.get(&observer) {
+                if state.valid && state.activities & activity as usize != 0 && accept(state.order) {
+                    due.push((state.order, observer));
+                }
+            }
+        }
+    }
+    if due.is_empty() {
+        return;
+    }
+    let slice = due.as_mut_slice();
+    let count = if slice.len() > 1 {
+        slice.sort_by_key(|&(order, _)| order);
+        let mut unique = 1;
+        for index in 1..slice.len() {
+            if slice[index] != slice[unique - 1] {
+                slice[unique] = slice[index];
+                unique += 1;
+            }
+        }
+        unique
+    } else {
+        slice.len()
     };
-    due.sort_by_key(|&(order, _)| order);
-    due.dedup();
-    for &(_, observer) in &due {
+    let entries = &due.as_slice()[..count];
+    for &(_, observer) in entries {
         counted::retain(observer);
     }
-    for (_, observer) in due {
+    for &(_, observer) in entries {
         call_out(observer, activity);
         counted::release(observer);
     }

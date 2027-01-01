@@ -235,6 +235,21 @@ pub(super) extern "C" fn device_new_compute_pipeline_function_options_async(
     spawn_compute_pipeline_async(this, function, 0, Some(options), completion);
 }
 
+/// Implements `newComputePipelineStateWithDescriptor:completionHandler:` on a background worker.
+pub(super) extern "C" fn device_new_compute_pipeline_descriptor_simple_async(
+    this: Id,
+    _selector: Sel,
+    descriptor: Id,
+    completion: usize,
+) {
+    let function = if descriptor != 0 {
+        runtime::send(descriptor, "computeFunction", &[])
+    } else {
+        0
+    };
+    spawn_compute_pipeline_async(this, function, descriptor, None, completion);
+}
+
 /// Implements `newComputePipelineStateWithDescriptor:options:completionHandler:` on a worker.
 pub(super) extern "C" fn device_new_compute_pipeline_descriptor_async(
     this: Id,

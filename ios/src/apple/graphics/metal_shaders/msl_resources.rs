@@ -13,12 +13,14 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use super::air_values::literal_of_bytes;
+use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{identifier, stage_prefix, Scalar, Shape, StructShape};
 use super::glsl_textures::{compared_name, read_name, VERTEX_IMAGE_UNITS_FROM};
-use super::msl_scope::{EmittedHelper, HandedKey, Term, Translator};
+use super::msl_scope::{BufferUse, EmittedHelper, HandedKey, Term, Translator};
 use super::msl_statements::{is_boolean, ReturnStyle};
-use super::msl_types::{MslAttribute, MslFunction, MslProgram, MslStruct};
-use super::{ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, STORAGE_START};
+use super::msl_types::{MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
+use super::reflection::{reflect_buffer, ReflectedArgument};
+use super::{ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, SHARED_WORDS, STORAGE_START};
 
 /// The most color targets a Metal pass has.
 const COLOR_TARGETS: u32 = 8;
@@ -224,6 +226,19 @@ pub(super) fn declare_resources(
     let mut ubo_binding = 0u32;
     let mut storage_binding = 0u32;
     for buffer in &translator.buffers {
+        if buffer.shared {
+            let name = &buffer.words.name;
+            match buffer.whole {
+                Some(bytes) => {
+                    let words = bytes.div_ceil(4).max(1);
+                    let _ = writeln!(output, "shared uint {name}[{words}];");
+                }
+                None => {
+                    let _ = writeln!(output, "shared uint {name}[{SHARED_WORDS}{}];", buffer.metal_index);
+                }
+            }
+            continue;
+        }
         if buffer.is_argument_buffer && buffer.used_bytes == 0 && !buffer.indexed_at_run_time {
             continue;
         }
@@ -267,6 +282,152 @@ pub(super) fn declare_resources(
         });
     }
     Ok(output)
+}
+
+/// Explicit `[[threadgroup(n)]]` slot attached to a parameter, if any.
+pub(super) fn threadgroup_slot(attributes: &[MslAttribute]) -> Option<u32> {
+    attributes.iter().find_map(|attribute| match attribute {
+        MslAttribute::Threadgroup(slot) => Some(*slot),
+        MslAttribute::Detail("threadgroup", text) => text.parse().ok(),
+        _ => None,
+    })
+}
+
+/// Picks `explicit` when given, otherwise the lowest threadgroup slot not yet taken.
+pub(super) fn next_threadgroup_slot(used: &mut HashSet<u32>, explicit: Option<u32>) -> u32 {
+    if let Some(slot) = explicit {
+        used.insert(slot);
+        return slot;
+    }
+    let mut slot = 0;
+    while used.contains(&slot) {
+        slot += 1;
+    }
+    used.insert(slot);
+    slot
+}
+
+/// Whether `type_name` names a Metal visible or intersection function table.
+pub(super) fn is_function_table(type_name: &str) -> bool {
+    matches!(
+        type_name.trim_start_matches("metal::"),
+        "visible_function_table" | "intersection_function_table"
+    )
+}
+
+/// Whether `shape` ends with a 1-element array, as MSL spells a runtime-sized storage buffer array.
+pub(super) fn has_trailing_runtime_array(shape: &Shape) -> bool {
+    match shape {
+        Shape::Array(_, 1) => true,
+        Shape::Struct(fields) => fields
+            .fields
+            .last()
+            .is_some_and(|(_, field)| has_trailing_runtime_array(field)),
+        _ => false,
+    }
+}
+
+/// Binds a `threadgroup` kernel parameter by reference, array, or pointer.
+pub(super) fn bind_threadgroup(
+    translator: &mut Translator<'_>,
+    prologue: &mut String,
+    reflected_arguments: &mut Vec<ReflectedArgument>,
+    parameter: &MslParameter,
+    slot: u32,
+    aliased: bool,
+) -> Result<(), String> {
+    let declared = translator.unaliased(&parameter.parameter_type).clone();
+    let is_pointer = parameter.parameter_type.is_pointer || declared.is_pointer;
+    let writable = !parameter.is_const;
+    if !is_pointer && !aliased {
+        let shape = translator.resolve(&parameter.parameter_type)?;
+        let glsl_name = format!("{}_shared{}", identifier(&parameter.name), translator.temporaries);
+        translator.temporaries += 1;
+        let _ = writeln!(translator.shared, "shared {};", shape.declare(&glsl_name));
+        reflected_arguments.push(reflect_buffer(
+            parameter.name.clone(),
+            slot,
+            true,
+            writable,
+            Some(&shape),
+            Some(shape.size() as u32),
+            Some(shape.alignment() as u32),
+        ));
+        translator.declare(&parameter.name, Term::variable(glsl_name, shape));
+        return Ok(());
+    }
+    let element = translator.pointed_at(&parameter.parameter_type)?;
+    let (arg_size, arg_alignment) = if is_pointer {
+        (None, None)
+    } else {
+        (Some(element.size() as u32), Some(element.alignment() as u32))
+    };
+    reflected_arguments.push(reflect_buffer(
+        parameter.name.clone(),
+        slot,
+        true,
+        writable,
+        Some(&element),
+        arg_size,
+        arg_alignment,
+    ));
+    let buffer = if let Some(existing) = translator
+        .buffers
+        .iter()
+        .position(|item| item.shared && item.metal_index == slot)
+    {
+        let entry = &mut translator.buffers[existing];
+        entry.writable |= writable;
+        entry.whole = match (entry.whole, is_pointer) {
+            (Some(previous), false) => Some(previous.max(element.size())),
+            _ => None,
+        };
+        existing
+    } else {
+        let index = translator.buffers.len();
+        translator.buffers.push(BufferUse {
+            metal_index: slot,
+            words: Words {
+                name: format!("{}_shared{slot}", stage_prefix(translator.stage)),
+                vectors: false,
+                has_start: false,
+            },
+            writable,
+            is_storage: true,
+            shared: true,
+            used_bytes: 0,
+            indexed_at_run_time: false,
+            whole: (!is_pointer).then(|| element.size()),
+            is_argument_buffer: false,
+        });
+        index
+    };
+    let term = if is_pointer {
+        let offset = if translator.mutated_names.contains(&parameter.name) {
+            let offset_var = translator.temporary();
+            let _ = writeln!(prologue, "    int {offset_var} = 0;");
+            Offset {
+                constant: 0,
+                dynamic: Some(offset_var),
+                strides: Vec::new(),
+            }
+        } else {
+            Offset::default()
+        };
+        Term::Pointer {
+            buffer,
+            offset,
+            element,
+        }
+    } else {
+        Term::Place {
+            buffer,
+            offset: Offset::default(),
+            shape: element,
+        }
+    };
+    translator.declare(&parameter.name, term);
+    Ok(())
 }
 
 pub(super) fn struct_definition<'p>(program: &'p MslProgram, name: &str) -> Result<&'p MslStruct, String> {

@@ -47,8 +47,6 @@ pub(super) fn register() {
             ("ports", input_ports as usize),
         ],
     );
-    let port = define_class("AVCaptureInputPort", "NSObject", 8);
-    methods(port, &[("mediaType", port_type as usize), ("isEnabled", yes as usize)]);
     methods(
         runtime::class_named("AVCaptureSession"),
         &[
@@ -87,11 +85,14 @@ pub(super) fn register() {
             ("connectionWithMediaType:", output_connection as usize),
         ],
     );
-    register_connection();
     sweeper::sweep_releasing_class(define_class(ENDING, "NSObject", 8), session_ended);
 }
 
-fn register_connection() {
+/// Registers `AVCaptureInputPort` and `AVCaptureConnection` unconditionally so apps that reference
+/// these classes resolve cleanly even on hosts without a camera.
+pub(super) fn register_connection_classes() {
+    let port = define_class("AVCaptureInputPort", "NSObject", 8);
+    methods(port, &[("mediaType", port_type as usize), ("isEnabled", yes as usize)]);
     let connection = define_class("AVCaptureConnection", "NSObject", 8);
     methods(
         connection,

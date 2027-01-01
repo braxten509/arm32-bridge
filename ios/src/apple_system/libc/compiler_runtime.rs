@@ -27,6 +27,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__multi3", multiply as usize);
     registry.function("__muloti4", multiply_checked as usize);
     registry.function("__powidf2", power_of_double as usize);
+    registry.function("__powisf2", power_of_float as usize);
     registry.function("__mulsc3", multiply_complex_floats as usize);
     registry.function("__muldc3", multiply_complex as usize);
     registry.function("__divsc3", divide_complex_floats as usize);
@@ -113,6 +114,27 @@ extern "C" fn double_from_signed(value: i128) -> f64 {
 extern "C" fn power_of_double(mut base: f64, mut exponent: i32) -> f64 {
     let reciprocal = exponent < 0;
     let mut result = 1.0;
+    loop {
+        if exponent & 1 != 0 {
+            result *= base;
+        }
+        exponent /= 2;
+        if exponent == 0 {
+            break;
+        }
+        base *= base;
+    }
+    if reciprocal {
+        1.0 / result
+    } else {
+        result
+    }
+}
+
+/// Single-precision `base` to a whole power, in compiler-rt's repeated-squaring order.
+extern "C" fn power_of_float(mut base: f32, mut exponent: i32) -> f32 {
+    let reciprocal = exponent < 0;
+    let mut result = 1.0f32;
     loop {
         if exponent & 1 != 0 {
             result *= base;

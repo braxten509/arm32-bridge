@@ -66,7 +66,7 @@ pub(super) fn dispatch_delivery(delivery: PendingDelivery) {
     } else {
         let mut block = QueuedMotionDelivery {
             header: BlockHeader {
-                isa: 0,
+                isa: crate::apple_system::mach::stack_block_class(),
                 flags: BLOCK_HAS_COPY_DISPOSE,
                 reserved: 0,
                 invoke: run_queued_motion as usize,

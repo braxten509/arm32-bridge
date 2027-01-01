@@ -53,3 +53,4 @@ pub mod test_gate;
 pub mod type_ids;
 pub mod user_check;
 pub mod vector_groups;
+mod weak_references;

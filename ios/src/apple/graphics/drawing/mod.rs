@@ -64,6 +64,7 @@ use crate::loader::symbols::Registry;
 
 pub use box_pictures::{field_box_picture, BoxLook};
 pub use canvas_state::Canvas;
+pub use color_data::from_profile as color_space_from_profile;
 pub(crate) use color_data::pixel_conversion;
 pub(crate) use color_extras::{is_gray_color, is_lab_space};
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
@@ -92,6 +93,7 @@ pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
 pub use image_renderer::layer_picture;
 pub(crate) use named_colors::name_of as space_name_of;
+pub use named_colors::named_space as color_space_named;
 pub use pattern_tiles::{
     color_with_pattern_image, has_pattern, init_with_pattern_image, pattern_sheet, set_ui_color, SheetBox,
 };

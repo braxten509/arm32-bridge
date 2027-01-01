@@ -71,7 +71,10 @@ internal fun announceIosWords(
     view.announceForAccessibility(words)
 }
 
-/** Maps an iOS orientation code (1..4, 0 locked, else launch default) to an Android ActivityInfo constant. */
+/**
+ * Maps the game's screen request to an Android ActivityInfo constant: 1..4 one way, 5 either sideways side and 6
+ * either upright side (both keeping to the phone's rotation lock), 0 locked, else as the game was started.
+ */
 internal fun iosOrientationFor(
     orientation: Int,
     launchOrientation: Int,
@@ -81,6 +84,8 @@ internal fun iosOrientationFor(
         2 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
         3 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         4 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        5 -> ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+        6 -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
         0 -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
         else -> launchOrientation
     }

@@ -4,13 +4,15 @@
 //! protocol checks, and used by `super::loading` and `super::swift_classes` when reading
 //! compiled protocol lists.
 //!
-//! Uses `super::{class_protocols, cstr, lock, read, Class, ClassRec}` and
+//! Uses `super::{class_protocols, cstr, lock, read, Class, ClassRec, Runtime}` and
 //! `crate::apple::shared::object::register_empty_protocol`.
 //!
 //! Main parts, in order: Mach-O protocol layout constants, public protocol lookup and
 //! conformance functions, and compiled protocol-list reading.
 
-use super::{class_protocols, cstr, lock, read, Class, ClassRec};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::{class_protocols, cstr, lock, read, Class, ClassRec, Runtime};
 
 const POINTER_BYTES: usize = 8;
 const LIST_HEADER_BYTES: usize = 8;
@@ -31,10 +33,30 @@ pub fn protocol_or_apples(name: &str) -> usize {
     }
 }
 
+/// Cached address of the Objective-C `Protocol` class so `register_protocol` avoids map lookups.
+static PROTOCOL_CLASS: AtomicUsize = AtomicUsize::new(0);
+
+fn cached_protocol_class(runtime: &Runtime) -> Class {
+    let cached = PROTOCOL_CLASS.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let found = runtime.by_name.get("Protocol").copied().unwrap_or(0);
+    if found != 0 {
+        PROTOCOL_CLASS.store(found, Ordering::Relaxed);
+    }
+    found
+}
+
 /// Makes `protocol` (a protocol_t) known by its name, unless one of that
 /// name is known already; the one kept.
 pub fn register_protocol(name: &str, protocol: usize) -> usize {
-    *lock().protocols.entry(name.to_string()).or_insert(protocol)
+    let mut state = lock();
+    let protocol_class = cached_protocol_class(&state);
+    if protocol != 0 && protocol_class != 0 && unsafe { read::<usize>(protocol) } == 0 {
+        unsafe { std::ptr::write_unaligned(protocol as *mut usize, protocol_class) };
+    }
+    *state.protocols.entry(name.to_string()).or_insert(protocol)
 }
 
 /// Adds protocols to the ones `class` adopts (a protocol already there is not repeated).

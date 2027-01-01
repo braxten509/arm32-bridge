@@ -27,9 +27,9 @@ use super::constants::{
     PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS, PIPELINE_OPTION_REFLECTION_MASK,
 };
 use super::device_async::{
-    device_new_compute_pipeline_descriptor_async, device_new_compute_pipeline_function_async,
-    device_new_compute_pipeline_function_options_async, device_new_library_source_async,
-    device_new_render_pipeline_async, device_new_render_pipeline_options_async,
+    device_new_compute_pipeline_descriptor_async, device_new_compute_pipeline_descriptor_simple_async,
+    device_new_compute_pipeline_function_async, device_new_compute_pipeline_function_options_async,
+    device_new_library_source_async, device_new_render_pipeline_async, device_new_render_pipeline_options_async,
 };
 use super::events::{event_of_handle, make_event, make_shared_event};
 use super::indirect_commands::make_command_list;
@@ -155,6 +155,14 @@ pub(super) fn register(registry: &mut Registry) {
             (
                 "newComputePipelineStateWithFunction:options:completionHandler:",
                 device_new_compute_pipeline_function_options_async as usize,
+            ),
+            (
+                "newComputePipelineStateWithDescriptor:error:",
+                device_new_compute_pipeline_descriptor_simple as usize,
+            ),
+            (
+                "newComputePipelineStateWithDescriptor:completionHandler:",
+                device_new_compute_pipeline_descriptor_simple_async as usize,
             ),
             (
                 "newComputePipelineStateWithDescriptor:options:reflection:error:",
@@ -537,6 +545,15 @@ extern "C" fn device_new_compute_pipeline_function_reflection(
     };
     write_reflection_output(out_reflection, reflection_object);
     pipeline
+}
+
+extern "C" fn device_new_compute_pipeline_descriptor_simple(
+    this: Id,
+    selector: Sel,
+    descriptor: Id,
+    out_error: *mut Id,
+) -> Id {
+    device_new_compute_pipeline_descriptor(this, selector, descriptor, 0, std::ptr::null_mut(), out_error)
 }
 
 extern "C" fn device_new_compute_pipeline_descriptor(

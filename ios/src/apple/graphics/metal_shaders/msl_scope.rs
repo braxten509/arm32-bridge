@@ -137,6 +137,8 @@ pub(crate) struct BufferUse {
     pub(crate) writable: bool,
     /// True when backed by a GLES `std430` storage buffer instead of a `std140` uniform block.
     pub(crate) is_storage: bool,
+    /// True when backed by threadgroup `shared` memory rather than a device/constant buffer.
+    pub(crate) shared: bool,
     pub(crate) used_bytes: u64,
     pub(crate) indexed_at_run_time: bool,
     /// How large it is, when it is a single thing and no list.

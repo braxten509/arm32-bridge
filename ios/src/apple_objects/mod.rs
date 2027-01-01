@@ -114,6 +114,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("objc_terminate", terminate as usize);
     registry.function("objc_getAssociatedObject", get_associated as usize);
     registry.function("objc_setAssociatedObject", set_associated as usize);
+    registry.function("objc_removeAssociatedObjects", remove_associated_entry as usize);
     registry.function("objc_getClass", objc_get_class as usize);
     registry.function("objc_lookUpClass", objc_get_class as usize);
     registry.function("sel_registerName", sel_register_name as usize);
@@ -362,9 +363,22 @@ extern "C-unwind" fn set_associated(object: Id, key: usize, value: Id, policy: u
     }
 }
 
-/// Drops everything associated with an object being destroyed, releasing what was retained.
+/// C entry point for `objc_removeAssociatedObjects`.
+extern "C-unwind" fn remove_associated_entry(object: Id) {
+    if object != 0 {
+        drop_associated(object);
+        counted::end_now();
+    }
+}
+
+/// Lets go of everything tied to an object being destroyed.
 pub(crate) fn remove_associated(object: Id) {
     swift_runtime::forget_executor_queue(object);
+    drop_associated(object);
+}
+
+/// Drops what is associated with an object, releasing what was retained. The object may live on.
+fn drop_associated(object: Id) {
     let own = ASSOCIATED
         .lock()
         .unwrap()

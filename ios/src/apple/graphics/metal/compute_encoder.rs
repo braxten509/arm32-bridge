@@ -83,7 +83,11 @@ pub(super) fn register() {
                 "dispatchThreads:threadsPerThreadgroup:",
                 compute_dispatch_threads as usize,
             ),
-            ("memoryBarrierWithScope:", compute_noop_one as usize),
+            ("memoryBarrierWithScope:", compute_memory_barrier_scope as usize),
+            (
+                "memoryBarrierWithResources:count:",
+                compute_memory_barrier_resources as usize,
+            ),
             ("updateFence:", compute_noop_one as usize),
             ("waitForFence:", compute_noop_one as usize),
             ("insertDebugSignpost:", compute_noop_one as usize),
@@ -340,6 +344,18 @@ extern "C" fn compute_end_encoding(this: Id, _: Sel) {
     let (command_buffer, actions, sync_in, sync_out) = finished;
     super::newer::encoders::ended(this, command_buffer);
     append_recorded_command(command_buffer, RecordedCommand::Compute(actions), sync_in, sync_out);
+}
+
+extern "C" fn compute_memory_barrier_scope(this: Id, _: Sel, scope: usize) {
+    if scope != 0 {
+        push_action(this, ComputeAction::MemoryBarrier);
+    }
+}
+
+extern "C" fn compute_memory_barrier_resources(this: Id, _: Sel, resources: *const Id, count: usize) {
+    if !resources.is_null() && count > 0 {
+        push_action(this, ComputeAction::MemoryBarrier);
+    }
 }
 
 extern "C" fn compute_noop(_this: Id, _: Sel) {}

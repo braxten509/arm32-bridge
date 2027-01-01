@@ -7,11 +7,21 @@ use crate::apple::shared::{game_objects, self_counted};
 
 use super::{Class, Imp, Runtime, Sel};
 
+const COUNTING_SELECTOR_NAMES: [&str; 7] = [
+    "retain",
+    "release",
+    "retainWeakReference",
+    "autorelease",
+    "_tryRetain",
+    "allowsWeakReference",
+    "_isDeallocating",
+];
+
 impl Runtime {
     /// Installs an implementation supplied by a game or a loaded category.
     pub fn add_game_method(&mut self, class: Class, selector: Sel, implementation: Imp) {
         self.add_method(class, selector, implementation);
-        if ["retain", "release", "retainWeakReference", "autorelease"]
+        if COUNTING_SELECTOR_NAMES
             .iter()
             .any(|name| self.selector(name) == Some(selector))
         {
@@ -22,9 +32,10 @@ impl Runtime {
 
     /// Tells `counted` how a class counts references, once it and its parent are recorded.
     pub(super) fn note_counting(&mut self, class: Class) {
-        let [retain, release, retain_weakly, autorelease] =
-            ["retain", "release", "retainWeakReference", "autorelease"].map(|name| self.sel(name));
+        let [retain, release, retain_weakly, autorelease, try_retain, allows_weak, is_deallocating] =
+            COUNTING_SELECTOR_NAMES.map(|name| self.sel(name));
         self_counted::note_selectors(retain, release, retain_weakly, autorelease);
+        self_counted::note_weak_selectors(try_retain, allows_weak, is_deallocating);
         let Some(record) = self.classes.get(&class) else {
             return;
         };
@@ -41,6 +52,9 @@ impl Runtime {
             retain: own(retain),
             release: own(release),
             retain_weakly: own(retain_weakly),
+            try_retain: own(try_retain),
+            allows_weak: own(allows_weak),
+            is_deallocating: own(is_deallocating),
             autorelease: own(autorelease),
         };
         self_counted::note_class(class, record.superclass, methods);

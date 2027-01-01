@@ -55,6 +55,7 @@ pub(super) fn register(registry: &mut Registry) {
     for (name, function) in [
         ("CMClockGetTypeID", clock_type as usize),
         ("CMClockGetHostTimeClock", host_clock as usize),
+        ("CMAudioClockCreate", audio_clock_create as usize),
         ("CMClockGetTime", clock_time as usize),
         ("CMClockMakeHostTimeFromSystemUnits", time_of_units as usize),
         ("CMClockConvertHostTimeToSystemUnits", units_of_time as usize),
@@ -116,6 +117,15 @@ extern "C" fn timebase_type() -> usize {
 extern "C" fn host_clock() -> Id {
     static CLOCK: OnceLock<Id> = OnceLock::new();
     *CLOCK.get_or_init(|| CLOCKS.make(HostClock))
+}
+
+/// Creates a retained audio clock backed by the host clock, as on a device without separate hardware audio drift.
+unsafe extern "C" fn audio_clock_create(_allocator: usize, clock_out: *mut Id) -> i32 {
+    if clock_out.is_null() {
+        return PARAMETER_MISSING;
+    }
+    *clock_out = CLOCKS.make(HostClock);
+    0
 }
 
 fn host_time() -> CmTime {

@@ -27,6 +27,7 @@ pub mod kernel;
 mod legacy_loader;
 mod loaded_images;
 mod loader_facts;
+mod macho_slices;
 mod memory_mapping;
 mod memory_regions;
 mod messages;
@@ -54,8 +55,8 @@ use crate::loader::symbols::Registry;
 
 pub use blocks::BLOCK_HAS_COPY_DISPOSE;
 pub use blocks::{
-    block_copy, block_drop, block_release, block_retain, block_retain_weakly, call_block, BlockHeader,
-    MALLOC_BLOCK_CLASS,
+    block_copy, block_drop, block_is_deallocating, block_release, block_retain, block_retain_weakly, call_block,
+    global_block_class, stack_block_class, BlockHeader, GLOBAL_BLOCK_CLASS, MALLOC_BLOCK_CLASS, STACK_BLOCK_CLASS,
 };
 pub(crate) use channels::{resume_channel, suspend_channel};
 pub use data_objects::nsdata_contents as dispatch_data_contents;
@@ -101,6 +102,7 @@ pub fn register(registry: &mut Registry) {
     dynamic_loader::register(registry);
     loaded_images::register(registry);
     legacy_loader::register(registry);
+    macho_slices::register(registry);
     remaining_calls::register(registry);
     work_groups::register(registry);
     errors::register(registry);

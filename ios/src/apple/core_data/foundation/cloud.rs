@@ -358,7 +358,7 @@ extern "C" fn query_start(this: Id, _: Sel) -> bool {
     counted::keep(this);
     let block = Box::into_raw(Box::new(FinishQueryBlock {
         header: BlockHeader {
-            isa: 0,
+            isa: crate::apple_system::mach::global_block_class(),
             flags: GLOBAL_BLOCK_FLAG,
             reserved: 0,
             invoke: invoke_finish_query as usize,

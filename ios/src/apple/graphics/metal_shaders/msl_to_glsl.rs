@@ -7,7 +7,7 @@
 //! Main parts, in order: `translate_program`, per-entry translation, argument binding, stage
 //! inputs and outputs, and the resource declarations.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::glsl_memory::{Offset, Words};
@@ -17,8 +17,9 @@ use super::glsl_shapes::{
 use super::glsl_textures::CUBE_DIRECTION;
 use super::msl_pointers::collect_mutated_names;
 use super::msl_resources::{
-    declare_outputs, declare_resources, declare_varying, last_color, prepare_globals, select_used_globals,
-    struct_definition, varying_name, PreparedGlobals,
+    bind_threadgroup, declare_outputs, declare_resources, declare_varying, has_trailing_runtime_array,
+    is_function_table, last_color, next_threadgroup_slot, prepare_globals, select_used_globals, struct_definition,
+    threadgroup_slot, varying_name, PreparedGlobals,
 };
 use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
 use super::msl_statements::{is_boolean, Writer};
@@ -40,6 +41,10 @@ struct Interface {
     samplers: u32,
     /// Outputs of a vertex shader, or the fragment inputs that are not blended.
     corner_varyings: Vec<String>,
+    /// Threadgroup slots already reserved or assigned in this entry point.
+    used_threadgroup_slots: HashSet<u32>,
+    /// Number of parameters explicitly referencing each `[[threadgroup(n)]]` slot.
+    shared_slot_counts: HashMap<u32, usize>,
 }
 
 /// Translates all `vertex`, `fragment`, and `kernel` entry points; each result carries its name.
@@ -93,6 +98,12 @@ fn translate_entry_with_storage(
         translator.emitted_helpers = prepared.emitted_helpers.clone();
     }
     let mut interface = Interface::default();
+    for parameter in &entry.parameters {
+        if let Some(slot) = threadgroup_slot(&parameter.attributes) {
+            interface.used_threadgroup_slots.insert(slot);
+            *interface.shared_slot_counts.entry(slot).or_insert(0) += 1;
+        }
+    }
     translator.scopes.push(Default::default());
     for parameter in &entry.parameters {
         bind_parameter(&mut translator, &mut interface, parameter)?;
@@ -111,6 +122,17 @@ fn translate_entry_with_storage(
         returns: &returns,
     };
     translator.statements(&mut writer, &entry.body)?;
+    for buffer in &translator.buffers {
+        if !buffer.is_storage {
+            let used_vectors = buffer.used_bytes.div_ceil(16).max(1);
+            let whole_vectors = buffer.whole.map(|bytes| bytes.div_ceil(16)).unwrap_or(0);
+            let exceeds_ubo = used_vectors > 1024 || (buffer.indexed_at_run_time && whole_vectors > 1024);
+            let dynamic_runtime_buffer = buffer.indexed_at_run_time && buffer.whole.is_none();
+            if exceeds_ubo || dynamic_runtime_buffer {
+                translator.needs_storage.insert(buffer.metal_index);
+            }
+        }
+    }
     if !translator.needs_storage.is_empty() && storage_buffers.is_empty() {
         return translate_entry_with_storage(program, entry, stage, prepared, &translator.needs_storage);
     }
@@ -164,7 +186,12 @@ fn translate_entry_with_storage(
         reflected_arguments: interface.reflected_arguments,
         held: translator.held,
         argument_layouts: translator.argument_layouts,
-        shared_buffers: Vec::new(),
+        shared_buffers: translator
+            .buffers
+            .iter()
+            .filter(|buffer| buffer.shared && buffer.whole.is_none())
+            .map(|buffer| buffer.metal_index)
+            .collect(),
         outputs_depth,
         corner_varyings: interface.corner_varyings,
         constants: program.constants.iter().map(|item| item.constant.clone()).collect(),
@@ -181,11 +208,25 @@ fn bind_parameter(
     let prefix = stage_prefix(stage);
     let attributes = &parameter.attributes;
     let name = &parameter.name;
-    if is_table(&translator.unaliased(&parameter.parameter_type).name) {
+    if is_function_table(&translator.unaliased(&parameter.parameter_type).name) {
         return bind_table(translator, interface, parameter);
     }
     if attributes.contains(&MslAttribute::StageIn) {
         return bind_stage_in(translator, interface, parameter);
+    }
+    let explicit_shared = threadgroup_slot(attributes);
+    if parameter.address_space == AddressSpace::Threadgroup || explicit_shared.is_some() {
+        let slot = next_threadgroup_slot(&mut interface.used_threadgroup_slots, explicit_shared);
+        let aliased =
+            explicit_shared.is_some_and(|index| interface.shared_slot_counts.get(&index).copied().unwrap_or(0) > 1);
+        return bind_threadgroup(
+            translator,
+            &mut interface.prologue,
+            &mut interface.reflected_arguments,
+            parameter,
+            slot,
+            aliased,
+        );
     }
     for attribute in attributes {
         match attribute {
@@ -340,16 +381,31 @@ fn bind_parameter(
             Ok(())
         }
         None if stage == ShaderStage::Fragment => {
-            let mut colors = attributes.iter();
-            let color = colors.find_map(|attribute| match attribute {
+            if let Some(color) = attributes.iter().find_map(|attribute| match attribute {
                 MslAttribute::Color(color) => Some(*color),
                 _ => None,
-            });
-            let color =
-                color.ok_or_else(|| format!("parameter '{name}' has a kind the translator does not support"))?;
-            let last = last_color(&mut interface.declarations, color, &shape);
-            translator.declare(name, Term::value(last, shape));
-            Ok(())
+            }) {
+                let last = last_color(&mut interface.declarations, color, &shape);
+                translator.declare(name, Term::value(last, shape));
+                return Ok(());
+            }
+            if attributes
+                .iter()
+                .any(|attribute| matches!(attribute, MslAttribute::User(_)))
+            {
+                let varying = varying_name(attributes, name);
+                let flat = declare_varying(&mut interface.declarations, "in", attributes, &shape, &varying)?;
+                if flat {
+                    interface.corner_varyings.push(varying.clone());
+                } else if attributes.contains(&MslAttribute::Straight) {
+                    let value = straight_value(&mut interface.declarations, &varying);
+                    translator.declare(name, Term::value(value, shape));
+                    return Ok(());
+                }
+                translator.declare(name, Term::value(varying, shape));
+                return Ok(());
+            }
+            Err(format!("parameter '{name}' has a kind the translator does not support"))
         }
         _ => Err(format!("parameter '{name}' has a kind the translator does not support")),
     }
@@ -399,7 +455,11 @@ fn bind_buffer(
     let is_storage = compute || translator.storage_buffers.contains(&metal_index);
     let element = translator.pointed_at(&parameter.parameter_type)?;
     let buffer = translator.buffers.len();
-    if translator.buffers.iter().any(|item| item.metal_index == metal_index) {
+    if translator
+        .buffers
+        .iter()
+        .any(|item| !item.shared && item.metal_index == metal_index)
+    {
         return Err(format!("buffer index {metal_index} is used twice"));
     }
     let is_pointer = parameter.parameter_type.is_pointer || translator.unaliased(&parameter.parameter_type).is_pointer;
@@ -414,6 +474,7 @@ fn bind_buffer(
         None,
         None,
     ));
+    let runtime_sized = parameter.address_space == AddressSpace::Device && has_trailing_runtime_array(&element);
     translator.buffers.push(BufferUse {
         metal_index,
         words: Words {
@@ -423,9 +484,10 @@ fn bind_buffer(
         },
         writable,
         is_storage,
+        shared: false,
         used_bytes: 0,
         indexed_at_run_time: false,
-        whole: (!is_pointer).then(|| element.size()),
+        whole: (!is_pointer && !runtime_sized).then(|| element.size()),
         is_argument_buffer: false,
     });
     let term = if is_pointer {
@@ -454,13 +516,6 @@ fn bind_buffer(
     };
     translator.declare(&parameter.name, term);
     Ok(())
-}
-
-fn is_table(type_name: &str) -> bool {
-    matches!(
-        type_name.trim_start_matches("metal::"),
-        "visible_function_table" | "intersection_function_table"
-    )
 }
 
 /// A function table is a buffer of function numbers, one for each place.

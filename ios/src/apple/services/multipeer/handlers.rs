@@ -22,7 +22,7 @@ static DESCRIPTOR: [usize; 4] = [0, std::mem::size_of::<Handler>(), 0, 0];
 pub(super) fn make(invoke: usize, number: u64) -> usize {
     let mut block = Handler {
         header: BlockHeader {
-            isa: 0,
+            isa: crate::apple_system::mach::stack_block_class(),
             flags: 0,
             reserved: 0,
             invoke,

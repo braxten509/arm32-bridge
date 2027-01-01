@@ -85,6 +85,8 @@ pub(crate) extern "C" fn dispose(object: Id) -> Id {
         return 0;
     }
     destruct_instance(object);
+    // Keep storage alive until any concurrent weak load outside the weak lock finishes.
+    counted::wait_for_weak_loads(object);
     // The address is free for new objects from here on.
     counted::forget_ending(object);
     game_objects::end_object(object);

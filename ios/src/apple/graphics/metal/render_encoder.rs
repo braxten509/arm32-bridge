@@ -127,6 +127,14 @@ pub(super) fn register() {
             ),
             ("updateFence:afterStages:", encoder_noop_two_usize as usize),
             ("waitForFence:beforeStages:", encoder_noop_two_usize as usize),
+            (
+                "memoryBarrierWithScope:afterStages:beforeStages:",
+                encoder_memory_barrier_scope as usize,
+            ),
+            (
+                "memoryBarrierWithResources:count:afterStages:beforeStages:",
+                encoder_memory_barrier_resources as usize,
+            ),
             ("insertDebugSignpost:", encoder_noop_usize as usize),
             ("pushDebugGroup:", encoder_noop_usize as usize),
             ("popDebugGroup", encoder_noop as usize),
@@ -581,6 +589,25 @@ extern "C" fn encoder_set_visibility(this: Id, _: Sel, mode: usize, offset: usiz
             counting: mode == VISIBILITY_MODE_COUNTING,
         });
     push_action(this, RenderAction::SetVisibility(target));
+}
+
+extern "C" fn encoder_memory_barrier_scope(this: Id, _: Sel, scope: usize, _after: usize, _before: usize) {
+    if scope != 0 {
+        push_action(this, RenderAction::MemoryBarrier);
+    }
+}
+
+extern "C" fn encoder_memory_barrier_resources(
+    this: Id,
+    _: Sel,
+    resources: *const Id,
+    count: usize,
+    _after: usize,
+    _before: usize,
+) {
+    if !resources.is_null() && count > 0 {
+        push_action(this, RenderAction::MemoryBarrier);
+    }
 }
 
 extern "C" fn encoder_noop(_this: Id, _: Sel) {}

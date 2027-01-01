@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::pictures::{self, Picture};
 use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::{self, Bitmap, Space, ALPHA_LAST};
 use crate::apple::shared::held::Kind;
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::Id;
@@ -125,6 +126,10 @@ pub(super) fn register(registry: &mut Registry) {
         ("VTPixelRotationSessionGetTypeID", rotation_type as usize),
         ("VTPixelRotationSessionInvalidate", invalidate as usize),
         ("VTPixelRotationSessionRotateImage", rotate as usize),
+        (
+            "VTCreateCGImageFromCVPixelBuffer",
+            create_cg_image_from_pixel_buffer as usize,
+        ),
     ] {
         registry.function(name, function);
     }
@@ -228,4 +233,29 @@ extern "C" fn rotate(session: Id, source: Id, destination: Id) -> i32 {
     } else {
         PIXEL_TRANSFER_FAILED
     }
+}
+
+/// Converts a `CVPixelBuffer` to a retained `CGImageRef` (`VTCreateCGImageFromCVPixelBuffer`).
+unsafe extern "C" fn create_cg_image_from_pixel_buffer(pixel_buffer: Id, _options: Id, image_out: *mut Id) -> i32 {
+    if image_out.is_null() {
+        return PARAMETER_WRONG;
+    }
+    *image_out = 0;
+    if pixel_buffer == 0 {
+        return PARAMETER_WRONG;
+    }
+    let Some(picture) = pictures::read(pixel_buffer) else {
+        return PIXEL_TRANSFER_FAILED;
+    };
+    let bitmap = Bitmap {
+        width: picture.width,
+        height: picture.height,
+        bits_per_pixel: 32,
+        bytes_per_row: picture.width * 4,
+        info: ALPHA_LAST,
+        space: Space::Rgb,
+        data: picture.rgba,
+    };
+    *image_out = drawing::make_image(bitmap);
+    0
 }

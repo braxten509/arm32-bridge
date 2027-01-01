@@ -20,6 +20,7 @@ pub mod derivation;
 pub mod digest;
 pub mod hash_kind;
 mod keys;
+pub mod legacy_digests;
 mod random_bytes;
 mod streaming_hmac;
 mod wide_digest;
@@ -39,6 +40,7 @@ pub use hash_kind::Hash;
 /// Registers CommonCrypto digest, HMAC, encryption, and key derivation C entry points.
 pub fn register(registry: &mut Registry) {
     digest::register(registry);
+    legacy_digests::register(registry);
     cipher_calls::register(registry);
     derivation::register(registry);
     random_bytes::register(registry);

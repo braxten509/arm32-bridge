@@ -57,6 +57,12 @@ pub(super) fn register() {
             ("setRectOfInterest:", set_area as usize),
         ],
     );
+}
+
+/// Registers `AVMetadataObject`, `AVMetadataFaceObject`, and `AVMetadataMachineReadableCodeObject`.
+///
+/// Called unconditionally so metadata classes resolve even on hosts without a camera.
+pub(super) fn register_metadata_classes() {
     let object = define_class("AVMetadataObject", "NSObject", 8);
     methods(
         object,
@@ -65,6 +71,17 @@ pub(super) fn register() {
             ("bounds", bounds as usize),
             ("time", time as usize),
             ("duration", no_time as usize),
+        ],
+    );
+    let face = define_class("AVMetadataFaceObject", "AVMetadataObject", 8);
+    methods(
+        face,
+        &[
+            ("faceID", face_id as usize),
+            ("hasRollAngle", has_roll_angle as usize),
+            ("rollAngle", roll_angle as usize),
+            ("hasYawAngle", has_yaw_angle as usize),
+            ("yawAngle", yaw_angle as usize),
         ],
     );
     let found = define_class(FOUND, "AVMetadataObject", 8);
@@ -231,6 +248,26 @@ extern "C" fn time(this: Id, _: Sel) -> CmTime {
 
 extern "C" fn no_time(_: Id, _: Sel) -> CmTime {
     CmTime::INVALID
+}
+
+extern "C" fn face_id(this: Id, _: Sel) -> isize {
+    property_get(this, "faceID").unwrap_or(0) as isize
+}
+
+extern "C" fn has_roll_angle(this: Id, _: Sel) -> bool {
+    property_get(this, "hasRollAngle").unwrap_or(0) != 0
+}
+
+extern "C" fn roll_angle(this: Id, _: Sel) -> f64 {
+    property_get(this, "rollAngle").map_or(0.0, f64::from_bits)
+}
+
+extern "C" fn has_yaw_angle(this: Id, _: Sel) -> bool {
+    property_get(this, "hasYawAngle").unwrap_or(0) != 0
+}
+
+extern "C" fn yaw_angle(this: Id, _: Sel) -> f64 {
+    property_get(this, "yawAngle").map_or(0.0, f64::from_bits)
 }
 
 /// Each corner as a dictionary of "X" and "Y", as `CGPointCreateDictionaryRepresentation` writes one.

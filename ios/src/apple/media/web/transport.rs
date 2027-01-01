@@ -295,14 +295,21 @@ pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
 fn perform_live(request: &Request) -> Result<Response, Failure> {
     let spool = std::path::Path::new(&crate::apple::core_data::foundation::home()).join("tmp");
     let _ = std::fs::create_dir_all(&spool);
-    crate::doors::media::perform_live_http(
+    let mut response = crate::doors::media::perform_live_http(
         request,
         super::session_transfer::Limits::legacy(),
         LiveOptions {
             spool_folder: Some(&spool),
             ..LiveOptions::default()
         },
-    )
+    )?;
+    // A big answer comes by way of a file. Everyone who asks here takes it whole, so it is read and the
+    // file removed at once: nothing is left behind, whatever becomes of the page that asked.
+    if let Some(path) = response.blob_path.take() {
+        let copy = super::session_transfer::Download::existing(path);
+        response.body = std::fs::read(copy.path()).map_err(|_| Failure::WriteFile)?;
+    }
+    Ok(response)
 }
 
 #[cfg(not(target_os = "android"))]

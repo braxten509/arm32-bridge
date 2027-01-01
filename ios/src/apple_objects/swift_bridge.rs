@@ -179,6 +179,7 @@ extern "C" fn root_retain(object: Id) -> Id {
 
 extern "C" fn root_release(object: Id) {
     counted::root_release(object);
+    counted::end_now();
 }
 
 extern "C" fn root_release_was_zero(object: Id) -> bool {
@@ -208,23 +209,11 @@ extern "C" fn root_init(object: Id) -> Id {
 }
 
 extern "C" fn root_is_deallocating(object: Id) -> bool {
-    if object == 0 {
-        return false;
-    }
-    counted::is_ending(object) || counted::count(object) == Some(0) || counted::game_count(object) == Some(0)
+    counted::root_is_deallocating(object)
 }
 
 extern "C" fn root_try_retain(object: Id) -> bool {
-    if object == 0 || counted::is_ending(object) {
-        return false;
-    }
-    match counted::try_retain_live(object) {
-        Some(retained) => retained,
-        None => {
-            counted::root_retain(object);
-            true
-        }
-    }
+    counted::root_try_retain(object)
 }
 
 extern "C" fn root_hash(object: Id) -> usize {

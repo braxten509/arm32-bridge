@@ -16,10 +16,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::release_turns;
+use super::weak_references::{clear_weak, weak};
+pub use super::weak_references::{forget_weak_block, load_weak_retained, store_weak, wait_for_weak_loads};
 use crate::apple::shared::game_objects::{self, Release};
 pub use crate::apple::shared::game_objects::{count_game_class, game_count, watch_game_object};
 use crate::apple::shared::{properties, self_counted, sweeper};
@@ -72,12 +74,8 @@ static CLASSES: [AtomicUsize; COUNTED_CLASS_SLOTS] = [const { AtomicUsize::new(0
 static KEEP_HOOK: OnceLock<fn(Id)> = OnceLock::new();
 /// Bridge `-dealloc` callback and readiness check (see `set_dealloc_hook`).
 static DEALLOC_HOOK: Mutex<Option<(DeallocHook, DeallocReady)>> = Mutex::new(None);
-/// Weak-reference slot addresses registered for each counted host object.
-static WEAK: Mutex<Option<HashMap<Id, Vec<usize>>>> = Mutex::new(None);
 /// Objects whose destruction by hand has begun and whose memory is not yet reused.
 static ENDING: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
-/// Whether a block was ever referred to weakly, so that freeing one rarely needs a lock.
-static WEAK_BLOCKS: AtomicBool = AtomicBool::new(false);
 /// How many marks `ENDING` holds, so that nearly every check needs no lock.
 static ENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -159,6 +157,34 @@ pub fn try_retain_live(object: Id) -> Option<bool> {
         return Some(true);
     }
     game_objects::add_holder_if_held(object)
+}
+
+/// `NSObject`'s own `-_isDeallocating` and `_objc_rootIsDeallocating`.
+pub fn root_is_deallocating(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    if self_counted::is_block(object) {
+        return crate::apple_system::mach::block_is_deallocating(object as *mut BlockHeader);
+    }
+    is_ending(object) || count(object) == Some(0) || game_count(object) == Some(0)
+}
+
+/// `NSObject`'s own `-_tryRetain` and `_objc_rootTryRetain`.
+pub fn root_try_retain(object: Id) -> bool {
+    if object == 0 || is_ending(object) {
+        return false;
+    }
+    if self_counted::is_block(object) {
+        return crate::apple_system::mach::block_retain_weakly(object as *mut BlockHeader);
+    }
+    match try_retain_live(object) {
+        Some(retained) => retained,
+        None => {
+            root_retain(object);
+            true
+        }
+    }
 }
 
 /// Returns the current reference count of a tracked host object, if still live.
@@ -306,6 +332,7 @@ pub fn root_release(object: Id) {
         let frees = entry.frees;
         finish(object, Some(entry));
         if frees {
+            wait_for_weak_loads(object);
             crate::apple_objects::runtime::object_finished(object);
             heap::free(object as *mut libc::c_void);
         } else {
@@ -441,89 +468,6 @@ pub fn dealloc_pending() {
     }
 }
 
-/// Implements `objc_storeWeak` / `objc_initWeak`: updates `location` to refer weakly to `object`.
-pub fn store_weak(location: *mut Id, object: Id) -> Id {
-    if location.is_null() {
-        return object;
-    }
-    let mut guard = weak();
-    let object = if is_ending(object) || game_objects::is_remainder(object) {
-        0
-    } else {
-        object
-    };
-    let old = unsafe { std::mem::replace(&mut *location, object) };
-    if old != 0 || object != 0 {
-        let table = guard.get_or_insert_with(HashMap::new);
-        if let Some(list) = table.get_mut(&old) {
-            list.retain(|&slot| slot != location as usize);
-            if list.is_empty() {
-                table.remove(&old);
-            }
-        }
-        if counted_class(object) {
-            if is_tracked(object) {
-                table.entry(object).or_default().push(location as usize);
-            } else {
-                // Already gone: a weak reference to it reads nil, as on Apple.
-                unsafe { *location = 0 };
-                return 0;
-            }
-        } else if game_count(object) == Some(0) {
-            unsafe { *location = 0 };
-            return 0;
-        } else if is_plausible_object(object) {
-            if self_counted::is_block(object) {
-                WEAK_BLOCKS.store(true, Ordering::Release);
-            }
-            // Never counted, but `object_dispose` can still end it.
-            table.entry(object).or_default().push(location as usize);
-        }
-    }
-    object
-}
-
-/// A block's last strong reference is gone: weak ones read nil before its memory is freed.
-pub fn forget_weak_block(block: Id) {
-    if WEAK_BLOCKS.load(Ordering::Acquire) {
-        clear_weak(block);
-    }
-}
-
-/// Implements `objc_loadWeakRetained`: returns the retained object (+1), or nil once freed.
-pub fn load_weak_retained(location: *const Id) -> Id {
-    if location.is_null() {
-        return 0;
-    }
-    // Under the weak lock, so the object cannot be cleared halfway through loading.
-    let guard = weak();
-    let object = unsafe { *location };
-    if object == 0 || is_ending(object) {
-        return 0;
-    }
-    if counted_class(object) {
-        let mut live_guard = live();
-        let Some(entry) = live_guard.as_mut().and_then(|entries| entries.get_mut(&object)) else {
-            return 0;
-        };
-        if entry.count == 0 {
-            return 0;
-        }
-        entry.count += 1;
-        return object;
-    }
-    if let Some(held) = game_objects::add_holder_if_held(object) {
-        return if held { object } else { 0 };
-    }
-    // Swift's own answer takes no locks, and neither does a block's.
-    if let Some(alive) = self_counted::retain_weakly(object) {
-        return if alive { object } else { 0 };
-    }
-    // A game's own `-retain` may use weak references itself. Its objects are never freed.
-    drop(guard);
-    retain(object)
-}
-
 /// Swaps what a strong slot holds: retains `new` before releasing `old`.
 pub fn replace(old: Id, new: Id) {
     if old != new {
@@ -633,7 +577,7 @@ pub(super) fn is_plausible_object(object: Id) -> bool {
 
 /// Checks without locking whether `object` is an instance of a counted host class.
 #[inline]
-fn counted_class(object: Id) -> bool {
+pub(super) fn counted_class(object: Id) -> bool {
     is_plausible_object(object) && has_class(&CLASSES, unsafe { *(object as *const usize) })
 }
 
@@ -726,10 +670,6 @@ fn host_callers() -> String {
     String::new()
 }
 
-fn weak() -> MutexGuard<'static, Option<HashMap<Id, Vec<usize>>>> {
-    WEAK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// What every host object's end shares: weak references go nil, what the game attached to it is let
 /// go, its clean-up runs (if it was counted), and its stored properties are dropped.
 fn finish(object: Id, entry: Option<Entry>) {
@@ -770,18 +710,4 @@ pub(super) fn finish_releasing(object: Id, clean_up: Option<fn(Id)>) {
 
 fn ending() -> MutexGuard<'static, Option<HashSet<Id>>> {
     ENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Zeroes all registered weak references to an object whose last reference just ended.
-fn clear_weak(object: Id) {
-    if let Some(list) = weak().as_mut().and_then(|entries| entries.remove(&object)) {
-        for location in list {
-            let slot = location as *mut Id;
-            unsafe {
-                if *slot == object {
-                    *slot = 0;
-                }
-            }
-        }
-    }
 }
