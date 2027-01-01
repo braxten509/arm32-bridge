@@ -66,6 +66,7 @@ pub(crate) fn store_selection(object: Id, range: Range<usize>) {
         controls::text_selection_made(object, length == 0);
         controls::input_views::text_changed(object);
     }
+    super::composing::refresh_snapshot(object);
 }
 
 /// Clamps untrusted offsets without splitting a UTF-16 surrogate pair.

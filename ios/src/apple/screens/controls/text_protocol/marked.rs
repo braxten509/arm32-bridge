@@ -61,15 +61,32 @@ fn drop_mark(object: Id) {
     }
     property_set(object, START, 0);
     redraw(object);
+    typing::refresh_snapshot(object);
 }
 
 fn finish_marked(this: Id, made: Range<usize>, location: usize, length: usize) {
     let from = made.start + location.min(made.len());
     let to = from.saturating_add(length).min(made.end);
-    typing::store_selection(this, from..to);
     property_set(this, START, made.start as u64 + 1);
     property_set(this, LENGTH, made.len() as u64);
+    typing::store_selection(this, from..to);
     redraw(this);
+    typing::refresh_snapshot(this);
+}
+
+/// Marks an existing UTF-16 subrange as composing text without altering the text or firing delegates.
+pub(crate) fn set_marked_region(object: Id, range: Range<usize>) {
+    let total = units_of(object).len();
+    let start = range.start.min(total);
+    let end = range.end.min(total);
+    if start >= end {
+        drop_mark(object);
+        return;
+    }
+    property_set(object, START, start as u64 + 1);
+    property_set(object, LENGTH, (end - start) as u64);
+    redraw(object);
+    typing::refresh_snapshot(object);
 }
 
 extern "C" fn set_marked(this: Id, _: Sel, text: Id, location: usize, length: usize) {

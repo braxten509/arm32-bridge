@@ -9,9 +9,10 @@
 
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{
-    define_property, property_get, property_set, property_set_copy, property_set_held, property_set_object,
+    self, define_property, property_get, property_set, property_set_copy, property_set_held, property_set_object,
 };
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -22,9 +23,12 @@ const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 pub(super) fn register() {
     let request = define_class("NSURLRequest", "NSObject", 8);
     let mutable = define_class("NSMutableURLRequest", "NSURLRequest", 8);
+    counted::count_class(request);
+    counted::count_class(mutable);
     class_methods(
         request,
         &[
+            ("allocWithZone:", request_alloc_with_zone as usize),
             ("requestWithURL:", request_with_url as usize),
             (
                 "requestWithURL:cachePolicy:timeoutInterval:",
@@ -125,14 +129,23 @@ define_property!(
 );
 define_property!(request_pipelining, request_set_pipelining, "pipelining", bool, false);
 
-extern "C" fn request_with_url(class: Class, _selector: Sel, url: Id) -> Id {
+extern "C" fn request_alloc_with_zone(class: Class, _selector: Sel, _zone: usize) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set_held(object, "url", url);
+    if class == runtime::class_named("NSURLRequest") || class == runtime::class_named("NSMutableURLRequest") {
+        counted::track_and_free(object, properties::forget);
+    }
     object
 }
 
+extern "C" fn request_with_url(class: Class, _selector: Sel, url: Id) -> Id {
+    let object = request_alloc_with_zone(class, 0, 0);
+    property_set_held(object, "url", url);
+    counted::autorelease(object)
+}
+
 extern "C" fn request_with_url_policy(class: Class, selector: Sel, url: Id, policy: usize, timeout: f64) -> Id {
-    request_init_with_url_policy(runtime::alloc_instance(class), selector, url, policy, timeout)
+    let object = request_init_with_url_policy(request_alloc_with_zone(class, 0, 0), selector, url, policy, timeout);
+    counted::autorelease(object)
 }
 
 extern "C" fn request_init_with_url(this: Id, _selector: Sel, url: Id) -> Id {
@@ -152,7 +165,7 @@ extern "C" fn request_set_url(this: Id, _selector: Sel, url: Id) {
 
 /// Copies a request into a separate instance so later mutations do not alter the copy.
 fn copy_request(this: Id, class_name: &str) -> Id {
-    let object = runtime::alloc_instance(runtime::class_named(class_name));
+    let object = request_alloc_with_zone(runtime::class_named(class_name), 0, 0);
     for key in [
         "url",
         "method",

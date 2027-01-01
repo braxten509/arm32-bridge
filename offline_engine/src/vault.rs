@@ -129,6 +129,17 @@ impl Vault {
         response: &Response,
         build_id: &str,
     ) -> Result<VaultEntry, String> {
+        self.store_exchange_with_fingerprint(request, None, response, build_id)
+    }
+
+    /// Like `store_exchange`, using `body_fingerprint` when the sent body was streamed.
+    pub fn store_exchange_with_fingerprint(
+        &mut self,
+        request: &Request,
+        body_fingerprint: Option<String>,
+        response: &Response,
+        build_id: &str,
+    ) -> Result<VaultEntry, String> {
         let body_bytes = response.materialized_body();
         let blob_sha256 = sha256_hex(&body_bytes);
         let blob_size = body_bytes.len() as u64;
@@ -151,7 +162,7 @@ impl Vault {
             normalized_path: request.normalized_path(),
             canonical_query: request.canonical_query(),
             vary_headers,
-            body_fingerprint: request.body_fingerprint(),
+            body_fingerprint: body_fingerprint.or_else(|| request.body_fingerprint()),
             build_id: build_id.to_string(),
             status: response.status,
             headers,

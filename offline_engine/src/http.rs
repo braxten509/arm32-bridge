@@ -400,6 +400,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
+pub use crate::matching::BodyHasher;
+
 /// Guesses a sensible `Content-Type` from a file path extension.
 pub fn guess_content_type(name: &str) -> &'static str {
     match Path::new(name)

@@ -12,16 +12,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use super::redirects::CURRENT_REQUEST;
+use super::session_control::TaskGate;
 use super::session_delivery::{
-    add_task, answer_arrived, cancel, close_when_done, open_tasks, protocol_answered, queue_of, set_queue, with_task,
-    TaskKind, TaskRecord, TASK_STATE_COMPLETED, TASK_STATE_RUNNING, TASK_STATE_SUSPENDED,
+    add_task, cancel, close_when_done, open_tasks, queue_of, resume_suspended, set_queue, suspend, with_task, TaskKind,
+    TaskRecord, TASK_STATE_COMPLETED, TASK_STATE_RUNNING, TASK_STATE_SUSPENDED,
 };
 use super::session_progress::change;
-use super::transport::extract_ns_url_request;
+use super::session_resume::ResumeInfo;
+use super::session_stream::{answer_arrived, protocol_answered};
+use super::session_transfer::CHUNK_BYTES;
+use super::session_upload::UploadSource;
+use super::transport::extract_ns_url_request_parts;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{self, define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, BlockHeader};
 
@@ -114,9 +119,12 @@ pub(super) fn register() {
             ("error", task_error as usize),
         ],
     );
-    let _ = define_class("NSURLSessionDataTask", "NSURLSessionTask", 8);
-    let _ = define_class("NSURLSessionDownloadTask", "NSURLSessionTask", 8);
-    let _ = define_class("NSURLSessionUploadTask", "NSURLSessionDataTask", 8);
+    let data_task = define_class("NSURLSessionDataTask", "NSURLSessionTask", 8);
+    let download_task = define_class("NSURLSessionDownloadTask", "NSURLSessionTask", 8);
+    let upload_task = define_class("NSURLSessionUploadTask", "NSURLSessionDataTask", 8);
+    for class in [task, data_task, download_task, upload_task] {
+        counted::count_class(class);
+    }
 }
 
 define_property!(
@@ -278,26 +286,77 @@ fn add_configured_headers(request: &mut gamebridge_offline::Request, configurati
 }
 
 pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, handler: usize, kind: TaskKind) -> Id {
+    create_task_with(class_name, session, request_object, handler, kind, None, None)
+}
+
+pub(super) fn declared_content_length(request: &gamebridge_offline::Request) -> Option<u64> {
+    request.header("Content-Length")?.trim().parse::<u64>().ok()
+}
+
+pub(super) fn create_task_with(
+    class_name: &str,
+    session: Id,
+    request_object: Id,
+    handler: usize,
+    kind: TaskKind,
+    explicit_upload: Option<UploadSource>,
+    resume_info: Option<ResumeInfo>,
+) -> Id {
     let task_id = runtime::alloc_instance(runtime::class_named(class_name));
+    counted::track_and_free(task_id, properties::forget);
     let copied_handler = if handler == 0 {
         0
     } else {
         block_copy(handler as *mut BlockHeader) as usize
     };
-    let extracted = extract_ns_url_request(request_object);
-    let (url_object, parsed_request) = match extracted {
-        Some((url, mut request)) => {
+    let extracted = extract_ns_url_request_parts(request_object);
+    let (url_object, parsed_request, upload_source) = match extracted {
+        Some((url, mut request, body_stream)) => {
             add_configured_headers(&mut request, configuration_of(session));
-            (url, Some(request))
+            let declared_length = declared_content_length(&request);
+            let upload = match explicit_upload {
+                Some(UploadSource::Stream {
+                    stream,
+                    streamed_request,
+                    declared_length: None,
+                }) => {
+                    request.body.clear();
+                    UploadSource::Stream {
+                        stream,
+                        streamed_request,
+                        declared_length,
+                    }
+                }
+                Some(source) => {
+                    request.body.clear();
+                    source
+                }
+                None if request.body.len() > CHUNK_BYTES => UploadSource::Bytes(std::mem::take(&mut request.body)),
+                None if !request.body.is_empty() => UploadSource::Empty,
+                None => match body_stream {
+                    Some(stream) => {
+                        counted::keep(stream);
+                        UploadSource::Stream {
+                            stream,
+                            streamed_request: false,
+                            declared_length,
+                        }
+                    }
+                    None => UploadSource::Empty,
+                },
+            };
+            (url, Some(request), upload)
         }
-        None => (0, None),
+        None => (0, None, explicit_upload.unwrap_or(UploadSource::Empty)),
+    };
+    let bytes_expected_to_send = if !upload_source.is_empty() {
+        upload_source.known_length().map_or(-1, |length| length as i64)
+    } else {
+        parsed_request.as_ref().map_or(0, |request| request.body.len() as i64)
     };
     let identifier = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
-    // The task may outlive what the game asked it with.
-    for object in [request_object, url_object] {
-        if object != 0 {
-            counted::keep(object);
-        }
+    if url_object != 0 {
+        counted::keep(url_object);
     }
     let config = configuration_of(session);
     let policy = super::session_transfer::Policy::new(
@@ -311,28 +370,141 @@ pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, 
         task_id,
         TaskRecord {
             session,
+            http_key: task_id,
             request_object,
             url_object,
             parsed_request,
+            upload_source,
+            resume_info,
+            gate: TaskGate::new(),
             policy,
             unreported_bytes: 0,
             completion_handler: copied_handler,
+            resume_data_handlers: Vec::new(),
             kind,
             identifier,
             state: TASK_STATE_SUSPENDED,
             started: false,
+            worker_running: false,
+            worker_owns_cancel: false,
+            finishing: false,
+            converted: false,
+            user_suspended: false,
+            waiting_response_choice: false,
             cancelled: false,
             response_object: 0,
             error_object: 0,
             bytes_received: 0,
-            bytes_expected: 0,
+            bytes_expected: -1,
+            bytes_sent: 0,
+            bytes_expected_to_send,
             waiting_body: None,
+            waiting_spool: None,
+            pending_chunks: 0,
             told: false,
             news: VecDeque::new(),
             telling: false,
         },
+        true,
     );
-    task_id
+    counted::autorelease(task_id)
+}
+
+/// Creates a running `NSURLSessionDownloadTask` taking over the body of a converted data task.
+pub(super) fn create_converted_download_task(from_task: Id) -> Option<Id> {
+    let copied = with_task(from_task, |record| {
+        if record.cancelled || record.converted {
+            return None;
+        }
+        Some((
+            record.session,
+            record.http_key,
+            record.request_object,
+            record.url_object,
+            record.gate.clone(),
+            record.policy,
+            record.worker_running,
+            record.response_object,
+            record.bytes_expected,
+            record.bytes_sent,
+            record.bytes_expected_to_send,
+        ))
+    })
+    .flatten()?;
+    let (
+        session,
+        http_key,
+        request_object,
+        url_object,
+        gate,
+        policy,
+        worker_running,
+        response_object,
+        bytes_expected,
+        bytes_sent,
+        bytes_expected_to_send,
+    ) = copied;
+    let task_id = runtime::alloc_instance(runtime::class_named("NSURLSessionDownloadTask"));
+    counted::track_and_free(task_id, properties::forget);
+    let identifier = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+    if url_object != 0 {
+        counted::keep(url_object);
+    }
+    if let Some(current) = property_get(from_task, CURRENT_REQUEST).filter(|&value| value != 0) {
+        property_set_object(task_id, CURRENT_REQUEST, current as Id);
+    }
+    if let Some(description) = property_get(from_task, "taskDescription").filter(|&value| value != 0) {
+        property_set_object(task_id, "taskDescription", description as Id);
+    }
+    if let Some(delegate) = property_get(from_task, "delegate").filter(|&value| value != 0) {
+        property_set_object(task_id, "delegate", delegate as Id);
+    }
+    if response_object != 0 {
+        property_set_object(task_id, "response", response_object);
+    }
+    // Single session reference (refcount = 1 from track_and_free); delegate retains if it keeps it.
+    add_task(
+        task_id,
+        TaskRecord {
+            session,
+            http_key,
+            request_object,
+            url_object,
+            parsed_request: None,
+            upload_source: UploadSource::Empty,
+            resume_info: None,
+            gate,
+            policy,
+            unreported_bytes: 0,
+            completion_handler: 0,
+            resume_data_handlers: Vec::new(),
+            kind: TaskKind::Download,
+            identifier,
+            state: TASK_STATE_RUNNING,
+            started: true,
+            worker_running,
+            worker_owns_cancel: false,
+            finishing: false,
+            converted: false,
+            user_suspended: false,
+            waiting_response_choice: false,
+            cancelled: false,
+            response_object,
+            error_object: 0,
+            bytes_received: 0,
+            bytes_expected,
+            bytes_sent,
+            bytes_expected_to_send,
+            waiting_body: None,
+            waiting_spool: None,
+            pending_chunks: 0,
+            told: false,
+            news: VecDeque::new(),
+            telling: false,
+        },
+        false,
+    );
+    Some(task_id)
 }
 
 extern "C" fn session_data_task_url(this: Id, _selector: Sel, url: Id) -> Id {
@@ -368,32 +540,42 @@ extern "C" fn session_download_task_request_handler(this: Id, _selector: Sel, re
 }
 
 extern "C" fn task_resume(this: Id, _selector: Sel) {
+    let was_started = with_task(this, |record| record.started).unwrap_or(true);
+    if was_started {
+        resume_suspended(this);
+        return;
+    }
     let to_run = change(this, &["state"], |record| {
-        if record.started && record.state == TASK_STATE_SUSPENDED {
-            record.state = TASK_STATE_RUNNING;
-        }
-        if record.started || record.cancelled {
+        if record.started || record.cancelled || record.finishing {
             return None;
         }
         record.started = true;
+        record.user_suspended = false;
         record.state = TASK_STATE_RUNNING;
+        record.gate.resume();
         Some((
             record.request_object,
-            record.parsed_request.clone(),
+            record.parsed_request.take(),
+            std::mem::replace(&mut record.upload_source, UploadSource::Empty),
+            record.resume_info.take(),
+            record.gate.clone(),
             record.kind,
             record.policy,
         ))
     });
-    let Some(Some((request_object, request_to_run, kind, policy))) = to_run else {
+    let Some(Some((request_object, request_to_run, upload_source, resume_info, gate, kind, policy))) = to_run else {
         return;
     };
     super::session_metrics::note_start(this);
 
-    if super::url_protocol::try_start_protocol(
-        this,
-        request_object,
-        Box::new(move |response, body, error| protocol_answered(this, response, body, error)),
-    ) {
+    if resume_info.is_none()
+        && !upload_source.is_streamed()
+        && super::url_protocol::try_start_protocol(
+            this,
+            request_object,
+            Box::new(move |response, body, error| protocol_answered(this, response, body, error)),
+        )
+    {
         return;
     }
 
@@ -402,7 +584,8 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
         return;
     };
 
-    super::session_transfer::start(this, kind, parsed_request, policy);
+    with_task(this, |record| record.worker_running = true);
+    super::session_transfer::start(this, kind, parsed_request, upload_source, resume_info, gate, policy);
 }
 
 extern "C" fn task_cancel(this: Id, _selector: Sel) {
@@ -410,11 +593,7 @@ extern "C" fn task_cancel(this: Id, _selector: Sel) {
 }
 
 extern "C" fn task_suspend(this: Id, _selector: Sel) {
-    change(this, &["state"], |record| {
-        if record.state == TASK_STATE_RUNNING {
-            record.state = TASK_STATE_SUSPENDED;
-        }
-    });
+    suspend(this);
 }
 
 extern "C" fn task_state(this: Id, _selector: Sel) -> usize {
@@ -422,7 +601,8 @@ extern "C" fn task_state(this: Id, _selector: Sel) -> usize {
 }
 
 extern "C" fn task_identifier(this: Id, _selector: Sel) -> usize {
-    with_task(this, |record| record.identifier).unwrap_or(0)
+    with_task(this, |record| record.identifier)
+        .unwrap_or_else(|| property_get(this, "taskIdentifier").unwrap_or(0) as usize)
 }
 
 /// The first request, or the one a redirect led to.
@@ -434,13 +614,15 @@ extern "C" fn task_current_request(this: Id, selector: Sel) -> Id {
 }
 
 extern "C" fn task_request(this: Id, _selector: Sel) -> Id {
-    with_task(this, |record| record.request_object).unwrap_or(0)
+    with_task(this, |record| record.request_object)
+        .unwrap_or_else(|| property_get(this, "originalRequest").unwrap_or(0) as Id)
 }
 
 extern "C" fn task_response(this: Id, _selector: Sel) -> Id {
-    with_task(this, |record| record.response_object).unwrap_or(0)
+    with_task(this, |record| record.response_object)
+        .unwrap_or_else(|| property_get(this, "response").unwrap_or(0) as Id)
 }
 
 extern "C" fn task_error(this: Id, _selector: Sel) -> Id {
-    with_task(this, |record| record.error_object).unwrap_or(0)
+    with_task(this, |record| record.error_object).unwrap_or_else(|| property_get(this, "error").unwrap_or(0) as Id)
 }

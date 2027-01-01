@@ -40,6 +40,14 @@ pub(crate) struct MovedTouch {
     pub(crate) point: Point,
 }
 
+/// A finger that began, ended, or was cancelled inside a single event.
+pub(crate) struct ChangedTouch {
+    pub(crate) view: Id,
+    pub(crate) object: Id,
+    pub(crate) finger: i32,
+    pub(crate) point: Point,
+}
+
 /// What `screens::touch` does with a view's touch once recognizers inspect a change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
@@ -66,12 +74,32 @@ pub fn touch_changed_in(view: Id, active_touch: Id, event: Id, finger: i32, phas
         };
         return touches_moved_in(&[moved], event)[0];
     }
-    on_main(|| decide_touch(view, active_touch, event, finger, phase, point))
+    let changed = ChangedTouch {
+        view,
+        object: active_touch,
+        finger,
+        point,
+    };
+    touches_changed_in(&[changed], event, phase)[0]
+}
+
+/// Feeds several fingers of one non-move event to their recognizers together.
+pub(crate) fn touches_changed_in(changed: &[ChangedTouch], event: Id, phase: Phase) -> Vec<Verdict> {
+    on_main(|| decide_changes(changed, event, phase))
 }
 
 /// Feeds the moves of several fingers at once to their recognizers, and answers for each of them.
 pub(crate) fn touches_moved_in(moved: &[MovedTouch], event: Id) -> Vec<Verdict> {
-    on_main(|| decide_moves(moved, event))
+    let items: Vec<ChangedTouch> = moved
+        .iter()
+        .map(|touch| ChangedTouch {
+            view: 0,
+            object: touch.object,
+            finger: touch.finger,
+            point: touch.point,
+        })
+        .collect();
+    on_main(|| decide_changes(&items, event, Phase::Moved))
 }
 
 /// Fails a multi-tap recognizer whose inter-tap window expired and unblocks dependent waiters.
@@ -151,54 +179,97 @@ pub(super) fn turn_on_or_off(this: Id, selector: Sel, value: u8) {
     }
 }
 
-fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
-    let now = time_of(active_touch);
+fn decide_changes(changed: &[ChangedTouch], event: Id, phase: Phase) -> Vec<Verdict> {
+    let now = changed.iter().map(|touch| time_of(touch.object)).fold(0.0, f64::max);
     if phase == Phase::Began {
-        let list: Vec<Id> = recognizers_for(view)
-            .into_iter()
-            .filter(|&candidate| starts_in_place(candidate, view, point) && may_receive(candidate, active_touch))
-            .collect();
-        if list.is_empty() {
-            return if holding(finger) { Verdict::Hold } else { Verdict::Pass };
+        for touch in changed {
+            let list: Vec<Id> = recognizers_for(touch.view)
+                .into_iter()
+                .filter(|&candidate| {
+                    starts_in_place(candidate, touch.view, touch.point) && may_receive(candidate, touch.object)
+                })
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            for &recognizer in &list {
+                with(recognizer, |record| {
+                    if !record.touch_views.contains(&touch.view) {
+                        record.touch_views.push(touch.view);
+                    }
+                });
+            }
+            FINGERS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(touch.finger, list);
         }
-        for &recognizer in &list {
-            with(recognizer, |record| {
-                if !record.touch_views.contains(&view) {
-                    record.touch_views.push(view);
-                }
-            });
-        }
-        FINGERS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(finger, list);
     }
-    let list = followers_of(finger);
-    if !list.is_empty() && active_touch != 0 {
-        let set = extras::counted_set_from(&[active_touch]);
-        for &recognizer in &list {
-            tell_recognizer_set(recognizer, set, event, phase);
+    let lists: Vec<Vec<Id>> = changed.iter().map(|touch| followers_of(touch.finger)).collect();
+    let mut all: Vec<Id> = Vec::new();
+    for &recognizer in lists.iter().flatten() {
+        if !all.contains(&recognizer) {
+            all.push(recognizer);
         }
+    }
+    let followed = |recognizer: Id| {
+        changed
+            .iter()
+            .zip(&lists)
+            .filter(move |(_, list)| list.contains(&recognizer))
+    };
+    let mut sets: Vec<(Vec<Id>, Id)> = Vec::new();
+    for &recognizer in &all {
+        let touches: Vec<Id> = followed(recognizer).map(|(touch, _)| touch.object).collect();
+        if touches.is_empty() || touches.contains(&0) {
+            continue;
+        }
+        let set = match sets.iter().find(|(members, _)| *members == touches) {
+            Some(&(_, existing)) => existing,
+            None => {
+                let made = extras::counted_set_from(&touches);
+                sets.push((touches, made));
+                made
+            }
+        };
+        tell_recognizer_set(recognizer, set, event, phase);
+    }
+    for (_, set) in sets {
         counted::release(set);
     }
-    let mut took = false;
-    for &recognizer in &list {
+    let mut taken = Vec::new();
+    for &recognizer in &all {
+        let changes: Vec<(i32, Point)> = followed(recognizer)
+            .map(|(touch, _)| (touch.finger, touch.point))
+            .collect();
         let settings = settings_of(recognizer);
-        let change = [(finger, point)];
-        let Some(outcome) = with(recognizer, |record| step(record, &settings, phase, &change, now)) else {
+        let Some(outcome) = with(recognizer, |record| step(record, &settings, phase, &changes, now)) else {
             continue;
         };
-        if let Some(fingers) = act_on(recognizer, outcome, &list, finger) {
-            took = true;
-            touch::take_from_views(fingers.into_iter().filter(|&other| other != finger), event);
+        let list: Vec<Id> = followed(recognizer)
+            .flat_map(|(_, list)| list.iter().copied())
+            .collect();
+        if let Some(fingers) = act_on(recognizer, outcome, &list, changes[0].0) {
+            if phase == Phase::Moved {
+                touch::take_from_views(fingers.iter().copied(), event);
+            } else {
+                let outside = fingers
+                    .iter()
+                    .copied()
+                    .filter(|other| !changed.iter().any(|item| item.finger == *other));
+                touch::take_from_views(outside, event);
+            }
+            taken.extend(fingers);
         }
     }
     if matches!(phase, Phase::Ended | Phase::Cancelled) {
         if let Some(fingers) = FINGERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-            fingers.remove(&finger);
+            for touch in changed {
+                fingers.remove(&touch.finger);
+            }
         }
-        for &recognizer in &list {
+        for &recognizer in &all {
             settle(recognizer);
         }
     }
@@ -206,10 +277,14 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
         let _keep = touch::preserve_event(event);
         resolve();
     }
-    if took {
-        return Verdict::Took;
-    }
-    pass_or_hold(finger, list, phase, now)
+    changed
+        .iter()
+        .zip(lists)
+        .map(|(touch, list)| match taken.contains(&touch.finger) {
+            true => Verdict::Took,
+            false => pass_or_hold(touch.finger, list, phase, now),
+        })
+        .collect()
 }
 
 /// Whether a view hears of its finger now, or once its recognizers have decided.
@@ -236,70 +311,6 @@ fn pass_or_hold(finger: i32, list: Vec<Id>, phase: Phase, now: f64) -> Verdict {
     } else {
         Verdict::Pass
     }
-}
-
-fn decide_moves(moved: &[MovedTouch], event: Id) -> Vec<Verdict> {
-    let lists: Vec<Vec<Id>> = moved.iter().map(|touch| followers_of(touch.finger)).collect();
-    let mut all: Vec<Id> = Vec::new();
-    for &recognizer in lists.iter().flatten() {
-        if !all.contains(&recognizer) {
-            all.push(recognizer);
-        }
-    }
-    let followed = |recognizer: Id| {
-        let pairs = moved.iter().zip(&lists);
-        pairs.filter(move |(_, list)| list.contains(&recognizer))
-    };
-    let mut sets: Vec<(Vec<Id>, Id)> = Vec::new();
-    for &recognizer in &all {
-        let touches: Vec<Id> = followed(recognizer).map(|(touch, _)| touch.object).collect();
-        if touches.contains(&0) {
-            continue;
-        }
-        let set = match sets.iter().find(|(members, _)| *members == touches) {
-            Some(&(_, existing)) => existing,
-            None => {
-                let made = extras::counted_set_from(&touches);
-                sets.push((touches, made));
-                made
-            }
-        };
-        tell_recognizer_set(recognizer, set, event, Phase::Moved);
-    }
-    for (_, set) in sets {
-        counted::release(set);
-    }
-    let now = moved.iter().map(|touch| time_of(touch.object)).fold(0.0, f64::max);
-    let mut taken = Vec::new();
-    for &recognizer in &all {
-        let changes: Vec<(i32, Point)> = followed(recognizer)
-            .map(|(touch, _)| (touch.finger, touch.point))
-            .collect();
-        let settings = settings_of(recognizer);
-        let Some(outcome) = with(recognizer, |record| {
-            step(record, &settings, Phase::Moved, &changes, now)
-        }) else {
-            continue;
-        };
-        let list: Vec<Id> = followed(recognizer)
-            .flat_map(|(_, list)| list.iter().copied())
-            .collect();
-        if let Some(fingers) = act_on(recognizer, outcome, &list, changes[0].0) {
-            touch::take_from_views(fingers.iter().copied(), event);
-            taken.extend(fingers);
-        }
-    }
-    {
-        let _keep = touch::preserve_event(event);
-        resolve();
-    }
-    let pairs = moved.iter().zip(lists);
-    pairs
-        .map(|(touch, list)| match taken.contains(&touch.finger) {
-            true => Verdict::Took,
-            false => pass_or_hold(touch.finger, list, Phase::Moved, now),
-        })
-        .collect()
 }
 
 fn time_of(active_touch: Id) -> f64 {

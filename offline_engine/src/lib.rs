@@ -95,21 +95,35 @@ pub fn global_engine() -> Option<Arc<OfflineEngine>> {
 
 /// Answers `request` via the active global `OfflineEngine` (fast-path returns `None` if not Offline).
 pub fn answer_global(request: &Request) -> Option<Response> {
+    answer_global_with_fingerprint(request, None)
+}
+
+/// Like `answer_global`, passing a precomputed SHA-256 body fingerprint for streamed uploads.
+pub fn answer_global_with_fingerprint(request: &Request, body_fingerprint: Option<&str>) -> Option<Response> {
     if global_mode() != OfflineMode::Offline {
         return None;
     }
-    global_engine()?.answer(request)
+    global_engine()?.answer_with_fingerprint(request, body_fingerprint)
 }
 
 /// Records a live `(request, response)` exchange via the active global `OfflineEngine`.
 pub fn record_global_exchange(request: &Request, response: &Response) -> Result<bool, String> {
+    record_global_exchange_with_fingerprint(request, None, response)
+}
+
+/// Like `record_global_exchange`, storing `body_fingerprint` when the sent body was streamed.
+pub fn record_global_exchange_with_fingerprint(
+    request: &Request,
+    body_fingerprint: Option<String>,
+    response: &Response,
+) -> Result<bool, String> {
     if global_mode() != OfflineMode::Record {
         return Ok(false);
     }
     let Some(engine) = global_engine() else {
         return Ok(false);
     };
-    engine.record_exchange(request, response)
+    engine.record_exchange_with_fingerprint(request, body_fingerprint, response)
 }
 
 /// Records a structured diagnostic event into the active vault's `diagnostics.json`.

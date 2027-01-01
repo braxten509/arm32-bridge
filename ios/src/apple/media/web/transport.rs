@@ -10,17 +10,25 @@
 //! Main parts, in order: request/response Objective-C converters, `execute_http()`,
 //! `fetch_request_object()`, `fetch_url_bytes()`, and non-Android host TCP HTTP helper.
 
+use std::io::Read;
+use std::time::Duration;
+
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
 
-use super::conversation::{converse, converse_asking, follow, Jar};
+use super::conversation::{converse, Jar};
 use super::session_transfer::Failure;
+#[cfg(target_os = "android")]
+use super::session_transfer::LiveOptions;
+use super::session_upload::read_stream_chunk;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 const NOT_CONNECTED_ERROR: isize = -1009;
 const STREAM_PIECE_BYTES: usize = 65536;
+const SYNC_STREAM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Creates the standard `NSURLErrorNotConnectedToInternet` (`-1009`) error object.
 pub(crate) fn offline_error() -> Id {
@@ -49,8 +57,9 @@ pub(crate) fn extract_url_string(url_object: Id) -> Option<String> {
     }
 }
 
-/// Converts an Objective-C `NSURLRequest` into `(url_object, gamebridge_offline::Request)`.
-pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)> {
+/// Converts an Objective-C `NSURLRequest` into `(url_object, Request, optional_body_stream)`
+/// without eagerly draining `HTTPBodyStream`.
+pub(super) fn extract_ns_url_request_parts(request_object: Id) -> Option<(Id, Request, Option<Id>)> {
     if request_object == 0 {
         return None;
     }
@@ -79,13 +88,11 @@ pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)
         }
     }
     let body_object = runtime::send(request_object, "HTTPBody", &[]);
-    // Without a network nothing is sent, and the stream stays unread for whoever else wants it.
-    let body = if body_object == 0 && global_mode() == OfflineMode::Off {
-        Vec::new()
-    } else if body_object == 0 {
-        body_from_stream(runtime::send(request_object, "HTTPBodyStream", &[]))
+    let (body, body_stream) = if body_object != 0 {
+        (data::bytes(body_object), None)
     } else {
-        data::bytes(body_object)
+        let stream = runtime::send(request_object, "HTTPBodyStream", &[]);
+        (Vec::new(), (stream != 0).then_some(stream))
     };
     Some((
         url_object,
@@ -98,26 +105,61 @@ pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)
             headers,
             body,
         },
+        body_stream,
     ))
 }
 
-/// What a request's body stream has ready to give. One still waiting to be filled gives nothing.
+/// Converts an Objective-C `NSURLRequest` into `(url_object, gamebridge_offline::Request)`.
+pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)> {
+    let (url_object, mut request, body_stream) = extract_ns_url_request_parts(request_object)?;
+    // Without a network nothing is sent, and the stream stays unread for whoever else wants it.
+    if request.body.is_empty() && global_mode() != OfflineMode::Off {
+        if let Some(stream) = body_stream {
+            request.body = body_from_stream(stream);
+        }
+    }
+    Some((url_object, request))
+}
+
+/// Reads an `NSInputStream` until end-of-stream or error, waiting across temporary gaps.
 fn body_from_stream(stream: Id) -> Vec<u8> {
     let mut body = Vec::new();
     if stream == 0 {
         return body;
     }
     let mut piece = vec![0u8; STREAM_PIECE_BYTES];
-    runtime::send(stream, "open", &[]);
-    while runtime::send(stream, "hasBytesAvailable", &[]) & 0xFF != 0 {
-        let count = runtime::send(stream, "read:maxLength:", &[piece.as_mut_ptr() as usize, piece.len()]) as isize;
-        if count <= 0 {
-            break;
+    loop {
+        match read_stream_chunk(stream, &mut piece, None, SYNC_STREAM_TIMEOUT, SYNC_STREAM_TIMEOUT) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => body.extend_from_slice(&piece[..count]),
         }
-        body.extend_from_slice(&piece[..count as usize]);
     }
     runtime::send(stream, "close", &[]);
     body
+}
+
+/// Builds an `NSData` (+1 retained) from `response`, streaming from disk if the body was spooled.
+pub(super) fn data_from_response(response: &Response) -> Result<Id, Failure> {
+    if response.blob_path.is_none() || !response.body.is_empty() {
+        return Ok(data::make(&response.unpacked_body()));
+    }
+    let (mut reader, known) =
+        gamebridge_offline::response_reader::response_reader(response).map_err(|_| Failure::Connect)?;
+    let capacity = known.unwrap_or(0).min(usize::MAX as u64) as usize;
+    let output = data::make_mutable(capacity);
+    let mut piece = vec![0u8; STREAM_PIECE_BYTES];
+    loop {
+        match reader.read(&mut piece) {
+            Ok(0) => return Ok(output),
+            Ok(count) => {
+                runtime::send(output, "appendBytes:length:", &[piece.as_ptr() as usize, count]);
+            }
+            Err(_) => {
+                counted::release(output);
+                return Err(Failure::Connect);
+            }
+        }
+    }
 }
 
 /// Builds an `NSHTTPURLResponse` and uncompressed body bytes matching iOS automatic gzip decoding.
@@ -188,25 +230,6 @@ pub(super) fn execute_http_or_why(request: &Request) -> Result<Response, Option<
     }
 }
 
-/// Runs `request` where `goes_on` is asked at every answer that points elsewhere.
-pub(super) fn execute_http_asking(
-    request: &Request,
-    goes_on: impl Fn(&str, &Response, Request) -> Option<Request>,
-) -> Option<Response> {
-    match global_mode() {
-        OfflineMode::Off => None,
-        OfflineMode::Offline => {
-            let ask = |asked: &Request| answer_global(asked).ok_or(Failure::Offline);
-            follow(request, ask, goes_on).ok()
-        }
-        OfflineMode::Record | OfflineMode::Online => {
-            let live = converse_asking(request, Jar::shared(), perform_live, goes_on).ok()?;
-            let _ = record_global_exchange(request, &live);
-            Some(live)
-        }
-    }
-}
-
 /// Fetches an `NSURLRequest` object through the shared offline engine.
 pub(crate) fn fetch_request_object(request_object: Id) -> Option<(Id, Response)> {
     let (url_object, request) = extract_ns_url_request(request_object)?;
@@ -246,7 +269,16 @@ pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
 
 #[cfg(target_os = "android")]
 fn perform_live(request: &Request) -> Result<Response, Failure> {
-    crate::doors::media::perform_live_http(request, super::session_transfer::Limits::legacy(), None, 0)
+    let spool = std::path::Path::new(&crate::apple::core_data::foundation::home()).join("tmp");
+    let _ = std::fs::create_dir_all(&spool);
+    crate::doors::media::perform_live_http(
+        request,
+        super::session_transfer::Limits::legacy(),
+        LiveOptions {
+            spool_folder: Some(&spool),
+            ..LiveOptions::default()
+        },
+    )
 }
 
 #[cfg(not(target_os = "android"))]

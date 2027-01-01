@@ -203,7 +203,7 @@ pub(crate) use tables::{
 };
 pub(crate) use text_drag::selection_made as text_selection_made;
 pub(crate) use text_kit::{replace_typed, selection_changed};
-pub(crate) use text_protocol::{replaces_marked, selection_moved as selection_left_marked};
+pub(crate) use text_protocol::{replaces_marked, selection_moved as selection_left_marked, set_marked_region};
 pub(super) use wheel_picker::pieces as picker_pieces;
 
 /// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.

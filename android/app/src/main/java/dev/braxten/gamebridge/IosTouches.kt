@@ -16,16 +16,21 @@ internal fun forwardIosTouches(
     event: MotionEvent,
     deliver: (Int, Int, Float, Float, Long, DoubleArray?, Boolean) -> Unit,
 ) {
+    val action = event.actionMasked
+    val cancelledUp =
+        (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) &&
+            (event.flags and MotionEvent.FLAG_CANCELED) != 0
     val phase =
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> TOUCH_BEGAN
-            MotionEvent.ACTION_MOVE -> TOUCH_MOVED
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> TOUCH_ENDED
-            MotionEvent.ACTION_CANCEL -> TOUCH_CANCELLED
+        when {
+            cancelledUp -> TOUCH_CANCELLED
+            action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN -> TOUCH_BEGAN
+            action == MotionEvent.ACTION_MOVE -> TOUCH_MOVED
+            action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP -> TOUCH_ENDED
+            action == MotionEvent.ACTION_CANCEL -> TOUCH_CANCELLED
             else -> return
         }
     val fingers =
-        if (phase == TOUCH_MOVED || phase == TOUCH_CANCELLED) {
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_CANCEL) {
             0 until event.pointerCount
         } else {
             event.actionIndex..event.actionIndex

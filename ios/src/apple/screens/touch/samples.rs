@@ -26,18 +26,29 @@ pub(super) struct Move {
     pub(super) history: Vec<Sample>,
 }
 
+/// One finger's non-move change (began, ended, or cancelled) belonging to a single event.
+pub(super) struct Edge {
+    pub(super) finger: i32,
+    pub(super) phase: Phase,
+    pub(super) sample: Sample,
+    pub(super) history: Vec<Sample>,
+}
+
 /// Moves that wait for their turn in the run loop, all fingers' together.
 pub(super) struct Batch(Mutex<Option<Vec<Move>>>);
 
 struct Queue {
-    /// Fingers of one change that is still being told.
+    /// Fingers of one move change that is still being told.
     gathering: Vec<Move>,
+    /// Fingers of one non-move change (such as `ACTION_CANCEL`) that is still being told.
+    edges: Vec<Edge>,
     /// The batch that later moves may still join.
     open: Option<Arc<Batch>>,
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     gathering: Vec::new(),
+    edges: Vec::new(),
     open: None,
 });
 
@@ -46,8 +57,20 @@ fn queue() -> MutexGuard<'static, Queue> {
 }
 
 /// A finger going down or up: what moved before it is told before it.
+#[cfg(feature = "own_tests")]
 pub(super) fn close_batch() {
     queue().open = None;
+}
+
+/// Gathers non-move finger changes belonging to the same Android `MotionEvent` until `is_last`.
+pub(super) fn join_edges(edge: Edge, is_last: bool) -> Option<Vec<Edge>> {
+    let mut queue = queue();
+    queue.open = None;
+    queue.edges.push(edge);
+    if !is_last {
+        return None;
+    }
+    Some(std::mem::take(&mut queue.edges))
 }
 
 /// Puts a finger's move with those that wait. Answers a new batch, which the caller has to queue, once the

@@ -17,20 +17,23 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use gamebridge_offline::global_mode;
 
+use super::redirects::CURRENT_REQUEST;
 use super::session::NEXT_TASK_ID;
+use super::session_control::TaskGate;
 use super::session_metrics;
+use super::session_stream_body::ConvertedBody;
 use super::transport::offline_error;
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{data, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::property_get;
+use crate::apple::shared::properties::{self, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
@@ -42,17 +45,18 @@ const STATE_COMPLETED: usize = 3;
 
 /// `NSURLError` codes.
 pub(super) const CANCELLED: isize = -999;
-const TIMED_OUT: isize = -1001;
+pub(super) const TIMED_OUT: isize = -1001;
 const CANNOT_FIND_HOST: isize = -1003;
 pub(super) const CANNOT_CONNECT: isize = -1004;
-const CONNECTION_LOST: isize = -1005;
+pub(super) const CONNECTION_LOST: isize = -1005;
 pub(super) const NOT_CONNECTED: isize = -1009;
-const SECURE_CONNECTION_FAILED: isize = -1200;
+pub(super) const BODY_STREAM_EXHAUSTED: isize = -1021;
+pub(super) const SECURE_CONNECTION_FAILED: isize = -1200;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One thing the game asked of the connection, done in order.
-enum Operation {
+pub(super) enum Operation {
     Read {
         least: usize,
         most: usize,
@@ -88,6 +92,8 @@ struct StreamTask {
     waiting: Option<Receiver<Operation>>,
     /// A second handle on the socket, so `cancel` can interrupt a blocked read.
     socket: Option<TcpStream>,
+    /// Incoming HTTP body pipe when created via `NSURLSessionResponseBecomeStream`.
+    converted: Option<(Arc<ConvertedBody>, Arc<TaskGate>, Id)>,
 }
 
 static TASKS: Mutex<Option<HashMap<Id, StreamTask>>> = Mutex::new(None);
@@ -102,6 +108,7 @@ pub(super) fn register() {
         ],
     );
     let task = define_class("NSURLSessionStreamTask", "NSURLSessionTask", INSTANCE_SIZE);
+    counted::count_class(task);
     methods(
         task,
         &[
@@ -138,12 +145,16 @@ fn with<R>(this: Id, action: impl FnOnce(&mut StreamTask) -> R) -> Option<R> {
 
 fn create(session: Id, host: String, port: isize) -> Id {
     let task = runtime::alloc_instance(runtime::class_named("NSURLSessionStreamTask"));
+    counted::track_and_free(task, properties::forget);
+    counted::keep(task);
     let (queue, waiting) = channel();
+    let identifier = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+    property_set(task, "taskIdentifier", identifier as u64);
     let made = StreamTask {
         session,
         host,
         port: u16::try_from(port).unwrap_or(0),
-        identifier: NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed),
+        identifier,
         state: STATE_SUSPENDED,
         cancelled: false,
         failure: None,
@@ -154,9 +165,73 @@ fn create(session: Id, host: String, port: isize) -> Id {
         queue: Some(queue),
         waiting: Some(waiting),
         socket: None,
+        converted: None,
     };
     table().get_or_insert_with(HashMap::new).insert(task, made);
+    counted::autorelease(task)
+}
+
+/// Creates a running `NSURLSessionStreamTask` taking over the HTTP body of a converted data task.
+pub(super) fn create_converted_stream_task(session: Id, from_task: Id, gate: Arc<TaskGate>, http_key: Id) -> Id {
+    let task = runtime::alloc_instance(runtime::class_named("NSURLSessionStreamTask"));
+    counted::track_and_free(task, properties::forget);
+    let (queue, waiting) = channel();
+    let identifier = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+    property_set(task, "taskIdentifier", identifier as u64);
+    for key in ["originalRequest", CURRENT_REQUEST, "response", "taskDescription"] {
+        if let Some(value) = property_get(from_task, key).filter(|&value| value != 0) {
+            property_set_object(task, key, value as Id);
+        }
+    }
+    let body = ConvertedBody::new();
+    let made = StreamTask {
+        session,
+        host: String::new(),
+        port: 0,
+        identifier,
+        state: STATE_RUNNING,
+        cancelled: false,
+        failure: None,
+        sent: 0,
+        received: 0,
+        closed_read: false,
+        closed_write: false,
+        queue: Some(queue),
+        waiting: None,
+        socket: None,
+        converted: Some((body.clone(), gate, http_key)),
+    };
+    table().get_or_insert_with(HashMap::new).insert(task, made);
+    let started = std::thread::Builder::new()
+        .name("ios-url-stream".into())
+        .spawn(move || super::session_stream_body::run_converted_loop(task, body, waiting));
+    if started.is_err() {
+        finish(task, Some(CANNOT_CONNECT));
+    }
     task
+}
+
+/// Feeds incoming HTTP response body bytes into a converted `NSURLSessionStreamTask`.
+pub(super) fn push_converted_bytes(task: Id, bytes: Vec<u8>) -> bool {
+    let body = with(task, |stream| {
+        stream.converted.as_ref().map(|(body, _, _)| body.clone())
+    })
+    .flatten();
+    match body {
+        Some(body) => body.push(bytes),
+        None => false,
+    }
+}
+
+/// Marks the end (or failure) of the HTTP response body feeding a converted `NSURLSessionStreamTask`.
+pub(super) fn finish_converted_body(task: Id, outcome: Result<(), isize>) {
+    if let Some(body) = with(task, |stream| {
+        stream.converted.as_ref().map(|(body, _, _)| body.clone())
+    })
+    .flatten()
+    {
+        body.finish(outcome);
+    }
 }
 
 extern "C" fn to_host(session: Id, _: Sel, host: Id, port: isize) -> Id {
@@ -208,7 +283,7 @@ extern "C" fn resume(this: Id, _: Sel) {
 }
 
 extern "C" fn cancel(this: Id, _: Sel) {
-    let live = with(this, |task| {
+    let cancelled = with(this, |task| {
         let live = task.state < STATE_CANCELING;
         if live {
             task.state = STATE_CANCELING;
@@ -217,10 +292,23 @@ extern "C" fn cancel(this: Id, _: Sel) {
             if let Some(socket) = &task.socket {
                 let _ = socket.shutdown(Shutdown::Both);
             }
+            if let Some((body, gate, http_key)) = &task.converted {
+                gate.cancel(false);
+                body.cancel();
+                return Some((true, *http_key));
+            }
+            return Some((true, 0));
         }
-        live
-    });
-    if live == Some(true) {
+        None
+    })
+    .flatten();
+    if let Some((_, http_key)) = cancelled {
+        #[cfg(target_os = "android")]
+        if http_key != 0 {
+            crate::doors::media::cancel_live_http(http_key);
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = http_key;
         start_thread(this);
     }
 }
@@ -251,19 +339,21 @@ extern "C" fn state(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn identifier(this: Id, _: Sel) -> usize {
-    with(this, |task| task.identifier).unwrap_or(0)
+    with(this, |task| task.identifier).unwrap_or_else(|| property_get(this, "taskIdentifier").unwrap_or(0) as usize)
 }
 
 extern "C" fn error(this: Id, _: Sel) -> Id {
-    with(this, |task| task.failure).flatten().map_or(0, url_error)
+    with(this, |task| task.failure)
+        .map(|failure| failure.map_or(0, url_error))
+        .unwrap_or_else(|| property_get(this, "error").unwrap_or(0) as Id)
 }
 
 extern "C" fn sent(this: Id, _: Sel) -> i64 {
-    with(this, |task| task.sent).unwrap_or(0)
+    with(this, |task| task.sent).unwrap_or_else(|| property_get(this, "countOfBytesSent").unwrap_or(0) as i64)
 }
 
 extern "C" fn received(this: Id, _: Sel) -> i64 {
-    with(this, |task| task.received).unwrap_or(0)
+    with(this, |task| task.received).unwrap_or_else(|| property_get(this, "countOfBytesReceived").unwrap_or(0) as i64)
 }
 
 /// Queues an operation; one the task can no longer do is answered with the reason.
@@ -340,6 +430,14 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, isize> {
         }
     }
     Err(CANNOT_CONNECT)
+}
+
+pub(super) fn is_cancelled(this: Id) -> bool {
+    with(this, |task| task.cancelled).unwrap_or(true)
+}
+
+pub(super) fn note_received(this: Id, count: i64) {
+    with(this, |task| task.received += count);
 }
 
 /// The connection's thread: does the queued operations in order until the task ends.
@@ -448,24 +546,31 @@ fn perform(this: Id, socket: &mut TcpStream, operation: Operation) {
     }
 }
 
-pub(super) fn url_error(code: isize) -> Id {
-    let description = match code {
-        NOT_CONNECTED => return offline_error(),
+pub(super) fn error_description(code: isize) -> &'static str {
+    match code {
+        NOT_CONNECTED => "The Internet connection appears to be offline.",
         CANCELLED => "cancelled",
         TIMED_OUT => "The request timed out.",
         CANNOT_FIND_HOST => "A server with the specified hostname could not be found.",
         CANNOT_CONNECT => "Could not connect to the server.",
+        BODY_STREAM_EXHAUSTED => "The request body stream was exhausted.",
         SECURE_CONNECTION_FAILED => "A secure connection to the server cannot be made.",
         _ => "The network connection was lost.",
-    };
-    extras::error("NSURLErrorDomain", code, description)
+    }
+}
+
+pub(super) fn url_error(code: isize) -> Id {
+    if code == NOT_CONNECTED {
+        return offline_error();
+    }
+    extras::error("NSURLErrorDomain", code, error_description(code))
 }
 
 fn later(action: impl FnOnce() + Send + 'static) {
     run_loop::post(Work::Native(Box::new(action)));
 }
 
-fn refuse(operation: Operation, code: isize) {
+pub(super) fn refuse(operation: Operation, code: isize) {
     match operation {
         Operation::Read { handler, .. } => answer_read(handler, Vec::new(), false, Some(code)),
         Operation::Write { handler, .. } => answer_write(handler, Some(code)),
@@ -473,7 +578,7 @@ fn refuse(operation: Operation, code: isize) {
     }
 }
 
-fn answer_read(handler: usize, bytes: Vec<u8>, at_end: bool, failure: Option<isize>) {
+pub(super) fn answer_read(handler: usize, bytes: Vec<u8>, at_end: bool, failure: Option<isize>) {
     if handler == 0 {
         return;
     }
@@ -494,7 +599,7 @@ fn answer_read(handler: usize, bytes: Vec<u8>, at_end: bool, failure: Option<isi
     });
 }
 
-fn answer_write(handler: usize, failure: Option<isize>) {
+pub(super) fn answer_write(handler: usize, failure: Option<isize>) {
     if handler == 0 {
         return;
     }
@@ -507,7 +612,7 @@ fn answer_write(handler: usize, failure: Option<isize>) {
 }
 
 /// Tells the delegate one direction closed; with both closed the task is complete.
-fn half_closed(this: Id, reading: bool) {
+pub(super) fn half_closed(this: Id, reading: bool) {
     let Some((session, both)) = with(this, |task| {
         if reading {
             task.closed_read = true;
@@ -537,7 +642,7 @@ fn tell(session: Id, message: &str, arguments: &[Id]) {
 }
 
 /// Ends the task once: its state, then the delegate's completion message.
-fn finish(this: Id, failure: Option<isize>) {
+pub(super) fn finish(this: Id, failure: Option<isize>) {
     let ended = with(this, |task| {
         if task.state == STATE_COMPLETED {
             return None;
@@ -554,10 +659,19 @@ fn finish(this: Id, failure: Option<isize>) {
     later(move || {
         session_metrics::report(session, this);
         let error = failure.map_or(0, url_error);
+        if error != 0 {
+            property_set_object(this, "error", error);
+        }
         tell(
             session,
             "URLSession:task:didCompleteWithError:",
             &[session, this, error],
         );
+        if let Some(removed) = table().as_mut().and_then(|tasks| tasks.remove(&this)) {
+            property_set(this, "countOfBytesSent", removed.sent as u64);
+            property_set(this, "countOfBytesReceived", removed.received as u64);
+            drop(removed);
+            counted::release(this);
+        }
     });
 }

@@ -1,31 +1,33 @@
-//! Telling a game how its `NSURLSession` tasks go, in Apple's order and on the session's own queue.
+//! `NSURLSession` task lifecycle, delegate queue serialization, suspend/resume, and cleanup.
 //!
-//! Used by `super::session`, which makes, starts and stops the tasks. Everything a game hears
-//! runs on the queue the game gave, or else on a serial operation queue of the session's own,
-//! one thing at a time and never on the main thread.
+//! Used by `super::{session, session_control, session_settings, session_stream, session_transfer}`.
+//! Runs all task callbacks in order on the session's delegate queue (or a serial queue of its own).
 //!
-//! Uses `super::{session_metrics, stream_task, transport, url_protocol}`, `make_callback`,
-//! `crate::apple::core_data`, `crate::apple::shared`, `crate::apple_objects::runtime` and
-//! `crate::apple_system::mach` blocks.
+//! State transitions, gate transitions, and final completion ownership are decided under the single
+//! `TASKS` lock so suspend/resume and cancel-with-resume-data never race. Finished task records are
+//! dropped once the last callback returns and the session releases its one task reference.
 //!
-//! Main parts, in order: the task table, the session's queue, the response, its data, the end of
-//! a task, and closing a session.
+//! Main parts, in order: the task table and cleanup, the session's queue, delegate lookups,
+//! worker completion claims, suspend/resume/cancel, and closing a session.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
-use gamebridge_offline::{global_mode, OfflineMode, Request, Response};
+use gamebridge_offline::{Request, Response};
 
+use super::session_control::TaskGate;
+use super::session_pieces::Download;
 use super::session_progress::{self, change};
-use super::session_transfer::{self, Download, Failure, Policy};
-use super::stream_task::{url_error, CANCELLED, CANNOT_CONNECT, NOT_CONNECTED};
-use super::transport::{build_ns_http_response, response_object};
-use crate::apple::core_data::{data, operations, string};
-use crate::apple::services::network::support::allocate_answer_block;
+use super::session_resume::{error_with_resume_data, ResumeInfo};
+use super::session_transfer::Failure;
+use super::session_upload::UploadSource;
+use super::stream_task::{url_error, CANCELLED};
+use crate::apple::core_data::{data, operations};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
-use crate::apple_system::mach::{block_release, BlockHeader};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 pub(super) const TASK_STATE_RUNNING: usize = 0;
 pub(super) const TASK_STATE_SUSPENDED: usize = 1;
@@ -34,15 +36,10 @@ pub(super) const TASK_STATE_COMPLETED: usize = 3;
 
 const QUEUE_KEY: &str = "delegateQueue";
 const OWN_QUEUE_KEY: &str = "ownsDelegateQueue";
-const DATA_CAME: &str = "URLSession:dataTask:didReceiveData:";
-const DOWNLOADED: &str = "URLSession:downloadTask:didFinishDownloadingToURL:";
 const ENDED: &str = "URLSession:task:didCompleteWithError:";
 const WAITS: &str = "URLSession:taskIsWaitingForConnectivity:";
-const BODY_SENT: &str = "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:";
-const RESPONSE_MESSAGE: &str = "URLSession:dataTask:didReceiveResponse:completionHandler:";
+const NEED_BODY_STREAM: &str = "URLSession:task:needNewBodyStream:";
 const REDIRECTED: &str = "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:";
-/// `NSURLSessionResponseCancel`.
-const ANSWER_CANCEL: usize = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TaskKind {
@@ -50,25 +47,48 @@ pub(super) enum TaskKind {
     Download,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuccessPath {
+    Deliver,
+    ResumeCancel,
+    Ignore,
+}
+
 pub(super) struct TaskRecord {
     pub(super) session: Id,
+    pub(super) http_key: Id,
     pub(super) request_object: Id,
     pub(super) url_object: Id,
     pub(super) parsed_request: Option<Request>,
-    pub(super) policy: Policy,
+    pub(super) upload_source: UploadSource,
+    pub(super) resume_info: Option<ResumeInfo>,
+    pub(super) gate: Arc<TaskGate>,
+    pub(super) policy: super::session_transfer::Policy,
     pub(super) unreported_bytes: u64,
     pub(super) completion_handler: usize,
+    pub(super) resume_data_handlers: Vec<usize>,
     pub(super) kind: TaskKind,
     pub(super) identifier: usize,
     pub(super) state: usize,
     pub(super) started: bool,
+    pub(super) worker_running: bool,
+    pub(super) worker_owns_cancel: bool,
+    pub(super) finishing: bool,
+    pub(super) converted: bool,
+    pub(super) user_suspended: bool,
+    pub(super) waiting_response_choice: bool,
     pub(super) cancelled: bool,
     pub(super) response_object: Id,
     pub(super) error_object: Id,
     pub(super) bytes_received: i64,
     pub(super) bytes_expected: i64,
+    pub(super) bytes_sent: i64,
+    pub(super) bytes_expected_to_send: i64,
     /// What came, while the game decides whether it wants it.
     pub(super) waiting_body: Option<Vec<u8>>,
+    /// RAII spooled temp file for large completion-handler responses (deletes itself on drop).
+    pub(super) waiting_spool: Option<(Response, Download)>,
+    pub(super) pending_chunks: usize,
     /// The game has heard of the end.
     pub(super) told: bool,
     /// What the game still has to hear, one at a time even on a queue that runs several.
@@ -76,22 +96,111 @@ pub(super) struct TaskRecord {
     pub(super) telling: bool,
 }
 
-static TASKS: Mutex<Option<HashMap<Id, TaskRecord>>> = Mutex::new(None);
+impl Drop for TaskRecord {
+    fn drop(&mut self) {
+        if self.url_object != 0 {
+            counted::release(self.url_object);
+            self.url_object = 0;
+        }
+        if self.completion_handler != 0 {
+            block_release(self.completion_handler as *mut BlockHeader);
+            self.completion_handler = 0;
+        }
+        for handler in self.resume_data_handlers.drain(..) {
+            if handler != 0 {
+                block_release(handler as *mut BlockHeader);
+            }
+        }
+        self.waiting_spool = None;
+    }
+}
 
+static TASKS: Mutex<Option<HashMap<Id, TaskRecord>>> = Mutex::new(None);
+static CHUNK_DRAINED: Condvar = Condvar::new();
 /// Sessions that close once their last task has ended.
 static CLOSING: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
 
-pub(super) fn add_task(task: Id, record: TaskRecord) {
+pub(super) fn add_task(task: Id, record: TaskRecord, retain_for_session: bool) {
+    if retain_for_session {
+        counted::keep(task);
+    }
+    property_set(task, "taskIdentifier", record.identifier as u64);
+    property_set(task, "session", record.session as u64);
+    property_set_object(task, "originalRequest", record.request_object);
+    property_set(task, "countOfBytesExpectedToSend", record.bytes_expected_to_send as u64);
+    property_set(task, "countOfBytesExpectedToReceive", record.bytes_expected as u64);
     table().get_or_insert_with(HashMap::new).insert(task, record);
 }
 
-fn table() -> MutexGuard<'static, Option<HashMap<Id, TaskRecord>>> {
+pub(super) fn table() -> MutexGuard<'static, Option<HashMap<Id, TaskRecord>>> {
     TASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(super) fn wait_for_chunk_slot_timeout(
+    guard: MutexGuard<'static, Option<HashMap<Id, TaskRecord>>>,
+    wait: Duration,
+) -> MutexGuard<'static, Option<HashMap<Id, TaskRecord>>> {
+    let (guard, _) = CHUNK_DRAINED
+        .wait_timeout(guard, wait)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+}
+
+pub(super) fn notify_chunk_drained() {
+    CHUNK_DRAINED.notify_all();
 }
 
 /// Runs `action` on a task's record, if there is one. `action` must not call the game.
 pub(super) fn with_task<R>(task: Id, action: impl FnOnce(&mut TaskRecord) -> R) -> Option<R> {
     table().as_mut()?.get_mut(&task).map(action)
+}
+
+/// Removes a finished task's record, persists queryable metadata, and releases the session's reference.
+fn release_finished_task(task: Id) {
+    let removed = table().as_mut().and_then(|tasks| tasks.remove(&task));
+    CHUNK_DRAINED.notify_all();
+    if let Some(record) = removed {
+        property_set(task, "countOfBytesReceived", record.bytes_received as u64);
+        property_set(task, "countOfBytesExpectedToReceive", record.bytes_expected as u64);
+        property_set(task, "countOfBytesSent", record.bytes_sent as u64);
+        property_set(task, "countOfBytesExpectedToSend", record.bytes_expected_to_send as u64);
+        if record.response_object != 0 {
+            property_set_object(task, "response", record.response_object);
+        }
+        if record.error_object != 0 {
+            property_set_object(task, "error", record.error_object);
+        }
+        drop(record);
+        counted::release(task);
+    }
+}
+
+/// Retires a data task converted into a download or stream task without firing `didCompleteWithError:`.
+pub(super) fn release_converted_task(task: Id) {
+    let removed = table().as_mut().and_then(|tasks| {
+        if let Some(record) = tasks.get_mut(&task) {
+            record.converted = true;
+            record.worker_running = false;
+            record.finishing = true;
+            record.told = true;
+            record.state = TASK_STATE_COMPLETED;
+        }
+        tasks.remove(&task)
+    });
+    CHUNK_DRAINED.notify_all();
+    if let Some(record) = removed {
+        let session = record.session;
+        property_set(task, "countOfBytesReceived", record.bytes_received as u64);
+        property_set(task, "countOfBytesExpectedToReceive", record.bytes_expected as u64);
+        property_set(task, "countOfBytesSent", record.bytes_sent as u64);
+        property_set(task, "countOfBytesExpectedToSend", record.bytes_expected_to_send as u64);
+        if record.response_object != 0 {
+            property_set_object(task, "response", record.response_object);
+        }
+        drop(record);
+        counted::release(task);
+        close_if_done(session);
+    }
 }
 
 /// The tasks of `session` that have not ended, oldest first.
@@ -123,7 +232,6 @@ fn make_own_queue(session: Id) -> Id {
     let own = runtime::send(runtime::class_named("NSOperationQueue"), "new", &[]);
     runtime::send(own, "setMaxConcurrentOperationCount:", &[1]);
     property_set_object(session, QUEUE_KEY, own);
-    // The session holds its queue from here on.
     counted::release(own);
     own
 }
@@ -156,6 +264,9 @@ pub(super) fn on_queue(session: Id, work: impl FnOnce() + Send + 'static) {
 pub(super) fn tell_later(task: Id, work: impl FnOnce() + Send + 'static) {
     let idle = with_task(task, |record| {
         record.news.push_back(Box::new(work));
+        if record.user_suspended && !record.cancelled {
+            return None;
+        }
         let idle = !std::mem::replace(&mut record.telling, true);
         idle.then_some(record.session)
     });
@@ -165,10 +276,21 @@ pub(super) fn tell_later(task: Id, work: impl FnOnce() + Send + 'static) {
 }
 
 fn tell_next(task: Id) {
-    if let Some(Some(work)) = with_task(task, |record| record.news.pop_front()) {
+    let next = with_task(task, |record| {
+        if record.user_suspended && !record.cancelled {
+            record.telling = false;
+            return None;
+        }
+        record.news.pop_front()
+    });
+    if let Some(Some(work)) = next {
         work();
     }
     let more = with_task(task, |record| {
+        if record.user_suspended && !record.cancelled {
+            record.telling = false;
+            return None;
+        }
         record.telling = !record.news.is_empty();
         record.telling.then_some(record.session)
     });
@@ -178,7 +300,7 @@ fn tell_next(task: Id) {
 }
 
 /// Who hears `message` about `task`: its own delegate if that one listens, or else the session's.
-fn listener(session: Id, task: Id, message: &str) -> Id {
+pub(super) fn listener(session: Id, task: Id, message: &str) -> Id {
     let own = property_get(task, "delegate").unwrap_or(0) as Id;
     if own != 0 && runtime::responds(own, message) {
         own
@@ -191,24 +313,22 @@ fn delegate_of(session: Id) -> Id {
     property_get(session, "delegate").unwrap_or(0) as Id
 }
 
-fn tell(delegate: Id, message: &str, arguments: &[usize]) {
+pub(super) fn tell(delegate: Id, message: &str, arguments: &[usize]) {
     if delegate != 0 && runtime::responds(delegate, message) {
         runtime::send(delegate, message, arguments);
     }
 }
 
-// ----- Answers that point elsewhere -----
+// ----- Delegate lookups -----
 
-/// The session of a task whose delegate wants to be asked about such an answer.
+/// The session of a task whose delegate wants to be asked about a redirect.
 pub(super) fn redirect_listener(task: Id) -> Option<Id> {
     let session = with_task(task, |record| record.session)?;
     let configuration = property_get(session, "configuration").unwrap_or(0) as Id;
-    // A background session follows every redirect without a question; only such a one has a name.
     if configuration != 0 && runtime::send(configuration, "identifier", &[]) != 0 {
         return None;
     }
     let delegate = listener(session, task, REDIRECTED);
-    // A 32-bit game can't call a block of ours yet, so it isn't asked.
     let can_answer = crate::loader::try_loaded().is_some();
     (can_answer && delegate != 0 && runtime::responds(delegate, REDIRECTED)).then_some(session)
 }
@@ -221,153 +341,29 @@ pub(super) fn tell_redirect(session: Id, task: Id, answer: Id, request: Id, bloc
     );
 }
 
-// ----- The response -----
-
-/// The server's answer to `task` is here, or there is none.
-pub(super) fn answer_arrived(task: Id, answer: Option<Response>) {
-    let Some(address) = with_task(task, |record| record.url_object) else {
-        return;
-    };
-    tell_later(task, move || match answer {
-        Some(answer) => {
-            let (response, body) = build_ns_http_response(address, &answer);
-            tell_response(task, response, body, 0);
-        }
-        None => {
-            let code = match global_mode() {
-                OfflineMode::Record | OfflineMode::Online => CANNOT_CONNECT,
-                _ => NOT_CONNECTED,
-            };
-            tell_response(task, 0, Vec::new(), url_error(code));
-        }
-    });
-}
-
-/// The game's own `NSURLProtocol` is done with `task`.
-pub(super) fn protocol_answered(task: Id, response: Id, body: Vec<u8>, error: Id) {
-    for object in [response, error] {
-        if object != 0 {
-            counted::keep(object);
-        }
-    }
-    tell_later(task, move || {
-        super::url_protocol::finish_protocol(task);
-        tell_response(task, response, body, error);
-    });
-}
-
-/// Tells about the response first. The game may stop the task there, or let its data come.
-fn tell_response(task: Id, response: Id, body: Vec<u8>, error: Id) {
-    let length = body.len() as i64;
-    let keys = ["state", "response", "countOfBytesExpectedToReceive"];
-    let running = change(task, &keys, |record| {
-        if record.cancelled {
-            return None;
-        }
-        if error == 0 {
-            record.response_object = response;
-            record.bytes_expected = length;
-            record.waiting_body = Some(body);
-        }
-        let sent = record.parsed_request.as_ref().map_or(0, |request| request.body.len());
-        Some((record.session, record.kind, record.completion_handler != 0, sent))
-    });
-    let Some(Some((session, kind, has_handler, sent))) = running else {
-        for object in [response, error] {
-            if object != 0 {
-                counted::release(object);
-            }
-        }
-        return;
-    };
-    if error != 0 {
-        end(task, error, 0);
-        return;
-    }
-    session_progress::show(task);
-    if has_handler {
-        give_data(task);
-        return;
-    }
-    if sent != 0 {
-        tell(
-            listener(session, task, BODY_SENT),
-            BODY_SENT,
-            &[session, task, sent, sent, sent],
-        );
-    }
-    let delegate = listener(session, task, RESPONSE_MESSAGE);
-    // A 32-bit game can't call a block of ours yet, so it isn't asked: its data just comes.
+/// The session of a task whose delegate provides fresh upload streams via `needNewBodyStream:`.
+pub(super) fn body_stream_listener(task: Id) -> Option<Id> {
+    let session = with_task(task, |record| record.session)?;
+    let delegate = listener(session, task, NEED_BODY_STREAM);
     let can_answer = crate::loader::try_loaded().is_some();
-    if kind == TaskKind::Data && can_answer && delegate != 0 && runtime::responds(delegate, RESPONSE_MESSAGE) {
-        // Apple's task counts as held back until the game answers.
-        change(task, &["state"], |record| {
-            if !record.cancelled {
-                record.state = TASK_STATE_SUSPENDED;
-            }
-        });
-        let block = response_choice(task);
-        runtime::send(delegate, RESPONSE_MESSAGE, &[session, task, response, block]);
-        // The game made its own copy if it answers later.
-        block_release(block as *mut BlockHeader);
-    } else {
-        give_data(task);
-    }
+    (can_answer && delegate != 0 && runtime::responds(delegate, NEED_BODY_STREAM)).then_some(session)
 }
 
-/// The block a game calls with what to do after the response.
-fn response_choice(task: Id) -> usize {
-    allocate_answer_block(Box::new(move |answer| match answer {
-        ANSWER_CANCEL => cancel(task),
-        _ => tell_later(task, move || give_data(task)),
-    }))
+pub(super) fn tell_need_body_stream(session: Id, task: Id, block: usize) {
+    tell(
+        listener(session, task, NEED_BODY_STREAM),
+        NEED_BODY_STREAM,
+        &[session, task, block],
+    );
 }
 
-// ----- The data -----
-
-/// Hands over what came, once, and ends the task.
-fn give_data(task: Id) {
-    let waiting = change(task, &["state", "countOfBytesReceived"], |record| {
-        if record.cancelled {
-            return None;
-        }
-        let body = record.waiting_body.take()?;
-        record.state = TASK_STATE_RUNNING;
-        record.bytes_received = body.len() as i64;
-        let has_handler = record.completion_handler != 0;
-        Some((record.session, record.kind, has_handler, body))
-    });
-    let Some(Some((session, kind, has_handler, body))) = waiting else {
-        return;
-    };
-    session_progress::show(task);
-    match kind {
-        TaskKind::Data => {
-            let content = data::make(&body);
-            if !body.is_empty() && !has_handler {
-                tell(listener(session, task, DATA_CAME), DATA_CAME, &[session, task, content]);
-            }
-            end(task, 0, content);
-            counted::release(content);
-        }
-        TaskKind::Download => match session_transfer::save_protocol_download(&body) {
-            Ok(file) => {
-                let length = body.len();
-                if length != 0 && !has_handler {
-                    tell(
-                        listener(session, task, DOWNLOAD_PROGRESS),
-                        DOWNLOAD_PROGRESS,
-                        &[session, task, length, length, length],
-                    );
-                }
-                finish_download(task, file);
-            }
-            Err(error) => end(task, url_error(error.code()), 0),
-        },
-    }
+/// Whether `task` is a data task without a completion handler that should receive streamed headers/chunks.
+pub(super) fn streams_data_to_delegate(task: Id) -> bool {
+    with_task(task, |record| {
+        record.kind == TaskKind::Data && record.completion_handler == 0
+    })
+    .unwrap_or(false)
 }
-
-const DOWNLOAD_PROGRESS: &str = "URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite:";
 
 pub(super) fn cancelled(task: Id) -> bool {
     with_task(task, |record| record.cancelled || record.state == TASK_STATE_COMPLETED).unwrap_or(true)
@@ -381,121 +377,255 @@ pub(super) fn waiting_for_connectivity(task: Id) {
     });
 }
 
-pub(super) fn transfer_failed(task: Id, error: Failure) {
-    tell_later(task, move || {
-        if !cancelled(task) {
-            end(task, url_error(error.code()), 0);
+// ----- Worker completion ownership -----
+
+/// Atomically ends the worker phase for a successful transfer and decides who finishes the task.
+pub(super) fn worker_claim_success(task: Id) -> SuccessPath {
+    with_task(task, |record| {
+        record.worker_running = false;
+        if record.converted {
+            return SuccessPath::Ignore;
         }
-    });
+        if record.cancelled {
+            if record.worker_owns_cancel && !record.finishing {
+                record.finishing = true;
+                return SuccessPath::ResumeCancel;
+            }
+            return SuccessPath::Ignore;
+        }
+        if record.finishing {
+            SuccessPath::Ignore
+        } else {
+            SuccessPath::Deliver
+        }
+    })
+    .unwrap_or(SuccessPath::Ignore)
 }
 
-/// Coalesces chunks when the game's delegate queue is busy.
-pub(super) fn download_progress(task: Id, count: u64, total: u64, expected: Option<u64>) {
-    let keys = ["countOfBytesExpectedToReceive", "countOfBytesReceived"];
-    let offered = change(task, &keys, |record| {
-        if record.cancelled || record.state == TASK_STATE_COMPLETED {
+/// Claims final callback delivery right before `didFinishDownloadingToURL:` / `end` runs.
+pub(super) fn claim_finishing(task: Id) -> bool {
+    with_task(task, |record| {
+        if record.cancelled || record.finishing || record.converted || record.state == TASK_STATE_COMPLETED {
             return false;
         }
-        let offer = record.completion_handler == 0 && record.unreported_bytes == 0;
-        if record.completion_handler == 0 {
-            record.unreported_bytes = record.unreported_bytes.saturating_add(count);
+        record.finishing = true;
+        true
+    })
+    .unwrap_or(false)
+}
+
+pub(super) fn transfer_failed(task: Id, error: Failure) {
+    download_failed_with_resume(task, error, None);
+}
+
+/// Atomically finishes a failed or resume-cancelled worker transfer under the `TASKS` lock.
+pub(super) fn download_failed_with_resume(task: Id, error: Failure, resume_bytes: Option<Vec<u8>>) {
+    let action = with_task(task, |record| {
+        record.worker_running = false;
+        if record.converted || record.finishing || record.state == TASK_STATE_COMPLETED {
+            return 0u8;
         }
-        record.bytes_received = total as i64;
-        record.bytes_expected = expected.map_or(-1, |length| length as i64);
-        offer
-    });
-    session_progress::show(task);
-    if offered == Some(true) {
-        tell_later(task, move || {
-            if let Some((session, count, total, expected)) = with_task(task, |record| {
-                (
-                    record.session,
-                    std::mem::take(&mut record.unreported_bytes),
-                    record.bytes_received,
-                    record.bytes_expected,
-                )
-            })
-            .filter(|_| !cancelled(task))
-            {
-                tell(
-                    listener(session, task, DOWNLOAD_PROGRESS),
-                    DOWNLOAD_PROGRESS,
-                    &[session, task, count as usize, total as usize, expected as usize],
-                );
-            }
-        });
+        if record.worker_owns_cancel {
+            record.finishing = true;
+            return 1u8;
+        }
+        if record.cancelled {
+            return 0u8;
+        }
+        record.finishing = true;
+        2u8
+    })
+    .unwrap_or(0);
+    match action {
+        1 => finish_resume_cancel(task, resume_bytes),
+        2 => {
+            tell_later(task, move || {
+                let error_object = match resume_bytes.as_deref() {
+                    Some(bytes) => error_with_resume_data(error.code(), bytes),
+                    None => url_error(error.code()),
+                };
+                end(task, error_object, 0);
+            });
+        }
+        _ => {}
     }
 }
 
-pub(super) fn download_arrived(task: Id, response: Response, file: Download, length: u64) {
-    tell_later(task, move || {
-        let Some(address) = with_task(task, |record| record.url_object).filter(|_| !cancelled(task)) else {
+// ----- Suspend, resume, cancel, and end -----
+
+/// Pauses reading and holds delegate callbacks until `resume_suspended` or `cancel`.
+pub(super) fn suspend(task: Id) {
+    change(task, &["state"], |record| {
+        if record.cancelled || record.finishing || record.state == TASK_STATE_COMPLETED {
             return;
-        };
-        let response = response_object(address, &response, Some(length));
-        let keys = ["response", "countOfBytesExpectedToReceive", "countOfBytesReceived"];
-        change(task, &keys, |record| {
-            record.response_object = response;
-            record.bytes_expected = length as i64;
-            record.bytes_received = length as i64;
-        });
-        session_progress::show(task);
-        finish_download(task, file);
+        }
+        record.user_suspended = true;
+        if record.state == TASK_STATE_RUNNING {
+            record.state = TASK_STATE_SUSPENDED;
+        }
+        record.gate.suspend();
     });
 }
 
-fn finish_download(task: Id, file: Download) {
-    let Some((session, has_handler)) =
-        with_task(task, |record| (record.session, record.completion_handler != 0)).filter(|_| !cancelled(task))
-    else {
-        return;
-    };
-    let address = runtime::send(
-        runtime::class_named("NSURL"),
-        "fileURLWithPath:",
-        &[string::make(&file.path().to_string_lossy())],
-    );
-    if !has_handler {
-        tell(
-            listener(session, task, DOWNLOADED),
-            DOWNLOADED,
-            &[session, task, address],
-        );
+/// Wakes a suspended task's reader and drains any callbacks held while suspended.
+pub(super) fn resume_suspended(task: Id) {
+    let drain = change(task, &["state"], |record| {
+        if record.cancelled || record.finishing || record.state == TASK_STATE_COMPLETED || !record.user_suspended {
+            return None;
+        }
+        record.user_suspended = false;
+        if !record.waiting_response_choice {
+            record.state = TASK_STATE_RUNNING;
+        }
+        record.gate.resume();
+        (!record.news.is_empty() && !std::mem::replace(&mut record.telling, true)).then_some(record.session)
+    })
+    .flatten();
+    if let Some(session) = drain {
+        on_queue(session, move || tell_next(task));
     }
-    end(task, 0, address);
-    // The file remains valid through the delegate or completion handler.
-    drop(file);
 }
-
-// ----- The end of a task -----
 
 /// Stops a task; the game hears of it as an error, on the session's queue.
 pub(super) fn cancel(task: Id) {
-    let stopped = change(task, &["state"], |record| {
-        if record.cancelled || record.state == TASK_STATE_COMPLETED {
+    let http_key = change(task, &["state"], |record| {
+        if record.cancelled || record.finishing || record.converted || record.state == TASK_STATE_COMPLETED {
             return None;
         }
         record.cancelled = true;
+        record.finishing = true;
+        record.user_suspended = false;
         record.state = TASK_STATE_CANCELING;
         record.waiting_body = None;
-        Some(())
-    });
-    if stopped.flatten().is_none() {
+        record.waiting_spool = None;
+        record.gate.cancel(false);
+        Some(record.http_key)
+    })
+    .flatten();
+    let Some(http_key) = http_key else {
         return;
-    }
-    crate::apple::services::connectivity::wake_waiters();
-    super::url_protocol::cancel_protocol(task);
+    };
+    wake_after_cancel(task, http_key);
     tell_later(task, move || end(task, url_error(CANCELLED), 0));
 }
 
-/// Ends a task once: its handler hears of it, or else the session's delegate.
-fn end(task: Id, error: Id, content: Id) {
+/// Cancels a download task and delivers resume data to `handler` when the server allows ranges.
+pub(super) fn cancel_producing_resume_data(task: Id, handler: usize) {
+    enum Action {
+        HandlerOnly(Id),
+        InterruptWorker(Id),
+        FinishNow(Id),
+        AlreadyWaitingWorker,
+    }
+    let copied = if handler == 0 {
+        0
+    } else {
+        block_copy(handler as *mut BlockHeader) as usize
+    };
+    let decision = change(task, &["state"], |record| {
+        if record.state == TASK_STATE_COMPLETED || record.converted || record.finishing {
+            return Action::HandlerOnly(record.session);
+        }
+        if record.worker_owns_cancel {
+            if copied != 0 {
+                record.resume_data_handlers.push(copied);
+            }
+            return Action::AlreadyWaitingWorker;
+        }
+        if record.cancelled {
+            return Action::HandlerOnly(record.session);
+        }
+        record.cancelled = true;
+        record.user_suspended = false;
+        record.state = TASK_STATE_CANCELING;
+        record.waiting_body = None;
+        record.waiting_spool = None;
+        if copied != 0 {
+            record.resume_data_handlers.push(copied);
+        }
+        if record.kind == TaskKind::Download && record.started && record.worker_running {
+            record.worker_owns_cancel = true;
+            record.gate.cancel(true);
+            Action::InterruptWorker(record.http_key)
+        } else {
+            record.finishing = true;
+            record.gate.cancel(false);
+            Action::FinishNow(record.http_key)
+        }
+    });
+    match decision {
+        Some(Action::InterruptWorker(http_key)) => wake_after_cancel(task, http_key),
+        Some(Action::FinishNow(http_key)) => {
+            wake_after_cancel(task, http_key);
+            finish_resume_cancel(task, None);
+        }
+        Some(Action::AlreadyWaitingWorker) => {}
+        Some(Action::HandlerOnly(session)) => invoke_resume_handler_later(session, copied, None),
+        None => {
+            let session = property_get(task, "session").unwrap_or(0) as Id;
+            invoke_resume_handler_later(session, copied, None);
+        }
+    }
+}
+
+fn wake_after_cancel(task: Id, http_key: Id) {
+    CHUNK_DRAINED.notify_all();
+    #[cfg(target_os = "android")]
+    crate::doors::media::cancel_live_http(http_key);
+    #[cfg(not(target_os = "android"))]
+    let _ = http_key;
+    crate::apple::services::connectivity::wake_waiters();
+    super::url_protocol::cancel_protocol(task);
+}
+
+/// Completes a download cancelled via `cancelByProducingResumeData:`.
+pub(super) fn finish_resume_cancel(task: Id, resume_bytes: Option<Vec<u8>>) {
+    tell_later(task, move || {
+        let handlers = with_task(task, |record| std::mem::take(&mut record.resume_data_handlers)).unwrap_or_default();
+        let resume_data = resume_bytes.as_deref().map(data::make).unwrap_or(0);
+        for handler in handlers {
+            if handler != 0 {
+                let header = handler as *const BlockHeader;
+                let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*header).invoke) };
+                invoke(handler, resume_data);
+                block_release(handler as *mut BlockHeader);
+            }
+        }
+        let error = match resume_bytes.as_deref() {
+            Some(bytes) => error_with_resume_data(CANCELLED, bytes),
+            None => url_error(CANCELLED),
+        };
+        if resume_data != 0 {
+            counted::release(resume_data);
+        }
+        end(task, error, 0);
+    });
+}
+
+fn invoke_resume_handler_later(session: Id, handler: usize, resume_bytes: Option<Vec<u8>>) {
+    if handler == 0 {
+        return;
+    }
+    on_queue(session, move || {
+        let resume_data = resume_bytes.as_deref().map(data::make).unwrap_or(0);
+        let header = handler as *const BlockHeader;
+        let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(handler, resume_data);
+        if resume_data != 0 {
+            counted::release(resume_data);
+        }
+        block_release(handler as *mut BlockHeader);
+    });
+}
+
+/// Ends a task once: its handler hears of it, or else the session's delegate, then drops its record.
+pub(super) fn end(task: Id, error: Id, content: Id) {
     let ended = change(task, &["error", "state"], |record| {
-        // A task stopped while its data was handed over still ends as stopped.
-        if record.state == TASK_STATE_COMPLETED || (record.cancelled && error == 0) {
+        if record.state == TASK_STATE_COMPLETED || record.converted || (record.cancelled && error == 0) {
             return None;
         }
         record.state = TASK_STATE_COMPLETED;
+        record.finishing = true;
         record.error_object = error;
         let handler = std::mem::take(&mut record.completion_handler);
         let response = if error == 0 { record.response_object } else { 0 };
@@ -504,6 +634,9 @@ fn end(task: Id, error: Id, content: Id) {
     let Some(Some((session, handler, response))) = ended else {
         return;
     };
+    if error != 0 {
+        property_set_object(task, "error", error);
+    }
     session_progress::show(task);
     super::session_metrics::report(session, task);
     if handler != 0 {
@@ -515,6 +648,7 @@ fn end(task: Id, error: Id, content: Id) {
         tell(listener(session, task, ENDED), ENDED, &[session, task, error]);
     }
     with_task(task, |record| record.told = true);
+    release_finished_task(task);
     close_if_done(session);
 }
 
@@ -531,7 +665,6 @@ pub(super) fn close_when_done(session: Id) {
 }
 
 fn close_if_done(session: Id) {
-    // While a task is still told about, its delegate must stay.
     let busy = |record: &TaskRecord| record.session == session && !record.told;
     if table().iter().flatten().any(|(_, record)| busy(record)) {
         return;
@@ -551,8 +684,6 @@ fn close_if_done(session: Id) {
             tell(delegate, "URLSession:didBecomeInvalidWithError:", &[session, 0]);
             runtime::send(delegate, "release", &[]);
         }
-        // Nothing more runs on a queue of the session's own: let go of it, as the session itself
-        // is never freed here. The running work holds it until it is over.
         if property_get(session, OWN_QUEUE_KEY) == Some(1) {
             property_set_object(session, QUEUE_KEY, 0);
         }

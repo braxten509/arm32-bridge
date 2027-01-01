@@ -33,11 +33,20 @@ mod request;
 mod response;
 mod service_text_records;
 mod session;
+pub mod session_control;
 mod session_delivery;
+#[cfg(not(target_os = "android"))]
+mod session_host_http;
+mod session_live;
 mod session_metrics;
+mod session_pieces;
 mod session_progress;
+mod session_resume;
 mod session_settings;
+mod session_stream;
+mod session_stream_body;
 pub mod session_transfer;
+mod session_upload;
 mod socket_pair_connect;
 mod socket_pair_io;
 mod socket_pair_tls;
@@ -56,6 +65,7 @@ mod web_tests;
 
 pub(crate) use film_fetch::fetch_film;
 pub use network_constants::CFStreamError;
+pub use session_pieces::cleanup_stale_temp_files;
 pub use transport::build_ns_http_response;
 
 use crate::apple_objects::runtime::Id;

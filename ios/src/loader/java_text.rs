@@ -102,6 +102,128 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeKeyboardTop(
     })));
 }
 
+/// Commits IME text with Android's `newCursorPosition` semantics.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosKeyboardNatives_commitText(
+    environment: *mut JNIEnv,
+    _natives: jobject,
+    text: jstring,
+    new_cursor_position: jint,
+) {
+    let units = if text.is_null() {
+        Vec::new()
+    } else {
+        java_units(environment, text)
+    };
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::typing::commit_java_text(&units, new_cursor_position);
+    })));
+}
+
+/// Updates composing (marked) text from Android's `InputConnection.setComposingText`.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosKeyboardNatives_setComposingText(
+    environment: *mut JNIEnv,
+    _natives: jobject,
+    text: jstring,
+    new_cursor_position: jint,
+) {
+    let units = if text.is_null() {
+        Vec::new()
+    } else {
+        java_units(environment, text)
+    };
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::typing::set_composing_java_text(&units, new_cursor_position);
+    })));
+}
+
+/// Finishes composing text (`unmarkText`) from Android's `InputConnection.finishComposingText`.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosKeyboardNatives_finishComposingText(
+    _environment: *mut JNIEnv,
+    _natives: jobject,
+) {
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(|| {
+        crate::apple::screens::typing::finish_composing_java_text();
+    })));
+}
+
+/// Updates selection offsets from Android's `InputConnection.setSelection`.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosKeyboardNatives_setSelection(
+    _environment: *mut JNIEnv,
+    _natives: jobject,
+    start: jint,
+    end: jint,
+) {
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::typing::set_java_selection(start, end);
+    })));
+}
+
+/// Marks an existing text range as composing from Android's `InputConnection.setComposingRegion`.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosKeyboardNatives_setComposingRegion(
+    _environment: *mut JNIEnv,
+    _natives: jobject,
+    start: jint,
+    end: jint,
+) {
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::typing::set_java_composing_region(start, end);
+    })));
+}
+
+/// Returns one atomic binary snapshot of responder traits, selection, and text (empty when secure).
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosKeyboardNatives_snapshot(
+    environment: *mut JNIEnv,
+    _natives: jobject,
+) -> jbyteArray {
+    let current = crate::apple::screens::typing::snapshot();
+    let expose_text = current.known && !current.secure;
+    let flags: i32 = i32::from(expose_text)
+        | (i32::from(current.supports_text_input) << 1)
+        | (i32::from(current.secure) << 2)
+        | (i32::from(current.multiline) << 3);
+    let content_bytes = current.content_type.as_bytes();
+    let text_units: &[u16] = if expose_text { &current.text } else { &[] };
+    let mut encoded = Vec::with_capacity(48 + content_bytes.len() + text_units.len() * 2);
+    let push_word = |out: &mut Vec<u8>, value: i32| out.extend_from_slice(&value.to_be_bytes());
+    push_word(&mut encoded, flags);
+    push_word(
+        &mut encoded,
+        if expose_text { current.selection_start as i32 } else { 0 },
+    );
+    push_word(&mut encoded, if expose_text { current.selection_end as i32 } else { 0 });
+    push_word(&mut encoded, if expose_text { current.marked_start } else { -1 });
+    push_word(&mut encoded, if expose_text { current.marked_end } else { -1 });
+    push_word(&mut encoded, current.keyboard_type);
+    push_word(&mut encoded, current.autocorrection_type);
+    push_word(&mut encoded, current.spell_checking_type);
+    push_word(&mut encoded, current.autocapitalization_type);
+    push_word(&mut encoded, current.return_key_type);
+    push_word(&mut encoded, content_bytes.len() as i32);
+    encoded.extend_from_slice(content_bytes);
+    push_word(&mut encoded, text_units.len() as i32);
+    for &unit in text_units {
+        encoded.extend_from_slice(&unit.to_be_bytes());
+    }
+    let functions = &**environment;
+    let array = (functions.NewByteArray.unwrap())(environment, encoded.len() as jsize);
+    if !array.is_null() && !encoded.is_empty() {
+        (functions.SetByteArrayRegion.unwrap())(
+            environment,
+            array,
+            0,
+            encoded.len() as jsize,
+            encoded.as_ptr() as *const jbyte,
+        );
+    }
+    array
+}
+
 /// For tests: `text` typed through nativeType with a stand-in JNI table,
 /// then the posted typing run on the main loop. Whether every string the
 /// table handed out was given back.

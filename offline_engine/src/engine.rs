@@ -18,7 +18,7 @@ use crate::crawler::{parse_catalog_urls, CrawlQueue, CrawlStatus, MAX_SINGLE_CRA
 use crate::diagnostics::{DiagnosticKind, DiagnosticsStore};
 use crate::families::{find_family, fingerprint_exchange, FamilyServer};
 use crate::http::{apply_conditional_and_range, decode_compressed_body, effective_port, split_url, Request, Response};
-use crate::matching::match_vault;
+use crate::matching::match_vault_with_fingerprint;
 use crate::pack::{Pack, PACK_FILE};
 use crate::privacy::{is_ad_or_tracker_host, skip_capture_reason};
 use crate::vault::Vault;
@@ -148,6 +148,11 @@ impl OfflineEngine {
 
     /// Answers `request` during `Offline` mode; returns `None` in every other mode or on blocked hosts.
     pub fn answer(&self, request: &Request) -> Option<Response> {
+        self.answer_with_fingerprint(request, None)
+    }
+
+    /// Like `answer`, matching streamed upload requests by their precomputed SHA-256 body fingerprint.
+    pub fn answer_with_fingerprint(&self, request: &Request, body_fingerprint: Option<&str>) -> Option<Response> {
         if self.mode() != OfflineMode::Offline {
             return None;
         }
@@ -179,7 +184,9 @@ impl OfflineEngine {
         // First look in the writable vault using smart matching.
         {
             let vault = self.vault.read().unwrap_or_else(|poison| poison.into_inner());
-            if let Some(response) = match_vault(&vault, request, route.as_ref(), &build_id) {
+            if let Some(response) =
+                match_vault_with_fingerprint(&vault, request, body_fingerprint, route.as_ref(), &build_id)
+            {
                 return Some(response);
             }
         }
@@ -214,6 +221,16 @@ impl OfflineEngine {
 
     /// Records a live network exchange during `Record` mode, fingerprinting families and queuing catalog art.
     pub fn record_exchange(&self, request: &Request, response: &Response) -> Result<bool, String> {
+        self.record_exchange_with_fingerprint(request, None, response)
+    }
+
+    /// Like `record_exchange`, storing `body_fingerprint` when the sent request body was streamed.
+    pub fn record_exchange_with_fingerprint(
+        &self,
+        request: &Request,
+        body_fingerprint: Option<String>,
+        response: &Response,
+    ) -> Result<bool, String> {
         if self.mode() != OfflineMode::Record {
             return Ok(false);
         }
@@ -245,7 +262,7 @@ impl OfflineEngine {
             if vault.total_blob_bytes().saturating_add(body.len() as u64) > MAX_TOTAL_VAULT_BYTES {
                 return Err("vault size quota reached".into());
             }
-            vault.store_exchange(request, response, &build_id)?;
+            vault.store_exchange_with_fingerprint(request, body_fingerprint, response, &build_id)?;
         }
 
         let mut config_changed = false;
