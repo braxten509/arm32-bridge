@@ -28,7 +28,8 @@ use super::gles_symbols::{
     GL_CLAMP_TO_EDGE, GL_COMPARE_REF_TO_TEXTURE, GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_NEAREST,
     GL_MIRRORED_REPEAT, GL_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT,
     GL_TEXTURE_COMPARE_FUNC, GL_TEXTURE_COMPARE_MODE, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MAX_LOD, GL_TEXTURE_MIN_FILTER,
-    GL_TEXTURE_MIN_LOD, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
+    GL_TEXTURE_MIN_LOD, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_MULTISAMPLE_ARRAY, GL_TEXTURE_WRAP_DEPTH,
+    GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
 };
 use super::gles_values::float_from_half;
 use super::gles_views::refresh;
@@ -162,8 +163,15 @@ pub(super) fn bind_texture(
     let texture = textures
         .get(&item.metal_index)
         .and_then(|(handle, _)| state.textures.get(handle));
-    let (name, target, smoothable, levels) = match texture {
-        Some(texture) => (texture.gl_name, texture.target, texture.smoothable, texture.levels),
+    let (name, target, smoothable, count) = match texture {
+        Some(texture) => {
+            // A texture with several samples per pixel has one level; the shader asks it for its samples.
+            let count = match texture.target {
+                GL_TEXTURE_MULTISAMPLE | GL_TEXTURE_MULTISAMPLE_ARRAY => texture.spec.sample_count as i32,
+                _ => texture.levels,
+            };
+            (texture.gl_name, texture.target, texture.smoothable, count)
+        }
         None => (0, item.default_target, true, 1),
     };
     let source = match item.sampler {
@@ -186,7 +194,7 @@ pub(super) fn bind_texture(
         opengl::glBindTexture(target, name);
         opengl::glBindSampler(item.texture_unit, sampler);
         if item.levels_location >= 0 {
-            opengl::glUniform1i(item.levels_location, levels);
+            opengl::glUniform1i(item.levels_location, count);
         }
         if let Some(flag) = &item.pixels {
             let pixels = matches!(source, Some(Source::Given(handle)) if state.samplers.counts_pixels(handle));

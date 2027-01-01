@@ -71,7 +71,7 @@ pub(super) struct BoundTextureInfo {
     /// Which sampler it is looked at with, and whether that compares depths.
     pub sampler: SamplerChoice,
     pub compares: bool,
-    /// The uniform that wants its number of levels, or -1.
+    /// The uniform that wants its number of levels (of samples, if it has several per pixel), or -1.
     pub levels_location: i32,
     /// Set when the program asks whether this sampler counts pixels.
     pub pixels: Option<PixelFlag>,

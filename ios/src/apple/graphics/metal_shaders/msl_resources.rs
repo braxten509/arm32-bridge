@@ -222,6 +222,9 @@ pub(super) fn declare_resources(
             unit += 1;
         }
     }
+    for counted in &translator.counted_textures {
+        let _ = writeln!(output, "uniform highp int {counted};");
+    }
     let stage = translator.stage;
     let mut ubo_binding = 0u32;
     let mut storage_binding = 0u32;

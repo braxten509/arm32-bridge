@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{identifier, Shape, TextureShape};
-use super::glsl_textures::compared_name;
+use super::glsl_textures::{compared_name, count_name};
 use super::msl_helper_dispatch::{
     is_output, parameter_dimensions, part_of_buffer, BufferPart, DynamicSamplerArgument, TextureArgument,
 };
@@ -415,6 +415,7 @@ impl Translator<'_> {
         let compared = std::mem::take(&mut self.compared_parameters);
         let plain = std::mem::take(&mut self.plain_parameters);
         let used_textures = std::mem::take(&mut self.used_parameters);
+        let counted = std::mem::take(&mut self.counted_parameters);
         let parameter_samplers = std::mem::take(&mut self.parameter_samplers);
         let mut signature = Vec::new();
         let mut textures = Vec::new();
@@ -552,6 +553,7 @@ impl Translator<'_> {
         let plain = std::mem::replace(&mut self.plain_parameters, plain);
         let used_textures = std::mem::replace(&mut self.used_parameters, used_textures);
         let parameter_samplers = std::mem::replace(&mut self.parameter_samplers, parameter_samplers);
+        let counted = std::mem::replace(&mut self.counted_parameters, counted);
 
         // Only now it is known how each texture is looked at; comparing depths takes a type of its own.
         for (_, place, name, texture) in &textures {
@@ -560,7 +562,11 @@ impl Translator<'_> {
             let by_depth = compared
                 .contains(name)
                 .then(|| texture.parameter(&compared_name(name), true));
-            signature[*place] = as_it_is.into_iter().chain(by_depth).collect::<Vec<_>>().join(", ");
+            let number = counted
+                .contains(name)
+                .then(|| format!("int {}", count_name(name, &texture.kind)));
+            let parts = as_it_is.into_iter().chain(by_depth).chain(number);
+            signature[*place] = parts.collect::<Vec<_>>().join(", ");
         }
 
         let result = returns.as_ref().map(Shape::glsl).unwrap_or_else(|| "void".to_string());
@@ -610,6 +616,7 @@ impl Translator<'_> {
             compared: looked_at(&compared),
             plain: looked_at(&plain),
             used_textures: looked_at(&used_textures),
+            counted: looked_at(&counted),
             recorded_samplers,
         };
         self.emitted_helpers.insert(key, emitted.clone());

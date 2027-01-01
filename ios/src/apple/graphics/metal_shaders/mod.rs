@@ -68,6 +68,7 @@ mod msl_statements;
 mod msl_tables;
 mod msl_templates;
 mod msl_texture_arrays;
+mod msl_texture_queries;
 mod msl_textures;
 mod msl_to_air;
 mod msl_to_glsl;
@@ -88,6 +89,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
 pub(crate) use bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirInstruction, AirModule};
 pub(crate) use glsl_shapes::{stage_prefix, PIXEL_SAMPLER, STRAIGHT_MARK};
+pub(crate) use glsl_textures::count_name;
 pub(crate) use glsl_words::{has_name, replace_names};
 pub use linking::{function_number, signatures, Signature, TABLE_HEADER_BYTES};
 pub use reflection::{

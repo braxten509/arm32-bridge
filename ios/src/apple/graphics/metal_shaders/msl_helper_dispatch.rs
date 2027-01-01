@@ -293,6 +293,9 @@ impl Translator<'_> {
                 uniforms.push(self.note_sampling(name, true));
             }
         }
+        if called.counted.contains(&position) {
+            uniforms.push(self.count_uniform(name, texture));
+        }
         uniforms.join(", ")
     }
 

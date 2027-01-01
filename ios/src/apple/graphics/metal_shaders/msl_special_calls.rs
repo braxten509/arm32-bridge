@@ -94,8 +94,9 @@ impl Translator<'_> {
     pub(super) fn atomic(&mut self, name: &str, arguments: &[MslExpression]) -> Result<Term, String> {
         let unsupported = || format!("'{name}' is not supported");
         let address = arguments.first().ok_or_else(unsupported)?;
-        let (word, held, shape) = self.atomic_word(address)?;
         let operation = name.trim_start_matches("atomic_").trim_end_matches("_explicit");
+        // Metal loads through a pointer to `const` too; everything else needs memory it may write.
+        let (word, held, shape) = self.atomic_word(address, operation != "load")?;
         let answer = self.temporary();
         let result = Shape::Scalar(held);
         if operation == "load" {
@@ -166,7 +167,7 @@ impl Translator<'_> {
     }
 
     /// The memory an atomic works on, the kind it is kept as, and the kind the shader sees.
-    fn atomic_word(&mut self, address: &MslExpression) -> Result<(String, Scalar, Shape), String> {
+    fn atomic_word(&mut self, address: &MslExpression, writes: bool) -> Result<(String, Scalar, Shape), String> {
         let whole = |shape: &Shape| matches!(shape, Shape::Scalar(Scalar::Int | Scalar::Uint));
         match self.expression(address)? {
             Term::Place { buffer, offset, shape }
@@ -175,10 +176,11 @@ impl Translator<'_> {
                 offset,
                 element: shape,
             } if whole(&shape) => {
-                if !self.buffers[buffer].writable {
+                let writable = self.buffers[buffer].writable;
+                if writes && !writable {
                     return Err("writing to a read-only buffer".to_string());
                 }
-                if !self.buffers[buffer].is_storage {
+                if writable && !self.buffers[buffer].is_storage {
                     self.needs_storage.insert(self.buffers[buffer].metal_index);
                 }
                 self.touch(buffer, &offset, &shape);
@@ -362,6 +364,15 @@ impl Translator<'_> {
         }
     }
 
+    /// A value for a texture atomic, which Metal may give as four numbers of which the first counts.
+    fn one_number(&mut self, given: &MslExpression, scalar: &Shape) -> Result<String, String> {
+        let (text, shape) = self.value_of(given)?;
+        match shape.base() {
+            Some(base) if shape.lanes() > 1 => convert(format!("({text}).x"), &Shape::Scalar(base), scalar),
+            _ => convert(text, &shape, scalar),
+        }
+    }
+
     /// Texture atomic operations lowered to GLSL ES `imageAtomic*` (`GL_OES_shader_image_atomic`).
     pub(crate) fn texture_atomic(
         &mut self,
@@ -398,7 +409,7 @@ impl Translator<'_> {
             };
             let expected_lane_shape = Shape::Scalar(expected_shape.base().unwrap_or(texture.sample));
             let expected_scalar = convert(expected_lane.clone(), &expected_lane_shape, &scalar)?;
-            let desired_scalar = self.value_as(desired, &scalar)?;
+            let desired_scalar = self.one_number(desired, &scalar)?;
             let previous = self.temporary();
             self.pending.push(format!(
                 "{} = imageAtomicCompSwap({name}, {position}, {expected_scalar}, {desired_scalar});",
@@ -412,15 +423,25 @@ impl Translator<'_> {
             return Ok(Term::value(matched, Shape::Scalar(Scalar::Bool)));
         }
         let (position, next) = self.pixel(texture, name, arguments, 0)?;
-        let value = self.argument(arguments, next, &scalar)?;
+        let value = match arguments.get(next) {
+            // Adding nothing gives back what is there.
+            _ if method == "atomic_load" => format!("{}(0)", scalar.glsl()),
+            Some(given) => self.one_number(given, &scalar)?,
+            None => return Err(format!("'{method}' needs a value")),
+        };
+        let value = match method {
+            // Whole numbers wrap around, so adding the negative takes away.
+            "atomic_fetch_sub" => format!("(~({value}) + {}(1))", scalar.glsl()),
+            _ => value,
+        };
         let glsl_function = match method {
-            "atomic_fetch_add" => "imageAtomicAdd",
+            "atomic_fetch_add" | "atomic_fetch_sub" | "atomic_load" => "imageAtomicAdd",
             "atomic_fetch_min" => "imageAtomicMin",
             "atomic_fetch_max" => "imageAtomicMax",
             "atomic_fetch_and" => "imageAtomicAnd",
             "atomic_fetch_or" => "imageAtomicOr",
             "atomic_fetch_xor" => "imageAtomicXor",
-            "atomic_exchange" => "imageAtomicExchange",
+            "atomic_exchange" | "atomic_store" => "imageAtomicExchange",
             _ => return Err(format!("texture method '{method}' is not supported")),
         };
         let answer = self.temporary();

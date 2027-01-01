@@ -23,8 +23,9 @@ use super::gles_symbols::{
 };
 use super::gles_varyings::{align_varying_interpolation, straighten_values};
 use crate::apple::graphics::metal_shaders::{
-    self, has_name, replace_names, stage_prefix, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
-    FIRST_INSTANCE, FIRST_VERTEX, PIXEL_SAMPLER, SAMPLE_POSITIONS, STORAGE_START, TARGET_LAYER, TARGET_VIEWPORT,
+    self, count_name, has_name, replace_names, stage_prefix, ResourceKind, SamplerChoice, ShaderStage,
+    TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX, PIXEL_SAMPLER, SAMPLE_POSITIONS, STORAGE_START, TARGET_LAYER,
+    TARGET_VIEWPORT,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -468,7 +469,7 @@ pub(super) fn find_textures(
             default_target: target_for_resource_kind(&binding.kind),
             sampler: binding.sampler,
             compares: binding.compares,
-            levels_location: uniform_location(program, &format!("{}_levels", binding.name)),
+            levels_location: uniform_location(program, &count_name(&binding.name, &binding.kind)),
             pixels: match binding.sampler {
                 SamplerChoice::Slot(slot) => {
                     let name = format!("{}{PIXEL_SAMPLER}{slot}", stage_prefix(stage));

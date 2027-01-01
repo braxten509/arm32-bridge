@@ -1,7 +1,8 @@
 //! `UICoordinateSpace`: turns places in a view into places on the screen or in another view.
 //!
-//! Every `UIView` and the `UIScreen` are such a space. The screen's own one, a window scene's
-//! too, uses screen points. Unity asks the screen where a finger is this way.
+//! Every `UIView` and the `UIScreen` are such a space; a view asked for its `coordinateSpace`
+//! answers itself. The screen's own one, a window scene's too, uses screen points. Unity asks
+//! the screen where a finger is this way.
 //!
 //! Used by `super`. Uses `super::hierarchy`, `crate::apple::screens::touch`, and
 //! `crate::apple::graphics::geometry`.
@@ -15,8 +16,12 @@ use crate::apple::screens::touch;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
-/// Adds the conversions to `UIView` and `UIScreen`.
+/// Adds the conversions to `UIView` and `UIScreen`, and a view's own space.
 pub(super) fn register() {
+    methods(
+        runtime::class_named("UIView"),
+        &[("coordinateSpace", own_space as usize)],
+    );
     for class in ["UIView", "UIScreen"] {
         methods(
             runtime::class_named(class),
@@ -28,6 +33,11 @@ pub(super) fn register() {
             ],
         );
     }
+}
+
+/// Compose's keyboard insets ask a view for this.
+extern "C" fn own_space(this: Id, _: Sel) -> Id {
+    this
 }
 
 extern "C" fn convert_point_to(this: Id, _: Sel, point: Point, other: Id) -> Point {

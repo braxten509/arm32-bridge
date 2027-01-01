@@ -12,6 +12,7 @@ use super::air_intrinsics::{assign_color, texture_of};
 use super::air_values::{Emitter, Operand};
 use super::bitcode_model::AirGlobalValue;
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
+use super::glsl_textures::count_name;
 use super::{ResourceKind, SamplerChoice, ShaderStage};
 
 /// One GLSL texture uniform: a Metal texture looked at in one way.
@@ -88,22 +89,23 @@ pub(crate) fn texture_uniform(
     Ok((name, texture))
 }
 
-/// The uniform that holds how many levels a texture has, which GLSL ES cannot ask.
+/// The uniform that holds how many levels or samples a texture has, which GLSL ES cannot ask.
 pub(crate) fn level_count(emitter: &mut Emitter<'_>, texture_id: usize) -> Result<String, String> {
     let (written_name, texture, _) = texture_of(emitter, texture_id)?;
     if texture.written {
         // A picture the kernel writes is declared already; only the number is missing.
-        let declaration = format!("uniform highp int {written_name}_levels;\n");
+        let counted = count_name(&written_name, &texture.kind);
+        let declaration = format!("uniform highp int {counted};\n");
         if !emitter.globals.contains(&declaration) {
             emitter.globals.push_str(&declaration);
         }
-        return Ok(format!("{written_name}_levels"));
+        return Ok(counted);
     }
-    let (name, _) = texture_uniform(emitter, texture_id, SamplerChoice::Unsampled, false)?;
+    let (name, texture) = texture_uniform(emitter, texture_id, SamplerChoice::Unsampled, false)?;
     if let Some(found) = emitter.texture_uses.iter_mut().find(|item| item.name == name) {
         found.counts_levels = true;
     }
-    Ok(format!("{name}_levels"))
+    Ok(count_name(&name, &texture.kind))
 }
 
 /// A texture call read as far as its coordinate.
