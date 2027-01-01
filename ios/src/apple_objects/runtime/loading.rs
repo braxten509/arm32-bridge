@@ -5,7 +5,7 @@
 //!
 //! Main parts, in order: Mach-O layout constants and image/load statics, public image and
 //! class-pair loaders (`read_class_pair`, `load_images`, `run_load_methods`, `game_method_names`),
-//! protocol lookup and conformance helpers, and private section/class-realization helpers.
+//! and private section/class-realization helpers.
 
 use std::sync::Mutex;
 
@@ -13,10 +13,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::loader::Loaded;
 
+pub(super) use super::protocols::protocol_list;
 use super::swift_classes::{note_our_swift, note_swift_set_up, renew_swift_mark};
-use super::{
-    class_protocols, compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel,
-};
+use super::{compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel};
 
 const DATA_SEGMENTS: &[&str] = &["__DATA", "__DATA_CONST", "__DATA_DIRTY"];
 const POINTER_BYTES: usize = 8;
@@ -35,8 +34,6 @@ const SWIFT_COUNT_FIELD: &str = "refCounts";
 const IVAR_ALIGNMENT_OFFSET: usize = 24;
 const METACLASS_INSTANCE_SIZE: usize = 40;
 const PROTOCOL_NAME_OFFSET: usize = 8;
-const PROTOCOL_INCLUDED_OFFSET: usize = 16;
-const PROTOCOL_MAX_DEPTH: usize = 16;
 const CATEGORY_CLASS_OFFSET: usize = 8;
 const CATEGORY_INSTANCE_METHODS_OFFSET: usize = 16;
 const CATEGORY_CLASS_METHODS_OFFSET: usize = 24;
@@ -227,88 +224,6 @@ pub fn game_method_names() -> Vec<(usize, String)> {
     output
 }
 
-pub fn protocol_named(name: &str) -> usize {
-    lock().protocols.get(name).copied().unwrap_or(0)
-}
-
-/// The protocol a program asks for by name: one some file has, or any of Apple's.
-pub fn protocol_or_apples(name: &str) -> usize {
-    match protocol_named(name) {
-        0 if class_protocols::is_apple_protocol(name) => crate::apple::shared::object::register_empty_protocol(name),
-        protocol => protocol,
-    }
-}
-
-/// Makes `protocol` (a protocol_t) known by its name, unless one of that
-/// name is known already; the one kept.
-pub fn register_protocol(name: &str, protocol: usize) -> usize {
-    *lock().protocols.entry(name.to_string()).or_insert(protocol)
-}
-
-/// Adds protocols to the ones `class` adopts (a protocol already there is not repeated).
-pub fn add_protocols(class: Class, protocols: &[usize]) {
-    let mut runtime = lock();
-    if let Some(record) = runtime.classes.get_mut(&class) {
-        for &protocol in protocols {
-            if protocol != 0 && !record.protocols.contains(&protocol) {
-                record.protocols.push(protocol);
-            }
-        }
-    }
-}
-
-/// Whether `class` or one of its parents follows `protocol`, as `conformsToProtocol:` tells.
-pub fn conforms(class: Class, protocol: usize) -> bool {
-    if protocol == 0 {
-        return false;
-    }
-    let runtime = lock();
-    let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
-    let mut current = class;
-    while let Some(record) = runtime.classes.get(&current) {
-        if declares(record, &target) {
-            return true;
-        }
-        current = record.superclass;
-    }
-    false
-}
-
-/// Whether `class` itself says it follows `protocol`, as `class_conformsToProtocol` tells: what
-/// its parents follow doesn't count. Firebase replaces a method once per class found this way.
-pub fn conforms_itself(class: Class, protocol: usize) -> bool {
-    if protocol == 0 {
-        return false;
-    }
-    let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
-    lock()
-        .classes
-        .get(&class)
-        .is_some_and(|record| declares(record, &target))
-}
-
-fn declares(record: &super::ClassRec, protocol: &str) -> bool {
-    record
-        .protocols
-        .iter()
-        .any(|&adopted| protocol_matches(adopted, protocol, 0))
-        || (!record.meta && class_protocols::built_in_follows(&record.name, protocol))
-}
-
-pub fn protocol_matches(protocol: usize, target: &str, depth: usize) -> bool {
-    if protocol == 0 || depth > PROTOCOL_MAX_DEPTH {
-        return false;
-    }
-    unsafe {
-        if cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) == target {
-            return true;
-        }
-        protocol_list(read::<usize>(protocol + PROTOCOL_INCLUDED_OFFSET))
-            .into_iter()
-            .any(|adopted| protocol_matches(adopted, target, depth + 1))
-    }
-}
-
 fn section_words(loaded: &Loaded, segment_names: &[&str], name: &str) -> Vec<usize> {
     let mut output = Vec::new();
     for segment in segment_names {
@@ -329,6 +244,13 @@ fn add_categories(runtime: &mut Runtime, file: &Loaded) {
         unsafe {
             let category = read::<usize>(cell);
             let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
+            if class == 0 {
+                crate::log!(
+                    "category {} skipped (weak class is absent)",
+                    cstr(read::<usize>(category))
+                );
+                continue;
+            }
             if !runtime.classes.contains_key(&class) {
                 crate::log!(
                     "category {} is for an unknown class {class:#x}",
@@ -435,16 +357,6 @@ fn has_category_class_properties(loaded: &Loaded) -> bool {
         })
 }
 
-pub(super) unsafe fn protocol_list(list: usize) -> Vec<usize> {
-    if list == 0 {
-        return Vec::new();
-    }
-    let count = read::<u64>(list) as usize;
-    (0..count)
-        .map(|i| read::<usize>(list + LIST_HEADER_BYTES + i * POINTER_BYTES))
-        .collect()
-}
-
 /// Whether a class's first field is the reference count of Swift's own objects.
 ///
 /// Swift's collection base classes (`__SwiftNativeNSSetBase` and the like) are such. The Swift
@@ -514,15 +426,15 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
         let object = &*(class as *const ClassObject);
         let superclass = object.superclass;
         if superclass != 0 && !runtime.classes.contains_key(&superclass) {
-            if game_classes.contains(&superclass) {
-                realize(runtime, superclass, game_classes)?;
-            } else {
+            if !game_classes.contains(&superclass) {
                 return Err(format!("class at {class:#x} has an unknown parent {superclass:#x}"));
             }
+            realize(runtime, superclass, game_classes)?;
         }
         let read_only = object.data & CLASS_DATA_MASK;
         let meta = object.isa;
         let meta_read_only = (*(meta as *const ClassObject)).data & CLASS_DATA_MASK;
+        let meta_super = (*(meta as *const ClassObject)).superclass;
         let name = cstr(read::<usize>(read_only + CLASS_RO_NAME_OFFSET));
         let instance_start = read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) as usize;
         let mut instance_size = read::<u32>(read_only + CLASS_RO_INSTANCE_SIZE_OFFSET) as usize;
@@ -557,7 +469,6 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
         }
         note_swift_set_up(class, read_only);
         let protocols = protocol_list(read::<usize>(read_only + CLASS_RO_PROTOCOLS_OFFSET));
-        let meta_super = (*(meta as *const ClassObject)).superclass;
         // A root metaclass's parent is its own class, recorded just below.
         if meta_super != 0 && meta_super != class && !runtime.classes.contains_key(&meta_super) {
             return Err(format!("metaclass of {name} has an unknown parent {meta_super:#x}"));

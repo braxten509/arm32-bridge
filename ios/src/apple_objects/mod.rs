@@ -364,6 +364,7 @@ extern "C-unwind" fn set_associated(object: Id, key: usize, value: Id, policy: u
 
 /// Drops everything associated with an object being destroyed, releasing what was retained.
 pub(crate) fn remove_associated(object: Id) {
+    swift_runtime::forget_executor_queue(object);
     let own = ASSOCIATED
         .lock()
         .unwrap()

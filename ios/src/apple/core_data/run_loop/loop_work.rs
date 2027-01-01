@@ -13,9 +13,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use super::clock::now;
 use super::loop_core::{main_work, Loop, Work};
-use super::{is_common_mode, timer, COMMON_MODES};
+use super::{timer, COMMON_MODES};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
-use crate::apple_system::mach;
+use crate::apple_system::mach::{self, BlockHeader};
 
 thread_local! {
     /// Whether a main-queue block is currently executing (`main_q_is_draining` in libdispatch).
@@ -70,34 +70,40 @@ pub(super) fn message(
     }
 }
 
-/// Whether `work` is for `mode`.
-pub(super) fn runs_in(work: &Work, mode: &str) -> bool {
-    match work {
-        Work::Message { modes: Some(modes), .. } | Work::Source(modes, _) => modes
+/// Whether `work` is for `mode` on `run_loop`.
+pub(super) fn runs_in(run_loop: &Loop, work: &Work, mode: &str) -> bool {
+    let matches_modes = |modes: &[String]| {
+        modes
             .iter()
-            .any(|candidate| candidate == mode || (candidate == COMMON_MODES && is_common_mode(mode))),
-        Work::Message { modes: None, .. } | Work::Block(_) | Work::Queue(_) => is_common_mode(mode),
-        Work::Native(_) | Work::Signal(..) => true,
+            .any(|candidate| candidate == mode || (candidate == COMMON_MODES && run_loop.has_common_mode(mode)))
+    };
+    match work {
+        Work::Message { modes: Some(modes), .. }
+        | Work::Source(modes, _)
+        | Work::PerformBlock(modes, _)
+        | Work::Signal { modes: Some(modes), .. } => matches_modes(modes),
+        Work::Message { modes: None, .. } | Work::Block(_) | Work::Queue(_) => run_loop.has_common_mode(mode),
+        Work::Native(_) | Work::Signal { modes: None, .. } => true,
     }
 }
 
-/// Whether `work` is a signal whose source was invalidated since: nothing to wait for.
+/// Whether `work` is a signal whose source was removed or invalidated: nothing to wait for.
 pub(super) fn is_cancelled(work: &Work) -> bool {
-    matches!(work, Work::Signal(live, _) if !live.load(Ordering::SeqCst))
+    matches!(work, Work::Signal { live, .. } if !live.load(Ordering::SeqCst))
 }
 
 /// Reports whether `work` with sequence `number` may execute during a drain marked at `marker`.
-pub(super) fn runs_now(number: u64, work: &Work, mode: &str, marker: u64) -> bool {
+pub(super) fn runs_now(run_loop: &Loop, number: u64, work: &Work, mode: &str, marker: u64) -> bool {
     let main_queue = matches!(work, Work::Block(_) | Work::Queue(_));
-    runs_in(work, mode) && !(main_queue && (number > marker || MAIN_QUEUE_DRAINING.with(|flag| flag.get())))
+    runs_in(run_loop, work, mode) && !(main_queue && (number > marker || MAIN_QUEUE_DRAINING.with(|flag| flag.get())))
 }
 
 /// Which queued work one step of a turn runs.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Part {
-    /// Signalled sources, messages and loop blocks, right after "before sources".
+    /// Signalled version 0 sources, messages, and loop blocks, right after "before sources".
     Sources,
-    /// What wakes a loop: main-queue blocks and the bridge's own work, right after "after waiting".
+    /// Main-queue blocks, version 1 port sources, loop blocks, and native work, right after "after waiting".
     Woken,
     /// Both at once, for a run that never waits.
     Everything,
@@ -105,10 +111,13 @@ pub(super) enum Part {
 
 impl Part {
     fn has(self, work: &Work) -> bool {
-        let wakes = matches!(work, Work::Block(_) | Work::Queue(_) | Work::Native(_));
+        let woken = matches!(
+            work,
+            Work::Block(_) | Work::Queue(_) | Work::Native(_) | Work::Signal { version1: true, .. }
+        );
         match self {
-            Part::Sources => !wakes,
-            Part::Woken => wakes,
+            Part::Sources => !woken,
+            Part::Woken => woken || matches!(work, Work::PerformBlock(..)),
             Part::Everything => true,
         }
     }
@@ -116,36 +125,79 @@ impl Part {
 
 /// Runs the queued work of `part` in `mode`; answers whether any of it counts as handled.
 ///
-/// Main-queue blocks queued meanwhile wait for the next turn, after the commit.
-pub(super) fn run_queued(run_loop: &'static Loop, mode: &str, main: bool, part: Part) -> bool {
+/// Main-queue blocks queued meanwhile wait for the next turn, after the commit. When
+/// `stop_after_one` is set, stops after the first handled source (draining any pending loop
+/// blocks queued in `mode` first, matching Apple's `CFRunLoop.c`).
+pub(super) fn run_queued(run_loop: &'static Loop, mode: &str, main: bool, part: Part, stop_after_one: bool) -> bool {
     let marker = run_loop.queued.load(Ordering::SeqCst);
     let mut handled = false;
+    let mut main_queue_only = false;
     loop {
-        // Whether work was found, and whether it counts as handled.
+        // Whether work was found, whether it counts as handled, and whether it is a single source.
         let ran = main_work(main, || {
             let work = {
                 let mut queue = run_loop.queue.lock().unwrap();
                 queue
                     .iter()
-                    .position(|(number, work)| part.has(work) && runs_now(*number, work, mode, marker))
+                    .position(|(number, work)| {
+                        (!main_queue_only || matches!(work, Work::Block(_) | Work::Queue(_)))
+                            && part.has(work)
+                            && runs_now(run_loop, *number, work, mode, marker)
+                    })
+                    .and_then(|index| queue.remove(index))
+            };
+            work.map(|(_, work)| {
+                let single_source = !matches!(work, Work::Block(_) | Work::Queue(_));
+                (run_work(work), single_source)
+            })
+        });
+        let Some((counts, single_source)) = ran else {
+            if handled {
+                run_perform_blocks(run_loop, mode, main);
+            }
+            return handled;
+        };
+        handled |= counts;
+        if stop_after_one && counts {
+            if single_source {
+                run_perform_blocks(run_loop, mode, main);
+                return true;
+            }
+            main_queue_only = true;
+        }
+    }
+}
+
+/// Runs queued `CFRunLoopPerformBlock` items for `mode` without marking a source handled.
+fn run_perform_blocks(run_loop: &'static Loop, mode: &str, main: bool) {
+    loop {
+        let ran = main_work(main, || {
+            let work = {
+                let mut queue = run_loop.queue.lock().unwrap();
+                queue
+                    .iter()
+                    .position(|(_, work)| matches!(work, Work::PerformBlock(..)) && runs_in(run_loop, work, mode))
                     .and_then(|index| queue.remove(index))
             };
             work.map(|(_, work)| run_work(work))
         });
-        let Some(counts) = ran else {
-            return handled;
-        };
-        handled |= counts;
+        if ran.is_none() {
+            return;
+        }
     }
 }
 
 /// Runs the queued work of `part`, then the due timers and, on the main loop, the due delayed work.
-pub(super) fn run_woken(run_loop: &'static Loop, mode: &str, main: bool, part: Part) -> bool {
-    let mut handled = run_queued(run_loop, mode, main, part);
-    handled |= main_work(main, || timer::fire_due_timers(run_loop, mode)) > 0;
+///
+/// Returns whether a source or main-queue item was handled; firing timers and `CFRunLoopPerformBlock`
+/// items does not count as handling a source, matching Apple's `CFRunLoop.c`.
+pub(super) fn run_woken(run_loop: &'static Loop, mode: &str, main: bool, part: Part, stop_after_one: bool) -> bool {
+    let handled = run_queued(run_loop, mode, main, part, stop_after_one);
+    main_work(main, || timer::fire_due_timers(run_loop, mode));
     if main {
-        handled |= main_work(main, run_due_later);
+        main_work(main, run_due_later);
     }
+    run_perform_blocks(run_loop, mode, main);
     handled
 }
 
@@ -180,7 +232,12 @@ pub(super) fn take_due(list: &mut Vec<Later>, current: f64) -> Vec<LaterWork> {
 /// Does one queued piece of work; answers whether it counts as handled.
 pub(super) fn run_work(work: Work) -> bool {
     match work {
-        Work::Signal(_, perform) => return perform(),
+        Work::Signal { perform, .. } => return perform(),
+        Work::PerformBlock(_, block) => {
+            unsafe { mach::call_block(block) };
+            mach::block_release(block as *mut BlockHeader);
+            return false;
+        }
         Work::Block(block) => as_main_queue(|| unsafe { mach::call_block(block) }),
         Work::Queue(work) => as_main_queue(work),
         Work::Native(work) | Work::Source(_, work) => work(),
@@ -226,10 +283,11 @@ fn message_over(target: Id, argument: Id, done: Option<Arc<(Mutex<bool>, Condvar
 
 /// Drops `work` unrun, letting go of what it holds.
 pub(super) fn discard(work: Work) {
-    if let Work::Message {
-        target, argument, done, ..
-    } = work
-    {
-        message_over(target, argument, done);
+    match work {
+        Work::Message {
+            target, argument, done, ..
+        } => message_over(target, argument, done),
+        Work::PerformBlock(_, block) => mach::block_release(block as *mut BlockHeader),
+        _ => {}
     }
 }

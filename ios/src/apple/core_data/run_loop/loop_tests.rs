@@ -7,16 +7,19 @@
 //! Main parts, in order: display-link refresh/interval and delayed work tests, followed by
 //! main-queue turn isolation, unwind recovery, autorelease pool commit-order tests, and stopping a loop.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once};
 
 use super::loop_core::{
     post_after, run_loop_until, run_turns, take_due, End, Later, Loop, Work, ALREADY_OVER, AT_COMMIT,
 };
 use super::test_turns::{as_main, run_main_loop_briefly};
+use super::thread::{new_thread, CURRENT_THREAD};
 use super::timer::{link_interval, refresh_hz};
 use super::DEFAULT_MODE;
-use crate::apple::shared::counted;
+use crate::apple::core_data::core_foundation::CFRunLoopObserverContext;
+use crate::apple::core_data::string;
+use crate::apple::shared::{counted, test_gate};
 use crate::apple_objects::runtime;
 use crate::apple_system::mach::test_blocks::running;
 use crate::loader::{run, symbols};
@@ -164,7 +167,7 @@ fn running_the_loop_goes_on_until_it_is_stopped() {
     ready();
     let last = || {
         ROUNDS.lock().unwrap().push(2);
-        STOPPED_LOOP.stopped.store(true, Ordering::SeqCst);
+        STOPPED_LOOP.stop();
     };
     let first = move || {
         ROUNDS.lock().unwrap().push(1);
@@ -174,4 +177,131 @@ fn running_the_loop_goes_on_until_it_is_stopped() {
     let end = run_turns(&STOPPED_LOOP, None, false, DEFAULT_MODE, None);
     assert!(matches!(end, End::Stopped));
     assert_eq!(*ROUNDS.lock().unwrap(), [1, 2], "both rounds ran before the loop ended");
+}
+
+/// Stopping a loop affects only its innermost run and is not cleared by a nested run.
+#[own_test]
+fn nested_run_keeps_each_run_stop_flag_separate() {
+    static NESTED_LOOP: Loop = Loop::new();
+    static OUTER_CONTINUED: AtomicBool = AtomicBool::new(false);
+    ready();
+
+    // Part 1: stopping the outer run survives a nested run started before returning to outer.
+    NESTED_LOOP.push(Work::Native(Box::new(|| {
+        NESTED_LOOP.stop();
+        let inner = run_turns(&NESTED_LOOP, Some(ALREADY_OVER), false, DEFAULT_MODE, None);
+        assert!(
+            matches!(inner, End::TimedOut { .. }),
+            "outer stop should not stop a later nested run"
+        );
+    })));
+    let outer_after_nested = run_turns(&NESTED_LOOP, None, false, DEFAULT_MODE, None);
+    assert!(
+        matches!(outer_after_nested, End::Stopped),
+        "nested run cleared the outer run's stop flag"
+    );
+
+    // Part 2: stopping the nested run does not stop the enclosing outer run.
+    NESTED_LOOP.push(Work::Native(Box::new(|| {
+        NESTED_LOOP.push(Work::Native(Box::new(|| NESTED_LOOP.stop())));
+        let inner = run_turns(&NESTED_LOOP, None, false, DEFAULT_MODE, None);
+        assert!(matches!(inner, End::Stopped));
+        NESTED_LOOP.push(Work::Native(Box::new(|| {
+            OUTER_CONTINUED.store(true, Ordering::SeqCst);
+            NESTED_LOOP.stop();
+        })));
+    })));
+    let outer_after_inner_stop = run_turns(&NESTED_LOOP, None, false, DEFAULT_MODE, None);
+    assert!(matches!(outer_after_inner_stop, End::Stopped));
+    assert!(
+        OUTER_CONTINUED.load(Ordering::SeqCst),
+        "stopping the inner run stopped the outer run too"
+    );
+}
+
+/// A `BeforeWaiting` observer calling `CFRunLoopWakeUp` triggers another turn without blocking.
+#[own_test]
+fn before_waiting_wake_up_runs_another_turn_without_blocking() {
+    const BEFORE_WAITING: usize = 0x20;
+    const STOPPED: i32 = 2;
+    static TURNS: AtomicUsize = AtomicUsize::new(0);
+
+    ready();
+    let lookup_function = |name: &str| symbols::lookup(name).expect(name).0;
+    let get_current: extern "C" fn() -> runtime::Id =
+        unsafe { std::mem::transmute(lookup_function("CFRunLoopGetCurrent")) };
+    let observer_create: extern "C" fn(
+        usize,
+        usize,
+        bool,
+        isize,
+        Option<extern "C" fn(runtime::Id, usize, usize)>,
+        *const CFRunLoopObserverContext,
+    ) -> runtime::Id = unsafe { std::mem::transmute(lookup_function("CFRunLoopObserverCreate")) };
+    let add_observer: extern "C" fn(runtime::Id, runtime::Id, runtime::Id) =
+        unsafe { std::mem::transmute(lookup_function("CFRunLoopAddObserver")) };
+    let remove_observer: extern "C" fn(runtime::Id, runtime::Id, runtime::Id) =
+        unsafe { std::mem::transmute(lookup_function("CFRunLoopRemoveObserver")) };
+    let invalidate_observer: extern "C" fn(runtime::Id) =
+        unsafe { std::mem::transmute(lookup_function("CFRunLoopObserverInvalidate")) };
+    let run_in_mode: extern "C" fn(runtime::Id, f64, u8) -> i32 =
+        unsafe { std::mem::transmute(lookup_function("CFRunLoopRunInMode")) };
+
+    extern "C" fn on_before_waiting(_observer: runtime::Id, _activity: usize, run_loop: usize) {
+        let turn = TURNS.fetch_add(1, Ordering::SeqCst) + 1;
+        if turn == 1 {
+            let wake_up: extern "C" fn(runtime::Id) =
+                unsafe { std::mem::transmute(symbols::lookup("CFRunLoopWakeUp").unwrap().0) };
+            wake_up(run_loop);
+        } else {
+            let stop: extern "C" fn(runtime::Id) =
+                unsafe { std::mem::transmute(symbols::lookup("CFRunLoopStop").unwrap().0) };
+            stop(run_loop);
+        }
+    }
+
+    struct Cleanup(runtime::Id);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            test_gate::clear_when_blocking();
+            CURRENT_THREAD.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = CURRENT_THREAD.with(|cell| cell.replace(new_thread(0, 0, 0)));
+    let _cleanup = Cleanup(previous);
+
+    let run_loop = get_current();
+    let mode = string::make(DEFAULT_MODE);
+    let port = runtime::send(runtime::class_named("NSPort"), "port", &[]);
+    runtime::send(run_loop, "addPort:forMode:", &[port, mode]);
+
+    let context = CFRunLoopObserverContext {
+        info: run_loop,
+        ..CFRunLoopObserverContext::default()
+    };
+    let observer = observer_create(0, BEFORE_WAITING, true, 0, Some(on_before_waiting), &context);
+    add_observer(run_loop, observer, mode);
+
+    TURNS.store(0, Ordering::SeqCst);
+    let blocked = Arc::new(test_gate::Gate::new());
+    test_gate::open_when_blocking(&blocked);
+    let result = run_in_mode(mode, 60.0, 1);
+    test_gate::clear_when_blocking();
+
+    remove_observer(run_loop, observer, mode);
+    invalidate_observer(observer);
+    counted::release(observer);
+    runtime::send(run_loop, "removePort:forMode:", &[port, mode]);
+
+    assert_eq!(result, STOPPED, "CFRunLoopWakeUp must not count as a handled source");
+    assert_eq!(
+        TURNS.load(Ordering::SeqCst),
+        2,
+        "BeforeWaiting wake-up must trigger a second turn"
+    );
+    assert_eq!(
+        blocked.opened(),
+        0,
+        "BeforeWaiting wake-up must skip waiting instead of blocking"
+    );
 }

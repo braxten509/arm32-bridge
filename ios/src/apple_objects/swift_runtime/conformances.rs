@@ -336,6 +336,9 @@ fn parse_conformance_descriptor(descriptor_address: usize) -> Option<RegisteredC
         }
         _ => type_reference_address,
     };
+    if type_key == 0 {
+        return None;
+    }
     Some(RegisteredConformance {
         descriptor_address,
         protocol_address,

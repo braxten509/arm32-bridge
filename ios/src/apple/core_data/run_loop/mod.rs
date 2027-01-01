@@ -49,7 +49,7 @@ pub(super) use loop_core::current_run_loop;
 pub(in crate::apple::core_data) use loop_core::{add_common_mode, is_loop_common_mode};
 pub use loop_core::{
     is_main_thread, is_main_thread_id, main_thread_id, mark_main_thread, post, post_after, post_to, post_to_object,
-    run_main_loop, this_threads_loop, wake_main, Loop, Work,
+    run_main_loop, this_threads_loop, wake_main, wake_object, Loop, Work,
 };
 pub use perform::perform_pending;
 #[cfg(feature = "own_tests")]

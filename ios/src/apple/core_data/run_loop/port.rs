@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use super::loop_core::loop_of;
+use super::mode_name;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -42,8 +43,8 @@ pub(super) fn register() {
             ("isValid", is_valid as usize),
             ("delegate", delegate as usize),
             ("setDelegate:", set_delegate as usize),
-            ("scheduleInRunLoop:forMode:", ignore_loop as usize),
-            ("removeFromRunLoop:forMode:", ignore_loop as usize),
+            ("scheduleInRunLoop:forMode:", schedule_in_loop as usize),
+            ("removeFromRunLoop:forMode:", remove_from_loop as usize),
             ("copyWithZone:", same_port as usize),
         ],
     );
@@ -146,22 +147,36 @@ extern "C" fn set_delegate(this: Id, _: Sel, object: Id) {
     property_set(this, DELEGATE, object as u64);
 }
 
-extern "C" fn ignore_loop(_: Id, _: Sel, _run_loop: Id, _mode: Id) {}
+extern "C" fn schedule_in_loop(this: Id, _: Sel, run_loop: Id, mode: Id) {
+    if run_loop != 0 {
+        run_loop_add_port(run_loop, 0, this, mode);
+    }
+}
+
+extern "C" fn remove_from_loop(this: Id, _: Sel, run_loop: Id, mode: Id) {
+    if run_loop != 0 {
+        run_loop_remove_port(run_loop, 0, this, mode);
+    }
+}
 
 extern "C" fn same_port(this: Id, _: Sel, _zone: usize) -> Id {
     counted::retain(this)
 }
 
-/// A run loop keeps the ports added to it.
-extern "C" fn run_loop_add_port(this: Id, _: Sel, port: Id, _mode: Id) {
-    loop_of(this).ports.fetch_add(1, Ordering::Relaxed);
+/// A run loop keeps the ports added to it, per mode.
+extern "C" fn run_loop_add_port(this: Id, _: Sel, port: Id, mode: Id) {
+    if port == 0 {
+        return;
+    }
+    loop_of(this).add_port(port, mode_name(mode));
     counted::keep(port);
 }
 
-extern "C" fn run_loop_remove_port(this: Id, _: Sel, port: Id, _mode: Id) {
-    let fewer = |count: usize| count.checked_sub(1);
-    let _ = loop_of(this)
-        .ports
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, fewer);
-    counted::release(port);
+extern "C" fn run_loop_remove_port(this: Id, _: Sel, port: Id, mode: Id) {
+    if port == 0 {
+        return;
+    }
+    if loop_of(this).remove_port(port, &mode_name(mode)) {
+        counted::release(port);
+    }
 }

@@ -12,17 +12,16 @@
 //! `CFMachPort*` C entry points, and `CFMessagePort*` C entry points.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::run_loop_sources::create_simple_source;
+use super::run_loop_sources::{create_simple_source, create_version1_source};
 use crate::apple::core_data::string;
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_system::mach;
 use crate::loader::symbols::Registry;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
-const FIRST_SYNTHETIC_MACH_PORT: u32 = 0x1000;
 const MESSAGE_PORT_SUCCESS: i32 = 0;
 const MESSAGE_PORT_IS_INVALID: i32 = -3;
 
@@ -55,7 +54,6 @@ struct MessagePortState {
     valid: bool,
 }
 
-static NEXT_MACH_PORT: AtomicU32 = AtomicU32::new(FIRST_SYNTHETIC_MACH_PORT);
 static MACH_PORT_CLASS: OnceLock<Class> = OnceLock::new();
 static MACH_PORT_TYPE_ID: OnceLock<usize> = OnceLock::new();
 static MESSAGE_PORT_CLASS: OnceLock<Class> = OnceLock::new();
@@ -224,15 +222,44 @@ extern "C" fn cf_mach_port_create(
     context: *const CFPortContext,
     should_free_info: *mut bool,
 ) -> Id {
-    let port = NEXT_MACH_PORT.fetch_add(1, Ordering::Relaxed);
+    let port = mach::allocate_send_port();
     cf_mach_port_create_with_port(allocator, port, callout, context, should_free_info)
+}
+
+extern "C" fn cf_mach_port_retain_info(info: usize) -> usize {
+    counted::retain(info)
+}
+
+extern "C" fn cf_mach_port_release_info(info: usize) {
+    counted::release(info);
+}
+
+extern "C" fn cf_mach_port_perform(message: *mut u8, size: isize, _allocator: usize, info: usize) -> *mut u8 {
+    let dispatch = {
+        let table = mach_ports().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        table
+            .get(&info)
+            .filter(|state| state.valid)
+            .map(|state| (state.callout, state.context.info))
+    };
+    if let Some((Some(callout), context_info)) = dispatch {
+        callout(info, message, size, context_info);
+    }
+    std::ptr::null_mut()
 }
 
 extern "C" fn cf_mach_port_create_source(_allocator: usize, port: Id, order: isize) -> Id {
     if port == 0 {
         return 0;
     }
-    create_simple_source(order, port, None)
+    create_version1_source(
+        order,
+        port,
+        Some(cf_mach_port_retain_info),
+        Some(cf_mach_port_release_info),
+        Some(cf_mach_port_get_port),
+        Some(cf_mach_port_perform),
+    )
 }
 
 extern "C" fn cf_mach_port_get_context(port: Id, context: *mut CFPortContext) {

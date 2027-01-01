@@ -27,6 +27,23 @@ std::arch::global_asm!(
     "ldr x20, [sp, #16]",
     "ldp x29, x30, [sp], #32",
     "ret",
+    // call_executor_enqueue(function: x0, job: x1, metadata: x2, witness: x3, self_value: x4).
+    // Calls Swift's `Executor.enqueue(_ job: UnownedJob)` witness with `swiftself` in x20.
+    ".globl ios_swift_call_executor_enqueue",
+    ".p2align 2",
+    "ios_swift_call_executor_enqueue:",
+    "stp x29, x30, [sp, #-32]!",
+    "str x20, [sp, #16]",
+    "mov x29, sp",
+    "mov x16, x0",
+    "mov x0, x1",
+    "mov x1, x2",
+    "mov x2, x3",
+    "mov x20, x4",
+    "blr x16",
+    "ldr x20, [sp, #16]",
+    "ldp x29, x30, [sp], #32",
+    "ret",
     // invoke_async(function: x0, argument: x1, context: x2, self_value: x3).
     ".globl ios_swift_invoke_async",
     ".p2align 2",
@@ -112,6 +129,14 @@ std::arch::global_asm!(
 extern "C" {
     /// Calls a Swift function that takes `value` as its `self`.
     pub(super) fn ios_swift_call_with_self(function: usize, value: usize);
+    /// Calls a Swift `Executor.enqueue(_ job: UnownedJob)` protocol witness.
+    pub(super) fn ios_swift_call_executor_enqueue(
+        function: usize,
+        job: usize,
+        self_metadata: usize,
+        witness_table: usize,
+        self_value: usize,
+    );
     /// Runs a `swiftasync` function until it suspends or finishes.
     pub(super) fn ios_swift_invoke_async(function: usize, argument: usize, context: usize, self_value: usize);
     pub(super) fn ios_swift_task_complete();

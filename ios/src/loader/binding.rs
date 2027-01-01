@@ -70,12 +70,29 @@ pub(super) fn bind(images: &[&Loaded], new: &[&Loaded], report: &mut LoadReport)
         .chain(["dyld_stub_binder"])
         .collect();
     for file in new {
-        let mut chosen: HashMap<(i64, &str, bool), usize> = HashMap::new();
+        let superclass_slots = objc_superclass_slots(file);
+        let mut chosen: HashMap<(i64, &str, bool, bool), usize> = HashMap::new();
         for bind in file.image.binds.iter().filter(|bind| bind.kind != BindKind::Weak) {
-            let key = (bind.library_ordinal, bind.symbol.as_str(), bind.weak_import);
+            let target_address = bind.address.wrapping_add(file.slide) as usize;
+            let is_superclass = superclass_slots.contains(&target_address);
+            let key = (
+                bind.library_ordinal,
+                bind.symbol.as_str(),
+                bind.weak_import,
+                is_superclass,
+            );
             let value = *chosen.entry(key).or_insert_with(|| {
                 let is_function = functions.contains(bind.symbol.as_str());
-                resolve(images, file, bind, is_function, binder, &mut stubs, report)
+                resolve(
+                    images,
+                    file,
+                    bind,
+                    is_function,
+                    is_superclass,
+                    binder,
+                    &mut stubs,
+                    report,
+                )
             });
             write(file, bind, value);
         }
@@ -127,7 +144,40 @@ pub(super) fn find_anywhere<'a>(
 
 fn write(file: &Loaded, bind: &Bind, value: usize) {
     let place = bind.address.wrapping_add(file.slide) as *mut u64;
-    unsafe { place.write_unaligned((value as u64).wrapping_add(bind.addend as u64)) };
+    let written = if bind.weak_import && value == 0 {
+        0
+    } else {
+        (value as u64).wrapping_add(bind.addend as u64)
+    };
+    unsafe { place.write_unaligned(written) };
+}
+
+/// Collects the slid addresses of `superclass` fields on every Objective-C class and metaclass
+/// defined in `file` (after rebases have resolved `__objc_classlist` and each class's `isa`).
+fn objc_superclass_slots(file: &Loaded) -> HashSet<usize> {
+    const DATA_SEGMENTS: &[&str] = &["__DATA", "__DATA_CONST", "__DATA_DIRTY"];
+    const POINTER_BYTES: usize = 8;
+    let mut slots = HashSet::new();
+    for segment in DATA_SEGMENTS {
+        let Some(section) = file.image.section(segment, "__objc_classlist") else {
+            continue;
+        };
+        let start = section.address.wrapping_add(file.slide) as usize;
+        let count = section.size as usize / POINTER_BYTES;
+        for index in 0..count {
+            let cell = start + index * POINTER_BYTES;
+            let class = unsafe { (cell as *const usize).read_unaligned() };
+            if class < file.start || class.saturating_add(2 * POINTER_BYTES) > file.end {
+                continue;
+            }
+            slots.insert(class + POINTER_BYTES);
+            let meta = unsafe { (class as *const usize).read_unaligned() };
+            if meta >= file.start && meta.saturating_add(2 * POINTER_BYTES) <= file.end {
+                slots.insert(meta + POINTER_BYTES);
+            }
+        }
+    }
+    slots
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -136,6 +186,7 @@ fn resolve(
     file: &Loaded,
     bind: &Bind,
     is_function: bool,
+    is_superclass: bool,
     binder: &mut Binder,
     stubs: &mut StubPage,
     report: &mut LoadReport,
@@ -185,7 +236,17 @@ fn resolve(
             None => None,
         },
     };
-    found.unwrap_or_else(|| binder.value(name, library, is_function, bind.weak_import, stubs, report))
+    found.unwrap_or_else(|| {
+        binder.value(
+            name,
+            library,
+            is_function,
+            bind.weak_import,
+            is_superclass,
+            stubs,
+            report,
+        )
+    })
 }
 
 /// A name of the file itself: offered, or only in its symbol table.

@@ -12,7 +12,9 @@
 //! (`settled`, `change_state`, `register`), private UIApplication/pool/block entry points,
 //! launch helpers, and lifecycle unit tests.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use super::{app_widgets, background_scheduler, background_tasks, game_center, links};
 use crate::apple::core_data::foundation;
@@ -65,6 +67,42 @@ static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
 static LAUNCHED: AtomicBool = AtomicBool::new(false);
 static LAUNCH_FOCUSED: AtomicBool = AtomicBool::new(true);
 
+/// Pending lifecycle deliveries serialized so re-entrant run-loop pumps stay in order.
+struct DeliveryQueue {
+    delivering: bool,
+    pending: VecDeque<Box<dyn FnOnce() + Send>>,
+}
+
+static DELIVERY: Mutex<DeliveryQueue> = Mutex::new(DeliveryQueue {
+    delivering: false,
+    pending: VecDeque::new(),
+});
+
+/// Clears `delivering` if a callback unwinds, and reschedules remaining deliveries.
+struct DrainGuard;
+
+impl Drop for DrainGuard {
+    fn drop(&mut self) {
+        let has_more = {
+            let mut queue = DELIVERY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue.delivering = false;
+            !queue.pending.is_empty()
+        };
+        if has_more {
+            run_loop::post(run_loop::Work::Native(Box::new(drain_pending)));
+        }
+    }
+}
+
+/// Decrements `UNANSWERED` once a single queued delivery completes or unwinds.
+struct CountGuard;
+
+impl Drop for CountGuard {
+    fn drop(&mut self) {
+        UNANSWERED.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Records initial focus before UIApplicationMain can run on the game thread.
 #[cfg(target_os = "android")]
 pub fn set_launch_focus(focused: bool) {
@@ -99,9 +137,51 @@ pub fn change_state(visible: bool, focused: bool) {
 fn enqueue(work: impl FnOnce() + Send + 'static) {
     UNANSWERED.fetch_add(1, Ordering::AcqRel);
     run_loop::post(run_loop::Work::Native(Box::new(move || {
-        work();
-        UNANSWERED.fetch_sub(1, Ordering::AcqRel);
+        deliver(Box::new(work));
     })));
+}
+
+fn deliver(work: Box<dyn FnOnce() + Send>) {
+    {
+        let mut queue = DELIVERY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.pending.push_back(work);
+        if queue.delivering {
+            return;
+        }
+        queue.delivering = true;
+    }
+    drain_deliveries();
+}
+
+fn drain_pending() {
+    {
+        let mut queue = DELIVERY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.delivering || queue.pending.is_empty() {
+            return;
+        }
+        queue.delivering = true;
+    }
+    drain_deliveries();
+}
+
+fn drain_deliveries() {
+    let active = DrainGuard;
+    loop {
+        let next = {
+            let mut queue = DELIVERY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let next = queue.pending.pop_front();
+            if next.is_none() {
+                queue.delivering = false;
+                std::mem::forget(active);
+                return;
+            }
+            next
+        };
+        if let Some(work) = next {
+            let _count = CountGuard;
+            work();
+        }
+    }
 }
 
 fn transition(target: usize) {
