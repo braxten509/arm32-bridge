@@ -104,7 +104,7 @@ pub use scenes::{class_of_name, connect_launch_scene, scene_state_changed, uses_
 pub(in crate::apple::screens) use screen::screen_direction;
 pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};
-pub use screen::{place_upright, turn_interface, turn_upright_views, window_turn};
+pub use screen::{keeps_start_way, place_upright, turn_interface, turn_upright_views, window_turn};
 pub use state::{
     convert_rect, send_rect, view_frame, view_state, view_state_mut, view_state_raw, window_of, ViewState,
 };

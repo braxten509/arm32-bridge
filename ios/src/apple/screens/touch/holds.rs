@@ -175,6 +175,9 @@ fn replay_pending(pending: Vec<(i32, Id, Message)>) {
             let first = &pending[start].2;
             let mut groups: Vec<(Id, i32, Vec<Id>)> = Vec::new();
             for (finger, view, message) in &pending[start..index] {
+                if first.selector == "touchesBegan:withEvent:" {
+                    mark_touch(*finger, |touch| touch.began_sent = true);
+                }
                 group_touch(&mut groups, *view, *finger, message.object);
             }
             for (view, finger, objects) in groups {

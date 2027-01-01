@@ -206,11 +206,23 @@ impl Message {
         state: Arc<Snapshot>,
         history: Arc<[History]>,
     ) -> Message {
+        Self::in_phase_batch(batch, Phase::Moved, object, event, state, history)
+    }
+
+    /// Captures a message belonging to a shared multi-finger batch of any phase.
+    pub(super) fn in_phase_batch(
+        batch: u64,
+        phase: Phase,
+        object: Id,
+        event: Id,
+        state: Arc<Snapshot>,
+        history: Arc<[History]>,
+    ) -> Message {
         Message {
             order: NEXT_MESSAGE_ORDER.fetch_add(1, Ordering::Relaxed),
             batch: Some(batch),
             object,
-            selector: selector_for(Phase::Moved),
+            selector: selector_for(phase),
             event,
             state,
             history,

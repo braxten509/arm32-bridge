@@ -19,6 +19,8 @@ use super::controls;
 use super::views::{clear_focus, has_focus, responder_window, retained_first_responder, take_focus};
 use crate::apple::shared::counted;
 
+#[path = "typing_composing.rs"]
+mod composing;
 #[path = "typing_editing.rs"]
 mod editing;
 #[path = "typing_keyboard.rs"]
@@ -32,6 +34,11 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::Registry;
+pub(crate) use composing::refresh_snapshot;
+pub use composing::{
+    commit_java_text, finish_composing_java_text, set_composing_java_text, set_java_composing_region,
+    set_java_selection, snapshot, ResponderSnapshot,
+};
 pub(crate) use editing::{offset_of, position_at, range_of, register_text_editing, selection, store_selection};
 pub(crate) use keyboard::keyboard_height;
 #[cfg(feature = "own_tests")]
@@ -126,6 +133,7 @@ pub(crate) fn with_responder(use_responder: impl FnOnce(Id)) {
 /// Shows again what a first responder wants at the bottom of the screen.
 pub(crate) fn reload_input_views(object: Id) {
     if has_focus(object) {
+        composing::refresh_snapshot(object);
         keyboard::show(object, responder_window(object));
     }
 }
@@ -158,6 +166,7 @@ pub fn type_text(text: &str) {
             runtime::send(object, "insertText:", &[replacement]);
             counted::release(replacement);
         }
+        composing::refresh_snapshot(object);
     });
 }
 
@@ -166,9 +175,10 @@ pub fn delete_java_text(before: usize, after: usize, by_code_point: bool) {
     with_keyboard_responder(|object| {
         if kind_of(object).is_some() {
             editing::delete_surrounding(object, before, after, by_code_point);
-        } else if before != 0 && accepts_keyboard(object) {
-            runtime::send(object, "deleteBackward", &[]);
+        } else if accepts_keyboard(object) {
+            composing::delete_custom_surrounding(object, before, after, by_code_point);
         }
+        composing::refresh_snapshot(object);
     });
 }
 
@@ -285,6 +295,8 @@ pub(super) fn take_keyboard_focus(object: Id, window: Id) -> bool {
     TAKING_OVER.with(|taking| taking.set(before));
     if focused {
         INPUT_WINDOW.with(|input| input.set(Some(window)));
+        composing::clear_fallback_if_other(object);
+        composing::refresh_snapshot(object);
         keyboard::show(object, window);
     } else if !before && with_keyboard_responder(|current| current == 0) {
         keyboard_focus_ended(window);
@@ -298,6 +310,7 @@ pub(super) fn keyboard_focus_ended(window: Id) {
     }
     if INPUT_WINDOW.with(Cell::get) == Some(window) {
         INPUT_WINDOW.with(|input| input.set(None));
+        composing::clear_snapshot();
         keyboard::hide(window);
     }
 }

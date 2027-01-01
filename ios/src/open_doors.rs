@@ -66,6 +66,8 @@ fn open_sound_and_films() {
     doors::media::open(doors::media::Doors {
         #[cfg(target_os = "android")]
         perform_live_http: crate::loader::android_http::perform_live_http,
+        #[cfg(target_os = "android")]
+        cancel_live_http: crate::loader::android_http::cancel_live_http,
     });
 }
 

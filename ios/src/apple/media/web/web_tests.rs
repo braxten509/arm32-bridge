@@ -327,3 +327,88 @@ fn url_connection_and_session_record_then_replay_offline_without_server() {
     let _ = gamebridge_offline::set_global_mode(OfflineMode::Off);
     let _ = std::fs::remove_dir_all(&temporary_root);
 }
+
+/// Verifies a large response is handed to `URLSession:dataTask:didReceiveData:` in multiple ordered pieces
+/// and that the task's counts remain readable after its finished record is released.
+#[own_test]
+fn large_session_response_streams_in_order_and_releases_task_record() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    static CHUNKS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+    static DONE: Mutex<Option<Id>> = Mutex::new(None);
+    extern "C" fn got_piece(_this: Id, _selector: Sel, _session: Id, _task: Id, piece: Id) {
+        CHUNKS.lock().unwrap().push(data::bytes(piece));
+    }
+    extern "C" fn finished(_this: Id, _selector: Sel, _session: Id, _task: Id, error: Id) {
+        *DONE.lock().unwrap() = Some(error);
+    }
+    CHUNKS.lock().unwrap().clear();
+    *DONE.lock().unwrap() = None;
+
+    let delegate_class = define_class("WebStreamOrderDelegate", "NSObject", 8);
+    methods(
+        delegate_class,
+        &[
+            ("URLSession:dataTask:didReceiveData:", got_piece as usize),
+            ("URLSession:task:didCompleteWithError:", finished as usize),
+        ],
+    );
+    let delegate = runtime::send(runtime::send(delegate_class, "alloc", &[]), "init", &[]);
+    let configuration = runtime::send(
+        runtime::class_named("NSURLSessionConfiguration"),
+        "defaultSessionConfiguration",
+        &[],
+    );
+    let main_queue = runtime::send(runtime::class_named("NSOperationQueue"), "mainQueue", &[]);
+    let session = runtime::send(
+        runtime::class_named("NSURLSession"),
+        "sessionWithConfiguration:delegate:delegateQueue:",
+        &[configuration, delegate, main_queue],
+    );
+    let url = runtime::send(
+        runtime::class_named("NSURL"),
+        "URLWithString:",
+        &[string::make("http://example.invalid/large.bin")],
+    );
+    let task = runtime::send(session, "dataTaskWithURL:", &[url]);
+    crate::apple::shared::counted::keep(task);
+    let expected: Vec<u8> = (0..(super::session_transfer::CHUNK_BYTES * 3 + 1234))
+        .map(|index| ((index * 31 + 7) & 0xFF) as u8)
+        .collect();
+    let response = gamebridge_offline::Response::ok("application/octet-stream", expected.clone());
+    let gate = super::session_control::TaskGate::new();
+    let started_mark = gate.active_now();
+    let producer = std::thread::spawn(move || {
+        super::session_transfer::stream_offline_data(
+            task,
+            url,
+            &response,
+            &gate,
+            started_mark,
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+    });
+    run_loop::run_main_loop_until(|| DONE.lock().unwrap().is_some());
+    producer.join().unwrap();
+
+    let chunks = std::mem::take(&mut *CHUNKS.lock().unwrap());
+    assert!(chunks.len() > 1, "expected multiple pieces, got {}", chunks.len());
+    let joined: Vec<u8> = chunks.into_iter().flatten().collect();
+    assert_eq!(joined, expected, "streamed pieces must reassemble in exact order");
+    assert_eq!(*DONE.lock().unwrap(), Some(0));
+    assert_eq!(
+        runtime::send(task, "countOfBytesReceived", &[]),
+        expected.len(),
+        "finished task keeps its received byte count"
+    );
+    assert_eq!(
+        runtime::send(task, "state", &[]),
+        super::session_delivery::TASK_STATE_COMPLETED
+    );
+    assert!(
+        super::session_delivery::with_task(task, |_| ()).is_none(),
+        "finished task record must be released after completion callback"
+    );
+    crate::apple::shared::counted::release(task);
+}

@@ -25,15 +25,7 @@ internal class IosScreenTurns(
 
     private val displays get() = activity.getSystemService(DisplayManager::class.java)
 
-    /** The game started on a surface of this size: nothing to tell yet. */
-    fun startedAt(
-        width: Int,
-        height: Int,
-    ) {
-        keep(width, height)
-    }
-
-    /** The surface has this size, or the display turned: the game is told if anything differs from before. */
+    /** The surface has this size, or the display turned: the game is told if anything differs, and at its start. */
     fun surface(
         width: Int,
         height: Int,

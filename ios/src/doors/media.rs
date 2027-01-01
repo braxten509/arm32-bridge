@@ -5,7 +5,7 @@
 //! Main parts, in order: the phone's own web access.
 
 #[cfg(target_os = "android")]
-use crate::apple::media::web::session_transfer::{Failure, Limits};
+use crate::apple::media::web::session_transfer::{Failure, Limits, LiveOptions};
 
 gamebridge_base::doors! {
     /// Asks the phone app to fetch something from the web.
@@ -13,7 +13,10 @@ gamebridge_base::doors! {
     fn perform_live_http(
         request: &gamebridge_offline::Request,
         limits: Limits,
-        destination: Option<&std::path::Path>,
-        task: usize,
+        options: LiveOptions<'_>,
     ) -> Result<gamebridge_offline::Response, Failure>;
+
+    /// Interrupts an in-flight Android HTTP connection for a cancelled task.
+    #[cfg(target_os = "android")]
+    fn cancel_live_http(task: usize);
 }

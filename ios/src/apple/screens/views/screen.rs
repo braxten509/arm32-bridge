@@ -11,6 +11,7 @@
 //! Main parts, in order: screen constants and types, public screen-size and turning helpers,
 //! internal geometry/orientation/launch-image helpers, Objective-C methods, and `register`.
 
+use super::helper_direction::FIRST_SDK_WITH_MASKS;
 use super::state::{send_rect, view_state};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
@@ -73,6 +74,8 @@ const ORIENTATION_LANDSCAPE_LEFT: isize = 4;
 static MAIN_SCREEN: OnceLock<Id> = OnceLock::new();
 /// The way a program asked the interface to face since it started; 0 is the way it started.
 static TURNED: AtomicIsize = AtomicIsize::new(0);
+/// The way the phone was held as the game was started, a `UIInterfaceOrientation`; 0 until told.
+static HELD_AT_START: AtomicIsize = AtomicIsize::new(0);
 /// Whether the phone itself is in dark mode (used when `Info.plist` does not lock a look).
 static SYSTEM_DARK: AtomicBool = AtomicBool::new(false);
 
@@ -289,8 +292,34 @@ pub(super) fn geometry_for(screen: (f64, f64, f64), info: Option<&plist::Value>)
 
 pub(super) fn current_geometry() -> Geometry {
     static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
-    let start = *GEOMETRY.get_or_init(|| geometry_for(raw_screen_points(), app_info().or_else(no_game_info)));
+    let start = *GEOMETRY.get_or_init(|| {
+        let geometry = geometry_for(raw_screen_points(), app_info().or_else(no_game_info));
+        face_as_held(geometry.interface);
+        geometry
+    });
     turned(start, TURNED.load(Ordering::Relaxed))
+}
+
+/// Keeps the way the phone is held as the game starts. Only the first word is that; false for any later one.
+pub fn keeps_start_way(orientation: isize) -> bool {
+    HELD_AT_START
+        .compare_exchange(0, orientation, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// A phone held the other way round at the start: the game faces that way from its first line, where its
+/// plist allows. A game from before iOS 6 is asked way by way, which nothing can be before it runs.
+fn face_as_held(start: Interface) {
+    let held = HELD_AT_START.load(Ordering::Relaxed);
+    let upright = |way| matches!(way, ORIENTATION_PORTRAIT | ORIENTATION_PORTRAIT_UPSIDE_DOWN);
+    if held != start.orientation
+        && (1..=4).contains(&held)
+        && start.mask & (1 << held) != 0
+        && upright(held) == upright(start.orientation)
+        && sdk_of_app().is_none_or(|sdk| sdk >= FIRST_SDK_WITH_MASKS)
+    {
+        turn_interface(held);
+    }
 }
 
 /// The same screen facing another way: turning between upright and sideways swaps its sides.

@@ -19,12 +19,13 @@ use gamebridge_offline::{Request, Response};
 use super::connection::is_cancelled;
 use super::connection_schedule as schedule;
 use super::conversation::{address_of, in_pool};
+use super::session_control::TaskGate;
 use super::session_delivery;
 use super::transport::{extract_ns_url_request, response_object};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::network::support::allocate_answer_block;
 use crate::apple::shared::counted;
-use crate::apple::shared::properties::{property_get, property_set_held};
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach::{block_release, BlockHeader};
 
@@ -77,7 +78,7 @@ fn current_request(object: Id, original: Id) -> Id {
 pub(super) fn go_on_unasked(object: Id, original: Id, next: Request) -> Option<Request> {
     in_pool(|| {
         let request = next_request_object(current_request(object, original), &next);
-        property_set_held(object, CURRENT_REQUEST, request);
+        property_set_object(object, CURRENT_REQUEST, request);
     });
     Some(next)
 }
@@ -108,7 +109,7 @@ pub(super) fn ask_connection_delegate(connection: Id, request: Id, answer: Id) -
     if chosen == 0 || is_cancelled(connection) {
         return None;
     }
-    property_set_held(connection, CURRENT_REQUEST, chosen);
+    property_set_object(connection, CURRENT_REQUEST, chosen);
     Some(chosen)
 }
 
@@ -134,7 +135,15 @@ pub(super) fn connection_goes_on(
 // ----- NSURLSession -----
 
 /// Asks a session's delegate whether `task` goes on to `next`, and waits for its block to be called.
-pub(super) fn task_goes_on(task: Id, address: &str, answer: &Response, next: Request) -> Option<Request> {
+pub(super) fn task_goes_on(
+    task: Id,
+    address: &str,
+    answer: &Response,
+    next: Request,
+    gate: &TaskGate,
+    started_mark: Duration,
+    resource_limit: Duration,
+) -> Option<Request> {
     let original = session_delivery::with_task(task, |record| record.request_object)?;
     let Some(session) = session_delivery::redirect_listener(task) else {
         return go_on_unasked(task, original, next);
@@ -152,11 +161,17 @@ pub(super) fn task_goes_on(task: Id, address: &str, answer: &Response, next: Req
         block_release(block as *mut BlockHeader);
     });
     loop {
-        match receiver.recv_timeout(LOOK_AGAIN) {
-            Ok(chosen) => return chosen.filter(|_| !session_delivery::cancelled(task)),
+        if gate.is_cancelled() || session_delivery::cancelled(task) {
+            return None;
+        }
+        let remaining = gate.active_remaining_since(started_mark, resource_limit);
+        if remaining.is_zero() {
+            return None;
+        }
+        match receiver.recv_timeout(remaining.min(LOOK_AGAIN)) {
+            Ok(chosen) => return chosen.filter(|_| !gate.is_cancelled() && !session_delivery::cancelled(task)),
             // The game let go of the block without calling it.
             Err(RecvTimeoutError::Disconnected) => return None,
-            Err(RecvTimeoutError::Timeout) if session_delivery::cancelled(task) => return None,
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
@@ -167,7 +182,7 @@ fn choice_block(task: Id, sender: Sender<Option<Request>>) -> usize {
     allocate_answer_block(Box::new(move |request| {
         let chosen = extract_ns_url_request(request).filter(|_| !session_delivery::cancelled(task));
         if chosen.is_some() {
-            property_set_held(task, CURRENT_REQUEST, request);
+            property_set_object(task, CURRENT_REQUEST, request);
         }
         let _ = sender.send(chosen.map(|(_, request)| request));
     }))

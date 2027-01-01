@@ -11,6 +11,7 @@
 //! Main parts, in order: job submodules (`delivery`, `geometry`, `hit_test`, `objects`,
 //! `test_taps`, and split companion tests), public and crate-internal re-exports, and `register`.
 
+mod batch;
 pub mod delivery;
 pub mod geometry;
 mod hit_test;
@@ -21,6 +22,8 @@ pub mod samples;
 mod test_pinches;
 pub mod test_taps;
 
+#[cfg(feature = "own_tests")]
+mod batch_tests;
 #[cfg(feature = "own_tests")]
 mod delivery_tests;
 #[cfg(feature = "own_tests")]

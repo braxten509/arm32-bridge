@@ -454,7 +454,8 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResize(
     crate::apple::graphics::eagl::window_resized();
 }
 
-/// Reports a real display rotation or size change from Android to settle on the game's main thread.
+/// Reports a real display rotation or size change from Android to settle on the game's main thread. The first
+/// report comes before the game is started and says how the phone is held then.
 #[no_mangle]
 pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDisplayTurned(
     _environment: *mut JNIEnv,
@@ -463,6 +464,9 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDisplayTurne
     height: jint,
     orientation: jint,
 ) {
+    if crate::apple::screens::views::keeps_start_way(orientation as isize) {
+        return;
+    }
     crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
         crate::apple::screens::scene_windows::screen_resized(width, height, orientation as isize);
     })));

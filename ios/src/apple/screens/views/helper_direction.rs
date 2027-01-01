@@ -19,7 +19,7 @@ use crate::apple::core_data::system_version::sdk_of_app;
 use crate::apple_objects::runtime::{self, Id};
 
 /// From this SDK on, the window's root view controller and its `supportedInterfaceOrientations` decide.
-const FIRST_SDK_WITH_MASKS: u32 = 6;
+pub(super) const FIRST_SDK_WITH_MASKS: u32 = 6;
 /// The order in which a direction is chosen when the present one will not do.
 const PREFERRED: [isize; 4] = [3, 4, 1, 2];
 

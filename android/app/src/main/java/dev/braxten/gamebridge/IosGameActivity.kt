@@ -174,6 +174,7 @@ open class IosGameActivity :
                 deleted = { before, after, byCodePoint ->
                     if (started) nativeDeleteText(before, after, byCodePoint)
                 },
+                isStarted = { started },
             )
         root.addView(keyboard, FrameLayout.LayoutParams(1, 1))
         keyboard.follow(root) { top ->
@@ -454,6 +455,8 @@ open class IosGameActivity :
         nativeConnectivity(gameNetwork.current())
         // Not before now: the sound's news goes to the engine, which was only just loaded.
         if (resumed) audioSession.startWatching()
+        // Before the game's first code can ask which way the phone is held.
+        turns.surface(width, height)
         if (!nativeStart(
                 holder.surface,
                 app,
@@ -471,7 +474,6 @@ open class IosGameActivity :
         }
         startedApp = app
         pendingSurface = null
-        turns.startedAt(width, height)
         nameCard(File(app), name)
         network = gameNetwork.also { it.start() }
         if (visibleScreen !== this) nativeLifecycle(false, false)
@@ -802,14 +804,33 @@ open class IosGameActivity :
         idleMillis: Int,
         resourceMillis: Int,
         destination: String?,
+        spoolFolder: String?,
         task: Long,
+        transferId: Long,
+        uploadLength: Long,
+        resumeOffset: Long,
+        flags: Int,
     ): ByteArray? {
         val transfer =
-            OfflineIosHttp.Transfer(idleMillis, resourceMillis, destination) { count, total, expected ->
+            OfflineIosHttp.Transfer(
+                idleMillis,
+                resourceMillis,
+                destination,
+                spoolFolder,
+                task,
+                transferId,
+                uploadLength,
+                resumeOffset,
+                flags,
+            ) { count, total, expected ->
                 nativeDownloadProgress(task, count, total, expected)
             }
         return OfflineIosHttp.perform(method, urlString, headerLines, body, transfer)
     }
+
+    /** Called by the iOS network layer to interrupt an active HTTP connection when a task cancels. */
+    @Suppress("unused")
+    fun cancelLiveHttp(task: Long) = OfflineIosHttp.cancel(task)
 
     /** Called over JNI by the iOS TLS layer to drive one Android SSLEngine request. */
     @Suppress("unused")

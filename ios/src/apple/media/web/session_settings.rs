@@ -8,9 +8,13 @@
 //! Main parts, in order: `register` with the three lists of settings, `fill_configuration`,
 //! uploads and resumed downloads, and the methods that hand tasks to a block.
 
-use super::session::create_task_of;
-use super::session_delivery::{on_queue, open_tasks, with_task, TaskKind};
-use crate::apple::core_data::collections;
+use std::path::PathBuf;
+
+use super::session::{create_task_of, create_task_with};
+use super::session_delivery::{cancel_producing_resume_data, on_queue, open_tasks, TaskKind};
+use super::session_resume::decode_resume_data;
+use super::session_upload::UploadSource;
+use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::done_blocks::DoneBlock;
 use crate::apple::shared::object::methods;
@@ -97,7 +101,7 @@ pub(super) fn register() {
     );
     methods(
         runtime::class_named("NSURLSessionDownloadTask"),
-        &[("cancelByProducingResumeData:", cancel_without_resume_data as usize)],
+        &[("cancelByProducingResumeData:", cancel_with_resume_data as usize)],
     );
 }
 
@@ -121,13 +125,19 @@ pub(super) fn fill_configuration(configuration: Id) {
 
 /// A task that sends `request` with `body` in place of the request's own.
 fn upload(session: Id, request: Id, body: Id, handler: usize) -> Id {
-    let request = runtime::send(request, "mutableCopy", &[]);
-    runtime::send(request, "setHTTPBody:", &[body]);
-    create_task_of(UPLOAD_TASK, session, request, handler, TaskKind::Data)
+    let copied = runtime::send(request, "mutableCopy", &[]);
+    runtime::send(copied, "setHTTPBody:", &[body]);
+    let task = create_task_of(UPLOAD_TASK, session, copied, handler, TaskKind::Data);
+    counted::release(copied);
+    task
 }
 
-fn file_contents(address: Id) -> Id {
-    runtime::send(runtime::class_named("NSData"), "dataWithContentsOfURL:", &[address])
+fn file_path(address: Id) -> Option<PathBuf> {
+    if address == 0 {
+        return None;
+    }
+    let path = string::get(runtime::send(address, "path", &[]));
+    (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
 extern "C" fn upload_data(this: Id, _: Sel, request: Id, body: Id) -> Id {
@@ -139,31 +149,68 @@ extern "C" fn upload_data_handler(this: Id, _: Sel, request: Id, body: Id, handl
 }
 
 extern "C" fn upload_file(this: Id, _: Sel, request: Id, address: Id) -> Id {
-    upload(this, request, file_contents(address), 0)
+    upload_file_with(this, request, address, 0)
 }
 
 extern "C" fn upload_file_handler(this: Id, _: Sel, request: Id, address: Id, handler: usize) -> Id {
-    upload(this, request, file_contents(address), handler)
+    upload_file_with(this, request, address, handler)
+}
+
+fn upload_file_with(session: Id, request: Id, address: Id, handler: usize) -> Id {
+    let source = match file_path(address) {
+        Some(path) => UploadSource::File(path),
+        None => UploadSource::Empty,
+    };
+    create_task_with(
+        UPLOAD_TASK,
+        session,
+        request,
+        handler,
+        TaskKind::Data,
+        Some(source),
+        None,
+    )
 }
 
 extern "C" fn upload_streamed(this: Id, _: Sel, request: Id) -> Id {
-    create_task_of(UPLOAD_TASK, this, request, 0, TaskKind::Data)
+    let source = UploadSource::Stream {
+        stream: 0,
+        streamed_request: true,
+        declared_length: None,
+    };
+    create_task_with(UPLOAD_TASK, this, request, 0, TaskKind::Data, Some(source), None)
 }
 
-/// We never hand out data to resume with, so such a task ends with an error, as Apple's does
-/// for data it can't use.
-extern "C" fn resume_download(this: Id, selector: Sel, data: Id) -> Id {
-    resume_download_handler(this, selector, data, 0)
+extern "C" fn resume_download(this: Id, selector: Sel, resume_data: Id) -> Id {
+    resume_download_handler(this, selector, resume_data, 0)
 }
 
-extern "C" fn resume_download_handler(this: Id, _: Sel, _data: Id, handler: usize) -> Id {
-    create_task_of("NSURLSessionDownloadTask", this, 0, handler, TaskKind::Download)
+extern "C" fn resume_download_handler(this: Id, _: Sel, resume_data: Id, handler: usize) -> Id {
+    let parsed = (resume_data != 0)
+        .then(|| decode_resume_data(&data::bytes(resume_data)))
+        .flatten();
+    let Some(info) = parsed else {
+        return create_task_of("NSURLSessionDownloadTask", this, 0, handler, TaskKind::Download);
+    };
+    let url = runtime::send(
+        runtime::class_named("NSURL"),
+        "URLWithString:",
+        &[counted::autorelease(string::make(&info.url))],
+    );
+    let request = runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[url]);
+    create_task_with(
+        "NSURLSessionDownloadTask",
+        this,
+        request,
+        handler,
+        TaskKind::Download,
+        None,
+        Some(info),
+    )
 }
 
-extern "C" fn cancel_without_resume_data(this: Id, _: Sel, handler: usize) {
-    let session = with_task(this, |record| record.session).unwrap_or(0);
-    runtime::send(this, "cancel", &[]);
-    call_later(session, handler, &[0]);
+extern "C" fn cancel_with_resume_data(this: Id, _: Sel, handler: usize) {
+    cancel_producing_resume_data(this, handler);
 }
 
 // ----- Handing tasks to a block -----

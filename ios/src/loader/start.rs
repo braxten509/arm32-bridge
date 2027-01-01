@@ -27,6 +27,7 @@ pub fn run(app_folder: &str) -> Result<(), String> {
         });
     }
     super::run::setup();
+    crate::apple::media::web::cleanup_stale_temp_files();
     let program = find_program(&app_folder)?;
     // armv7-only programs run on the translator; the window, run loop and the rest stay ours.
     let file = std::fs::read(&program).map_err(|error| format!("can't read {program}: {error}"))?;
