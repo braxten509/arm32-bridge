@@ -209,7 +209,7 @@ fn es1_frames_reach_the_window_and_the_game_state_stays() {
     let before = (gl_floats(0x0BA6, 16), gl_floats(0x0BA7, 16)); // modelview, projection
 
     let (window_width, window_height) = (64u32, 48u32);
-    eagl::use_test_window(window_width as i32, window_height as i32);
+    let test_window = eagl::use_test_window(window_width as i32, window_height as i32);
     assert_ne!(
         objc_runtime::send(context, "presentRenderbuffer:", &[GL_RENDERBUFFER_OES as usize]),
         0,
@@ -280,7 +280,7 @@ fn es1_frames_reach_the_window_and_the_game_state_stays() {
             "black around the picture"
         );
     }
-    eagl::use_test_window(0, 0);
+    drop(test_window);
     make_current(0);
 }
 
@@ -386,7 +386,7 @@ fn es3_frames_are_turned_with_the_layers_view_and_game_state_stays() {
     call("glActiveTexture", [GL_TEXTURE2, 0, 0, 0], &[]);
 
     let (window_width, window_height) = (64u32, 48u32);
-    eagl::use_test_window(window_width as i32, window_height as i32);
+    let test_window = eagl::use_test_window(window_width as i32, window_height as i32);
     assert_ne!(
         objc_runtime::send(context, "presentRenderbuffer:", &[GL_RENDERBUFFER as usize]),
         0,
@@ -452,7 +452,7 @@ fn es3_frames_are_turned_with_the_layers_view_and_game_state_stays() {
         "bottom-right lands top-right"
     );
 
-    eagl::use_test_window(0, 0);
+    drop(test_window);
     make_current(0);
 }
 
