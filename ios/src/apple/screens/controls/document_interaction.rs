@@ -1,50 +1,35 @@
 //! `UIDocumentInteractionController`: file UTI/name/icon metadata, Quick Look preview, and action menus.
 //!
-//! Used by `super::register_late`. Uses `super::{control, fonts, helpers, phone_share}`, `screens::{traits, views}`,
-//! `core_data::{collections, string}`, `graphics::{drawing, geometry, layers}`, `shared`, and
-//! `apple_objects::runtime`.
+//! Used by `super::register_late`. Uses `super::{document_overlay, helpers, phone_documents, phone_share}`,
+//! `screens::views`, `core_data::{collections, run_loop, string}`, `graphics::{drawing, geometry}`,
+//! `services::phone_services`, `shared`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: constants, `register`, URL/UTI/name/icon properties, presenting previews,
 //! presenting options and open-in menus, and dismissing overlays.
 
 use std::path::Path;
 
-use super::control::TOUCH_UP_INSIDE;
-use super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
-use super::helpers::{
-    colored, copied, frame_of, get_id, new_view_named, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
+use super::document_overlay::{
+    build_menu_overlay, build_preview_overlay, overlay_layout_subviews, PreviewPayload, OVERLAY_CLASS,
 };
+use super::helpers::{copied, get_id, tell, text_of, view_class, OBJECT_INSTANCE_SIZE};
 use super::phone_documents::mime_of;
 use super::phone_share::{self, SERVICE};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::drawing::symbol_picture;
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
-use crate::apple::screens::views::{key_window, place_upright};
+use crate::apple::screens::views::key_window;
 use crate::apple::services::phone_services::{self, News};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const OVERLAY_CLASS: &str = "GameBridgeDocumentOverlayView";
 const MENU_NONE: u64 = 0;
 const MENU_OPTIONS: u64 = 1;
 const MENU_OPEN_IN: u64 = 2;
 
 const MAX_TEXT_PREVIEW_BYTES: usize = 65_536;
-const HEADER_HEIGHT: f64 = 52.0;
-const SHEET_MARGIN: f64 = 12.0;
-const SHEET_GAP: f64 = 8.0;
-const SHEET_MAX_WIDTH: f64 = 400.0;
-const ROW_HEIGHT: f64 = 48.0;
-const CORNER_RADIUS: f64 = 13.0;
-const BUTTON_TEXT_SIZE: f64 = 17.0;
-
-const SURFACE_FILL: Shade = ([0.97, 0.97, 0.98, 0.98], [0.14, 0.14, 0.16, 0.98]);
-const TEXT_COLOR: Shade = ([0.08, 0.08, 0.10, 1.0], [0.95, 0.95, 0.97, 1.0]);
-const TINT_COLOR: Shade = ([0.0, 0.478, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
 
 /// Registers `UIDocumentInteractionController` and its overlay view.
 pub(super) fn register() {
@@ -95,6 +80,7 @@ pub(super) fn register() {
             ("_documentCopy:", copy_tapped as usize),
             ("_documentShareOut:", share_out_tapped as usize),
             ("_documentCancelMenu:", cancel_menu_tapped as usize),
+            ("layoutSubviews", overlay_layout_subviews as usize),
         ],
     );
 }
@@ -226,11 +212,6 @@ extern "C" fn gesture_recognizers(this: Id, _: Sel) -> Id {
 
 // ----- Preview -----
 
-enum PreviewPayload {
-    Image(Id),
-    Text(String),
-}
-
 fn load_preview_payload(path: &str) -> Option<PreviewPayload> {
     if path.is_empty() || !Path::new(path).is_file() {
         return None;
@@ -272,64 +253,8 @@ extern "C" fn present_preview(this: Id, _: Sel, _animated: u8) -> bool {
     dismiss_preview_internal(this);
     tell(listener, "documentInteractionControllerWillBeginPreview:", &[this]);
 
-    let overlay = new_view_named(OVERLAY_CLASS, Rect::default());
-    place_upright(window, overlay);
-    runtime::send(overlay, "setBackgroundColor:", &[shade_color(SURFACE_FILL)]);
-    property_set(overlay, "documentOwner", this as u64);
-    let bounds = frame_of(overlay);
-
     let title_text = text_of(name(this, 0));
-    let title_label = new_view_named(
-        "UILabel",
-        Rect::new(80.0, 8.0, (bounds.size.width - 160.0).max(40.0), HEADER_HEIGHT - 16.0),
-    );
-    runtime::send(title_label, "setText:", &[string::hand_out(&title_text)]);
-    runtime::send(title_label, "setFont:", &[font(BOLD_FONT, BUTTON_TEXT_SIZE)]);
-    runtime::send(title_label, "setTextColor:", &[shade_color(TEXT_COLOR)]);
-    runtime::send(title_label, "setTextAlignment:", &[1]);
-    runtime::send(overlay, "addSubview:", &[title_label]);
-    counted::release(title_label);
-
-    let done_button = new_view_named(
-        "UIButton",
-        Rect::new(bounds.size.width - 76.0, 4.0, 68.0, HEADER_HEIGHT - 8.0),
-    );
-    runtime::send(done_button, "setTitle:forState:", &[string::hand_out("Done"), 0]);
-    runtime::send(
-        done_button,
-        "setTitleColor:forState:",
-        &[shade_color(tint_blue(TINT_COLOR)), 0],
-    );
-    runtime::send(
-        done_button,
-        "addTarget:action:forControlEvents:",
-        &[overlay, runtime::sel("_documentClosePreview:"), TOUCH_UP_INSIDE],
-    );
-    runtime::send(overlay, "addSubview:", &[done_button]);
-    counted::release(done_button);
-
-    let body_frame = Rect::new(
-        0.0,
-        HEADER_HEIGHT,
-        bounds.size.width,
-        (bounds.size.height - HEADER_HEIGHT).max(40.0),
-    );
-    match payload {
-        PreviewPayload::Image(image) => {
-            let image_view = new_view_named("UIImageView", body_frame);
-            runtime::send(image_view, "setImage:", &[image]);
-            runtime::send(image_view, "setContentMode:", &[1]);
-            runtime::send(overlay, "addSubview:", &[image_view]);
-            counted::release(image_view);
-        }
-        PreviewPayload::Text(text) => {
-            let text_view = new_view_named("UITextView", body_frame);
-            runtime::send(text_view, "setEditable:", &[0]);
-            runtime::send(text_view, "setText:", &[string::hand_out(&text)]);
-            runtime::send(overlay, "addSubview:", &[text_view]);
-            counted::release(text_view);
-        }
-    }
+    let overlay = build_preview_overlay(this, window, &title_text, payload);
 
     runtime::send(window, "addSubview:", &[overlay]);
     property_set_object(this, "documentPreviewOverlay", overlay);
@@ -379,36 +304,6 @@ fn show_menu(this: Id, kind: u64) -> bool {
     };
     tell(listener, will_message, &[this]);
 
-    let overlay = new_view_named(OVERLAY_CLASS, Rect::default());
-    place_upright(window, overlay);
-    property_set(overlay, "documentOwner", this as u64);
-    let bounds = frame_of(overlay);
-
-    let backdrop = new_view_named("UIControl", Rect::new(0.0, 0.0, bounds.size.width, bounds.size.height));
-    runtime::send(backdrop, "setBackgroundColor:", &[colored([0.0, 0.0, 0.0, 0.4])]);
-    runtime::send(
-        backdrop,
-        "addTarget:action:forControlEvents:",
-        &[overlay, runtime::sel("_documentCancelMenu:"), TOUCH_UP_INSIDE],
-    );
-    runtime::send(overlay, "addSubview:", &[backdrop]);
-    counted::release(backdrop);
-
-    let card_width = (bounds.size.width - SHEET_MARGIN * 2.0).clamp(140.0, SHEET_MAX_WIDTH);
-    let card_x = (bounds.size.width - card_width) * 0.5;
-    let cancel_y = (bounds.size.height - SHEET_MARGIN - ROW_HEIGHT).max(SHEET_MARGIN);
-
-    let cancel_button = make_menu_button(
-        Rect::new(card_x, cancel_y, card_width, ROW_HEIGHT),
-        "Cancel",
-        true,
-        overlay,
-        "_documentCancelMenu:",
-    );
-    style_card(cancel_button);
-    runtime::send(overlay, "addSubview:", &[cancel_button]);
-    counted::release(cancel_button);
-
     let mut rows: Vec<(&str, &str)> = Vec::new();
     if kind == MENU_OPTIONS && load_preview_payload(&path).is_some() {
         rows.push(("Quick Look", "_documentQuickLook:"));
@@ -418,57 +313,12 @@ fn show_menu(this: Id, kind: u64) -> bool {
     }
     rows.push(("Copy", "_documentCopy:"));
 
-    let card_height = rows.len() as f64 * ROW_HEIGHT;
-    let card_y = (cancel_y - SHEET_GAP - card_height).max(SHEET_MARGIN);
-    let card = new_view_named("UIView", Rect::new(card_x, card_y, card_width, card_height));
-    style_card(card);
-    for (index, (label, action)) in rows.into_iter().enumerate() {
-        let button = make_menu_button(
-            Rect::new(0.0, index as f64 * ROW_HEIGHT, card_width, ROW_HEIGHT),
-            label,
-            false,
-            overlay,
-            action,
-        );
-        runtime::send(card, "addSubview:", &[button]);
-        counted::release(button);
-    }
-    runtime::send(overlay, "addSubview:", &[card]);
-    counted::release(card);
-
+    let overlay = build_menu_overlay(this, window, &rows);
     runtime::send(window, "addSubview:", &[overlay]);
     property_set_object(this, "documentMenuOverlay", overlay);
     property_set(this, "documentMenuKind", kind);
     counted::release(overlay);
     true
-}
-
-fn style_card(view: Id) {
-    runtime::send(view, "setBackgroundColor:", &[shade_color(SURFACE_FILL)]);
-    let layer = runtime::send(view, "layer", &[]);
-    send_struct(layer, "setCornerRadius:", CORNER_RADIUS);
-    runtime::send(view, "setClipsToBounds:", &[1]);
-}
-
-fn make_menu_button(frame: Rect, title: &str, bold: bool, target: Id, action: &str) -> Id {
-    let button = new_view_named("UIButton", frame);
-    runtime::send(button, "setTitle:forState:", &[string::hand_out(title), 0]);
-    runtime::send(
-        button,
-        "setTitleColor:forState:",
-        &[shade_color(tint_blue(TINT_COLOR)), 0],
-    );
-    let label = runtime::send(button, "titleLabel", &[]);
-    if label != 0 {
-        let weight = if bold { BOLD_FONT } else { SYSTEM_FONT };
-        runtime::send(label, "setFont:", &[font(weight, BUTTON_TEXT_SIZE)]);
-    }
-    runtime::send(
-        button,
-        "addTarget:action:forControlEvents:",
-        &[target, runtime::sel(action), TOUCH_UP_INSIDE],
-    );
-    button
 }
 
 fn dismiss_menu_internal(this: Id) {

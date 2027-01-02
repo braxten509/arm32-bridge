@@ -18,7 +18,7 @@ use super::super::geometry::Size;
 use super::actions::{begin_change, end_change};
 use super::state::{get_f64, view_of};
 use crate::apple::core_data::string;
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{methods, tells_itself};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -201,6 +201,7 @@ pub fn looks(layer: Id) -> Looks {
 
 /// Registers `CALayer` visual properties, shadow/mask hooks, and `-renderInContext:` / `-drawInContext:`.
 pub(super) fn register(layer: Class) {
+    tells_itself(layer, &["contentsScale"]);
     methods(
         layer,
         &[
@@ -386,13 +387,15 @@ define_property!(
     id,
     0
 );
-define_property!(
-    layer_contents_scale,
-    layer_set_contents_scale,
-    "contentsScale",
-    f64,
-    1.0
-);
+extern "C" fn layer_contents_scale(this: Id, _: Sel) -> f64 {
+    property_get(this, "contentsScale").map(f64::from_bits).unwrap_or(1.0)
+}
+
+extern "C" fn layer_set_contents_scale(this: Id, _: Sel, value: f64) {
+    super::geometry::notify_change(this, &["contentsScale"], || {
+        property_set(this, "contentsScale", value.to_bits());
+    });
+}
 define_property!(
     layer_geometry_flipped,
     layer_set_geometry_flipped,

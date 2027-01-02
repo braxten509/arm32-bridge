@@ -75,6 +75,10 @@ whose line never comes is never tapped, and the run cap ends the test.
 A `jump=` step goes as soon as its line comes even while earlier steps
 still wait, dropping them (walks on random maps: repeat a walking step on
 a line that keeps coming, then `jump=segue ShowBattleIntroView=>...`).
+Replace the point with `turn=<1..4>` (`UIInterfaceOrientation`: 1 upright,
+2 upside-down, 3 landscape-right, 4 landscape-left) to rotate the PC screen
+the way `nativeDisplayTurned` does on Android, logging `test turn: way N, WxH`
+and `screen drawn after turn to N`.
 
 Check that our fix-up lists match Apple's tool exactly:
 
@@ -163,7 +167,8 @@ not be translated), `IOS_FRAMES_DIR` (save frames), `IOS_FRAME_EVERY` (default
 60), `IOS_FRAME_LIMIT` (stop after that many frames), `IOS_TAPS`
 (`"on=screen shown: IntroViewController=>505,29;on=the menu=>389,297>400,300"`
 in points: a tap the moment a log line holds the text after `on=`; a swipe
-goes from x,y to x2,y2), `IOS_STOP_AFTER` (ends the run, code 0, as soon as a log line holds that
+goes from x,y to x2,y2; `turn=<1..4>` rotates the screen to that
+`UIInterfaceOrientation`), `IOS_STOP_AFTER` (ends the run, code 0, as soon as a log line holds that
 text), `IOS_STACKS_AT` (every thread's call chain
 at that time). Tests wait for lines, not seconds: a tap waits for the
 screen it needs, so a slow start costs nothing and a happy run ends the

@@ -7,7 +7,9 @@
 
 use std::sync::Mutex;
 
-use super::helpers::{get_id, set_frame};
+use super::helpers::{class_is, get_id, send_point, set_frame};
+use super::scroll::clamp_content_offset;
+use crate::apple::graphics::geometry::Point;
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::views::view_state;
 use crate::apple::shared::counted;
@@ -57,6 +59,52 @@ pub(crate) fn box_back() {
         move_to(panel, ((room - height) / 2.0).max(0.0), true);
     }
     counted::release(panel);
+}
+
+/// Drops the keyboard-moved panel if it belongs to `alert` before `alert` rebuilds its box.
+pub(super) fn forget_panel_of(alert: Id) {
+    let dropped = {
+        let mut slot = moved();
+        if *slot != 0 && runtime::send(*slot, "superview", &[]) == alert {
+            std::mem::take(&mut *slot)
+        } else {
+            0
+        }
+    };
+    counted::release(dropped);
+}
+
+/// Reads content offsets of scroll views inside `alert`'s previous panel before rebuilding it.
+pub(super) fn saved_scroll_offsets(alert: Id) -> Vec<Point> {
+    let mut offsets = Vec::new();
+    for child in view_state(alert).subviews.clone() {
+        for part in view_state(child).subviews.clone() {
+            if class_is(part, "UIScrollView") {
+                offsets.push(view_state(part).bounds_origin);
+            }
+        }
+    }
+    offsets
+}
+
+/// Restores saved scroll offsets onto a rebuilt panel's scroll views, clamped to their new ranges.
+pub(super) fn restore_scroll_offsets(panel: Id, offsets: &[Point]) {
+    if offsets.is_empty() {
+        return;
+    }
+    let mut index = 0;
+    for part in view_state(panel).subviews.clone() {
+        if !class_is(part, "UIScrollView") {
+            continue;
+        }
+        if let Some(&offset) = offsets.get(index) {
+            let clamped = clamp_content_offset(part, offset);
+            if clamped != view_state(part).bounds_origin {
+                send_point(part, "setContentOffset:", clamped);
+            }
+        }
+        index += 1;
+    }
 }
 
 fn moved() -> std::sync::MutexGuard<'static, Id> {

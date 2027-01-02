@@ -12,7 +12,7 @@
 //! alert and then runs the handler.
 
 use super::alert_actions::{run_handler, STYLE_CANCEL, STYLE_DESTRUCTIVE};
-use super::alert_drawing::alert_draw;
+use super::alert_drawing::{self, alert_draw, alert_redraw};
 use super::alert_looks::{fill_preferred, NEWER_DESTRUCTIVE};
 use super::alerts::{with_buttons, Buttons};
 use super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
@@ -21,6 +21,7 @@ use crate::apple::core_data::system_version::newer_looks;
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::traits::{shade_color, Shade};
+use crate::apple::screens::views::{allows_cross_shape, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{
@@ -80,6 +81,7 @@ pub(super) fn register() {
             ("touchesMoved:withEvent:", swallow as usize),
             ("touchesEnded:withEvent:", touches_ended as usize),
             ("touchesCancelled:withEvent:", swallow as usize),
+            ("layoutSubviews", view_layout_subviews as usize),
         ],
     );
 }
@@ -252,6 +254,10 @@ fn shown_order(this: Id) -> Vec<Id> {
 
 /// Draws the alert over the window from the controller's present state.
 fn draw(this: Id) {
+    draw_inner(this, false);
+}
+
+fn draw_inner(this: Id, is_relayout: bool) {
     let view = runtime::send(this, "view", &[]);
     let order = shown_order(this);
     let destructive = |action: &Id| runtime::send(*action, "style", &[]) as isize == STYLE_DESTRUCTIVE;
@@ -274,13 +280,22 @@ fn draw(this: Id) {
     property_set(view, "contentController", content_controller(this, 0) as u64);
     property_set_new(view, "alertOrder", collections::array_from(&order));
     let sheet = preferred_style(this, 0) == SHEET;
-    crate::log!(
-        "alert controller shown: title \"{}\", message \"{}\", actions {titles:?}",
-        text_of(get_id(this, "title")),
-        text_of(get_id(this, "message"))
-    );
-    if !alert_draw(view, sheet) {
-        crate::log!("alert controller: no window to show it in, so it is not drawn");
+    if !is_relayout {
+        crate::log!(
+            "alert controller shown: title \"{}\", message \"{}\", actions {titles:?}",
+            text_of(get_id(this, "title")),
+            text_of(get_id(this, "message"))
+        );
+    }
+    let drawn = if is_relayout {
+        alert_redraw(view, sheet)
+    } else {
+        alert_draw(view, sheet)
+    };
+    if !drawn {
+        if !is_relayout {
+            crate::log!("alert controller: no window to show it in, so it is not drawn");
+        }
         return;
     }
     let preferred = preferred_action(this, 0);
@@ -397,5 +412,17 @@ extern "C" fn touches_ended(this: Id, _: Sel, touches: Id, _event: Id) {
     }
     if let Some(cancel) = action_list(owner).into_iter().find(|&action| is_cancel(action)) {
         choose(this, cancel);
+    }
+}
+
+extern "C" fn view_layout_subviews(view: Id, _: Sel) {
+    super::refresh(view);
+    super::place_children(view);
+    if !allows_cross_shape() || view_state(view).superview == 0 || !alert_drawing::needs_relayout(view) {
+        return;
+    }
+    let owner = get_id(view, "alertOwner");
+    if owner != 0 && property_get(owner, "overlayShown") == Some(1) {
+        draw_inner(owner, true);
     }
 }

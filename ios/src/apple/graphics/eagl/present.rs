@@ -171,6 +171,14 @@ fn record_present(layer: Id, size: (usize, usize), last: LastPresented) {
     PRESENTED_LAYER.store(layer, Ordering::Release);
 }
 
+/// Drops any kept presented frame (for example when a cross-shape screen turn swaps sides).
+pub fn forget_presented_frame() {
+    LAST_PRESENTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .last = None;
+}
+
 /// Drops the kept frame of a layer that composites, is removed, resized or destroyed, so it is never shown again.
 pub(crate) fn forget_presented_layer(layer: Id) {
     if layer == 0 || PRESENTED_LAYER.load(Ordering::Acquire) != layer {

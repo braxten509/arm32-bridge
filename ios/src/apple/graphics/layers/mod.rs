@@ -43,7 +43,7 @@ pub use extras::contents_stretch;
 pub(crate) use filters::LUMA;
 pub use filters::{effects, reach, show_material, ColorTable, Effects, Filter, Material};
 pub use geometry::{
-    affine_of, affine_to_3d, bounds, frame, position, to_parent, to_root, transform, view_transform_set,
+    affine_of, affine_to_3d, bounds, frame, notify_change, position, to_parent, to_root, transform, view_transform_set,
 };
 pub use geometry::{place_in_frame, transformed_box};
 pub use hierarchy::{children, parent_of, shown, view_children, Child};

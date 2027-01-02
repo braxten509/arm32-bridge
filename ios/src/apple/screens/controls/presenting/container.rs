@@ -8,7 +8,7 @@
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::controls::helpers::{colored, get_flag, get_id, new_view_named, view_class};
-use crate::apple::screens::views::convert_point_between;
+use crate::apple::screens::views::{allows_cross_shape, convert_point_between};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_set, property_set_object};
@@ -38,6 +38,9 @@ pub(super) fn register() {
 pub(super) fn make(owner: Id, frame: Rect) -> Id {
     let view = new_view_named(CLASS, frame);
     runtime::send(view, "setAutoresizingMask:", &[FILLS]);
+    if allows_cross_shape() {
+        property_set(view, "gamebridgeOverlay", 1);
+    }
     property_set(view, OWNER, owner as u64);
     view
 }

@@ -9,6 +9,7 @@
 //! 34, words 30 points in, and capsule buttons 48 high, 16 from the edges and 8 apart.
 
 use super::alert_drawing::{add_content, add_view, finish_alert_attach, keep_on_screen, wire_alert_field};
+use super::alert_room::restore_scroll_offsets;
 use super::alerts::with_buttons;
 use super::control::TOUCH_UP_INSIDE;
 use super::control_parts::round;
@@ -16,7 +17,7 @@ use super::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
 use super::helpers::{colored, get_id, set_frame, text_of};
 use super::surfaces::glass;
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::traits::{shade, shade_color, system_blue, Shade};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -53,7 +54,15 @@ const BACKDROP: [f64; 4] = [0.0, 0.0, 0.0, 0.2];
 /// Builds the box in the middle of `area`. Parameters are those of `alert_draw`.
 ///
 /// An action sheet shows no cancel button, as Apple's does not: a touch beside the box cancels.
-pub(super) fn draw(this: Id, sheet: bool, window: Id, area: Size) {
+pub(super) fn draw(
+    this: Id,
+    sheet: bool,
+    window: Id,
+    area: Size,
+    is_relayout: bool,
+    old_children: &[Id],
+    saved_offsets: &[Point],
+) {
     runtime::send(this, "setBackgroundColor:", &[colored(BACKDROP)]);
     let width = BOX_WIDTH.min(area.width - 2.0 * BOX_SIDE);
     let buttons = with_buttons(this, |buttons| buttons.clone());
@@ -70,7 +79,7 @@ pub(super) fn draw(this: Id, sheet: bool, window: Id, area: Size) {
     let panel = add_view(this, "UIView", Rect::default(), None);
     let mut y = add_words(this, panel, width);
     let fields = collections::array_items(get_id(this, "textFields"));
-    add_fields(this, panel, &fields, &mut y, width);
+    add_fields(this, panel, &fields, &mut y, width, is_relayout);
     y += add_content(this, panel, y, width);
 
     let shown = buttons.titles.len() - usize::from(hidden >= 0);
@@ -110,6 +119,7 @@ pub(super) fn draw(this: Id, sheet: bool, window: Id, area: Size) {
     };
     let whole = y + buttons_height;
     let [_, height] = keep_on_screen(panel, width, [y, whole], area.height, LEAST_BUTTONS);
+    restore_scroll_offsets(panel, saved_offsets);
     let frame = Rect::new(
         ((area.width - width) / 2.0).round(),
         ((area.height - height) / 2.0).max(0.0).round(),
@@ -120,7 +130,7 @@ pub(super) fn draw(this: Id, sheet: bool, window: Id, area: Size) {
     round(panel, BOX_RADIUS);
     let bounds = Rect::new(0.0, 0.0, width, height);
     glass::keep_panel(panel, "alertGlass", bounds, BOX_RADIUS);
-    finish_alert_attach(this, window, sheet, &made, &fields);
+    finish_alert_attach(this, window, sheet, &made, &fields, is_relayout, old_children);
 }
 
 /// Shows the preferred action's button filled with the tint, its words white.
@@ -162,7 +172,7 @@ fn add_words(this: Id, panel: Id, width: f64) -> f64 {
 }
 
 /// Puts the text fields under the words, each on a capsule of its own.
-fn add_fields(this: Id, panel: Id, fields: &[Id], y: &mut f64, width: f64) {
+fn add_fields(this: Id, panel: Id, fields: &[Id], y: &mut f64, width: f64, is_relayout: bool) {
     if !fields.is_empty() {
         *y += FIELDS_TOP;
     }
@@ -182,7 +192,9 @@ fn add_fields(this: Id, panel: Id, fields: &[Id], y: &mut f64, width: f64) {
             runtime::send(field, "setFont:", &[font(SYSTEM_FONT, BUTTON_TEXT_SIZE)]);
         }
         runtime::send(panel, "addSubview:", &[field]);
-        wire_alert_field(this, field);
+        if !is_relayout {
+            wire_alert_field(this, field);
+        }
         *y += FIELD_SLOT;
     }
 }

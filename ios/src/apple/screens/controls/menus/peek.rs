@@ -1,23 +1,18 @@
 //! `UIPreviewInteraction`, `UIPreviewAction`, `UIPreviewActionGroup`, and view-controller previewing.
 //!
-//! Used by `super::register`. Uses `super::super::{control, fonts, helpers}`, `screens::{touch, traits, views}`,
-//! `core_data::{collections, string}`, `graphics::{geometry, layers}`, `shared`, `apple_objects::runtime`,
+//! Used by `super::register` and sibling `peek_overlay`. Uses `super::peek_overlay`, `super::super::helpers`,
+//! `screens::touch`, `core_data::collections`, `graphics::{geometry, layers}`, `shared`, `apple_objects::runtime`,
 //! and `apple_system::mach`.
 //!
 //! Main parts, in order: constants, `register`, `UIPreviewAction` and `UIPreviewActionGroup`,
-//! `UIPreviewInteraction`, and `UIViewControllerPreviewing` with its peek-and-actions overlay.
+//! `UIPreviewInteraction`, and `UIViewControllerPreviewing`.
 
-use crate::apple::core_data::{collections, string};
+use super::peek_overlay::{hide_peek_overlay, register_overlay, show_peek_overlay};
+use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::control::TOUCH_UP_INSIDE;
-use crate::apple::screens::controls::fonts::{font, BOLD_FONT, SYSTEM_FONT};
-use crate::apple::screens::controls::helpers::{
-    colored, copied, frame_of, get_id, new_view_named, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
-};
+use crate::apple::screens::controls::helpers::{copied, get_id, tell, OBJECT_INSTANCE_SIZE};
 use crate::apple::screens::touch::point_in_view;
-use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
-use crate::apple::screens::views::{key_window, place_upright};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -27,7 +22,6 @@ use crate::apple_system::mach::BlockHeader;
 
 const HANDLER_KEY: &str = "previewActionHandler";
 const RECOGNIZER_KEY: &str = "previewGestureRecognizer";
-const OVERLAY_CLASS: &str = "GameBridgePeekOverlayView";
 
 /// `UIGestureRecognizerState`.
 const STATE_BEGAN: usize = 1;
@@ -36,19 +30,7 @@ const STATE_ENDED: usize = 3;
 const STATE_CANCELLED: usize = 4;
 const STATE_FAILED: usize = 5;
 
-/// `UIPreviewActionStyleDestructive`.
-const STYLE_DESTRUCTIVE: isize = 2;
-
 const PRESS_SECONDS: f64 = 0.30;
-const CARD_MARGIN: f64 = 16.0;
-const CARD_GAP: f64 = 10.0;
-const ROW_HEIGHT: f64 = 46.0;
-const CORNER_RADIUS: f64 = 14.0;
-const BUTTON_TEXT_SIZE: f64 = 16.0;
-
-const CARD_FILL: Shade = ([0.97, 0.97, 0.98, 0.98], [0.16, 0.16, 0.18, 0.98]);
-const TINT_COLOR: Shade = ([0.0, 0.478, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
-const DESTRUCTIVE_COLOR: Shade = ([1.0, 0.231, 0.188, 1.0], [1.0, 0.271, 0.227, 1.0]);
 
 /// Registers `UIPreviewAction`, `UIPreviewActionGroup`, `UIPreviewInteraction`, and previewing hooks.
 pub(super) fn register() {
@@ -120,15 +102,7 @@ fn register_previewing() {
             ("previewInteractionDidCancel:", context_did_cancel as usize),
         ],
     );
-    let overlay = view_class(OVERLAY_CLASS, "UIView");
-    methods(
-        overlay,
-        &[
-            ("_peekCommit:", peek_commit_tapped as usize),
-            ("_peekDismiss:", peek_dismiss_tapped as usize),
-            ("_peekAction:", peek_action_tapped as usize),
-        ],
-    );
+    register_overlay();
     methods(
         runtime::class_named("UIViewController"),
         &[
@@ -205,7 +179,7 @@ extern "C" fn group_copy(this: Id, _: Sel, _zone: usize) -> Id {
     copy
 }
 
-fn invoke_preview_action(action: Id, preview_controller: Id) {
+pub(super) fn invoke_preview_action(action: Id, preview_controller: Id) {
     let block = handler_blocks::copy_for_call(action, HANDLER_KEY);
     if block == 0 {
         return;
@@ -362,7 +336,7 @@ extern "C" fn interaction_pressed(this: Id, _: Sel, recognizer: Id) {
 
 const SOURCE_RECT_KEYS: [&str; 4] = ["sourceRectX", "sourceRectY", "sourceRectWidth", "sourceRectHeight"];
 
-extern "C" fn context_delegate(this: Id, _: Sel) -> Id {
+pub(super) extern "C" fn context_delegate(this: Id, _: Sel) -> Id {
     property_get(this, "delegate").unwrap_or(0) as Id
 }
 
@@ -457,184 +431,6 @@ extern "C" fn context_did_update_preview(this: Id, _: Sel, interaction: Id, _pro
 
 extern "C" fn context_did_cancel(this: Id, _: Sel, _interaction: Id) {
     hide_peek_overlay(this);
-}
-
-fn show_peek_overlay(context: Id, preview_controller: Id) {
-    hide_peek_overlay(context);
-    let window = key_window();
-    if window == 0 {
-        return;
-    }
-    let overlay = new_view_named(OVERLAY_CLASS, Rect::default());
-    place_upright(window, overlay);
-    property_set(overlay, "peekContext", context as u64);
-    property_set_object(overlay, "peekController", preview_controller);
-    let bounds = frame_of(overlay);
-
-    let backdrop = new_view_named("UIControl", Rect::new(0.0, 0.0, bounds.size.width, bounds.size.height));
-    runtime::send(backdrop, "setBackgroundColor:", &[colored([0.0, 0.0, 0.0, 0.45])]);
-    runtime::send(
-        backdrop,
-        "addTarget:action:forControlEvents:",
-        &[overlay, runtime::sel("_peekDismiss:"), TOUCH_UP_INSIDE],
-    );
-    runtime::send(overlay, "addSubview:", &[backdrop]);
-    counted::release(backdrop);
-
-    let items = flatten_preview_items(runtime::send(preview_controller, "previewActionItems", &[]));
-    let kept_items = collections::array_from(&items);
-    property_set_object(overlay, "peekItems", kept_items);
-    counted::release(kept_items);
-
-    let card_width = (bounds.size.width - CARD_MARGIN * 2.0).clamp(160.0, 380.0);
-    let card_x = (bounds.size.width - card_width) * 0.5;
-    let actions_height = if items.is_empty() {
-        0.0
-    } else {
-        (items.len() as f64 * ROW_HEIGHT).min(bounds.size.height * 0.35)
-    };
-    let preview_height = (bounds.size.height - CARD_MARGIN * 2.0 - actions_height - CARD_GAP)
-        .min(bounds.size.height * 0.55)
-        .max(120.0);
-    let total_height = preview_height
-        + if actions_height > 0.0 {
-            CARD_GAP + actions_height
-        } else {
-            0.0
-        };
-    let start_y = ((bounds.size.height - total_height) * 0.5).max(CARD_MARGIN);
-
-    let card = new_view_named("UIControl", Rect::new(card_x, start_y, card_width, preview_height));
-    runtime::send(card, "setBackgroundColor:", &[shade_color(CARD_FILL)]);
-    let card_layer = runtime::send(card, "layer", &[]);
-    send_struct(card_layer, "setCornerRadius:", CORNER_RADIUS);
-    runtime::send(card, "setClipsToBounds:", &[1]);
-    runtime::send(
-        card,
-        "addTarget:action:forControlEvents:",
-        &[overlay, runtime::sel("_peekCommit:"), TOUCH_UP_INSIDE],
-    );
-    let preview_view = runtime::send(preview_controller, "view", &[]);
-    if preview_view != 0 {
-        send_struct(
-            preview_view,
-            "setFrame:",
-            Rect::new(0.0, 0.0, card_width, preview_height),
-        );
-        runtime::send(card, "addSubview:", &[preview_view]);
-    }
-    runtime::send(overlay, "addSubview:", &[card]);
-    counted::release(card);
-
-    if !items.is_empty() {
-        let actions_y = start_y + preview_height + CARD_GAP;
-        let menu_box = new_view_named("UIView", Rect::new(card_x, actions_y, card_width, actions_height));
-        runtime::send(menu_box, "setBackgroundColor:", &[shade_color(CARD_FILL)]);
-        let menu_layer = runtime::send(menu_box, "layer", &[]);
-        send_struct(menu_layer, "setCornerRadius:", CORNER_RADIUS);
-        runtime::send(menu_box, "setClipsToBounds:", &[1]);
-        let row_height = actions_height / items.len() as f64;
-        for (index, &item) in items.iter().enumerate() {
-            let button = new_view_named(
-                "UIButton",
-                Rect::new(0.0, index as f64 * row_height, card_width, row_height),
-            );
-            let title = text_of(runtime::send(item, "title", &[]));
-            let style = runtime::send(item, "style", &[]) as isize;
-            let color = if style == STYLE_DESTRUCTIVE {
-                DESTRUCTIVE_COLOR
-            } else {
-                tint_blue(TINT_COLOR)
-            };
-            runtime::send(button, "setTag:", &[index]);
-            runtime::send(button, "setTitle:forState:", &[string::hand_out(&title), 0]);
-            runtime::send(button, "setTitleColor:forState:", &[shade_color(color), 0]);
-            let label = runtime::send(button, "titleLabel", &[]);
-            if label != 0 {
-                let weight = if style == 1 { BOLD_FONT } else { SYSTEM_FONT };
-                runtime::send(label, "setFont:", &[font(weight, BUTTON_TEXT_SIZE)]);
-            }
-            runtime::send(
-                button,
-                "addTarget:action:forControlEvents:",
-                &[overlay, runtime::sel("_peekAction:"), TOUCH_UP_INSIDE],
-            );
-            runtime::send(menu_box, "addSubview:", &[button]);
-            counted::release(button);
-        }
-        runtime::send(overlay, "addSubview:", &[menu_box]);
-        counted::release(menu_box);
-    }
-
-    runtime::send(window, "addSubview:", &[overlay]);
-    property_set_object(context, "peekOverlay", overlay);
-    counted::release(overlay);
-}
-
-fn flatten_preview_items(list: Id) -> Vec<Id> {
-    let group_class = runtime::class_named("UIPreviewActionGroup");
-    let mut actions = Vec::new();
-    for item in collections::array_items(list) {
-        if item == 0 {
-            continue;
-        }
-        if runtime::is_kind_of(item, group_class) {
-            actions.extend(collections::array_items(runtime::send(item, "actions", &[])));
-        } else {
-            actions.push(item);
-        }
-    }
-    actions
-}
-
-fn hide_peek_overlay(context: Id) {
-    let overlay = get_id(context, "peekOverlay");
-    if overlay != 0 {
-        runtime::send(overlay, "removeFromSuperview", &[]);
-        property_set_object(context, "peekOverlay", 0);
-    }
-}
-
-extern "C" fn peek_dismiss_tapped(overlay: Id, _: Sel, _sender: Id) {
-    let context = property_get(overlay, "peekContext").unwrap_or(0) as Id;
-    if context != 0 {
-        hide_peek_overlay(context);
-    }
-}
-
-extern "C" fn peek_commit_tapped(overlay: Id, _: Sel, _sender: Id) {
-    let context = property_get(overlay, "peekContext").unwrap_or(0) as Id;
-    let preview_controller = get_id(overlay, "peekController");
-    if context == 0 || preview_controller == 0 {
-        return;
-    }
-    counted::retain(preview_controller);
-    hide_peek_overlay(context);
-    let delegate = context_delegate(context, 0);
-    tell(
-        delegate,
-        "previewingContext:commitViewController:",
-        &[context, preview_controller],
-    );
-    counted::release(preview_controller);
-}
-
-extern "C" fn peek_action_tapped(overlay: Id, _: Sel, button: Id) {
-    let context = property_get(overlay, "peekContext").unwrap_or(0) as Id;
-    let preview_controller = get_id(overlay, "peekController");
-    let items = collections::array_items(get_id(overlay, "peekItems"));
-    let index = runtime::send(button, "tag", &[]);
-    let Some(&action) = items.get(index) else {
-        return;
-    };
-    counted::retain(action);
-    counted::retain(preview_controller);
-    if context != 0 {
-        hide_peek_overlay(context);
-    }
-    invoke_preview_action(action, preview_controller);
-    counted::release(preview_controller);
-    counted::release(action);
 }
 
 fn detach_recognizer(interaction: Id) {

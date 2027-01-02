@@ -380,7 +380,10 @@ extern "C" fn label_size_that_fits(this: Id, _: Sel, size: Size) -> Size {
 
 extern "C" fn label_size_to_fit(this: Id, _: Sel) {
     let size = label_fitting_size(this, view_state(this).frame.size);
-    view_state_mut(this).frame.size = size;
+    let layer = view_state(this).layer;
+    crate::apple::graphics::layers::notify_change(layer, &["bounds", "position", "frame"], || {
+        view_state_mut(this).frame.size = size;
+    });
 }
 
 /// Invokes `-drawTextInRect:` across the label's bounds.

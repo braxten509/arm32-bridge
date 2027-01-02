@@ -13,6 +13,7 @@
 //! shared view/label builders, and iOS 6 glossy button and box rendering.
 
 use super::alert_looks;
+use super::alert_room;
 use super::alerts::{alert_update_first_other, with_buttons};
 use super::control::TOUCH_UP_INSIDE;
 use super::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
@@ -23,8 +24,8 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{glossy_image, Gloss};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::traits::{shade, shade_color, tint_blue, Look, Shade};
-use crate::apple::screens::views::{built_for_ios6, key_window, place_upright, view_state};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::screens::views::{allows_cross_shape, built_for_ios6, key_window, place_upright, view_state};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id};
 
 const ALERT_WIDTH: f64 = 270.0;
@@ -38,6 +39,8 @@ const ALERT_SCREEN_MARGIN: f64 = 8.0;
 const ALERT_LEAST_BUTTONS: f64 = 1.5 * ALERT_BUTTON_HEIGHT;
 const EDITING_CHANGED: usize = 1 << 17;
 const EDITING_DID_END_ON_EXIT: usize = 1 << 19;
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+const FILLS_WINDOW: usize = 2 | 16;
 
 /// iOS 7 system blue tint for alert buttons.
 const TINT: Shade = ([0.0, 0.478, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
@@ -96,28 +99,70 @@ pub(super) fn set_ios6_look(enabled: Option<bool>) {
     IOS6_LOOK.with(|cell| cell.set(enabled));
 }
 
+/// Reports whether `this`'s current size differs from the size it was last drawn for.
+pub(super) fn needs_relayout(this: Id) -> bool {
+    let size = view_state(this).frame.size;
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return false;
+    }
+    let (Some(wide), Some(high)) = (property_get(this, "drawnWidth"), property_get(this, "drawnHeight")) else {
+        return false;
+    };
+    (size.width - f64::from_bits(wide)).abs() > 0.5 || (size.height - f64::from_bits(high)).abs() > 0.5
+}
+
 /// Builds the alert or action sheet subviews over the key window, returning `false` if no window exists.
 ///
 /// Renders a dimmed backdrop blocking game touches plus a centered alert box (or bottom sheet)
 /// with title, message, text fields, and interactive buttons in iOS 7 or iOS 6 style.
 pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
+    alert_draw_inner(this, sheet, false)
+}
+
+/// Rebuilds an already shown alert or action sheet for its resized overlay bounds after a turn.
+pub(super) fn alert_redraw(this: Id, sheet: bool) -> bool {
+    alert_draw_inner(this, sheet, true)
+}
+
+fn alert_draw_inner(this: Id, sheet: bool, is_relayout: bool) -> bool {
     let window = key_window();
     if window == 0 {
         return false;
     }
-    for child in view_state(this).subviews.clone() {
-        runtime::send(child, "removeFromSuperview", &[]);
-    }
+    let old_children = if is_relayout {
+        alert_room::forget_panel_of(this);
+        view_state(this).subviews.clone()
+    } else {
+        for child in view_state(this).subviews.clone() {
+            runtime::send(child, "removeFromSuperview", &[]);
+        }
+        Vec::new()
+    };
+    let saved_offsets = if is_relayout {
+        alert_room::saved_scroll_offsets(this)
+    } else {
+        Vec::new()
+    };
     let _look = Look::of(window);
-    place_upright(window, this);
+    if !is_relayout {
+        place_upright(window, this);
+        if allows_cross_shape() {
+            runtime::send(this, "setAutoresizingMask:", &[FILLS_WINDOW]);
+            property_set(this, "gamebridgeOverlay", 1);
+        }
+    }
     let area = view_state(this).frame.size;
+    if allows_cross_shape() {
+        property_set(this, "drawnWidth", area.width.to_bits());
+        property_set(this, "drawnHeight", area.height.to_bits());
+    }
     runtime::send(this, "setBackgroundColor:", &[colored(BACKDROP)]);
     if ios6_look() {
-        ios6_alert_draw(this, sheet, window, area);
+        ios6_alert_draw(this, sheet, window, area, is_relayout, &old_children, &saved_offsets);
         return true;
     }
     if newer_looks() {
-        alert_looks::draw(this, sheet, window, area);
+        alert_looks::draw(this, sheet, window, area, is_relayout, &old_children, &saved_offsets);
         return true;
     }
     let width = if sheet {
@@ -161,7 +206,9 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
             runtime::send(field, "setFont:", &[font(SYSTEM_FONT, 13.0)]);
         }
         runtime::send(panel, "addSubview:", &[field]);
-        wire_alert_field(this, field);
+        if !is_relayout {
+            wire_alert_field(this, field);
+        }
         y += ALERT_FIELD_HEIGHT;
     }
     y += add_content(this, panel, y, width);
@@ -228,6 +275,7 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
             Rect::new(0.0, text_shown, width, 0.5),
             Some(shade(LINE)),
         );
+        alert_room::restore_scroll_offsets(panel, &saved_offsets);
     }
     let top = if sheet {
         area.height - height - 8.0
@@ -238,7 +286,7 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         panel,
         Rect::new(((area.width - width) / 2.0).round(), top.round(), width, height),
     );
-    finish_alert_attach(this, window, sheet, &made, &fields);
+    finish_alert_attach(this, window, sheet, &made, &fields, is_relayout, &old_children);
     true
 }
 
@@ -295,14 +343,29 @@ pub(super) fn wire_alert_field(this: Id, field: Id) {
     );
 }
 
-pub(super) fn finish_alert_attach(this: Id, window: Id, sheet: bool, made: &[Id], fields: &[Id]) {
-    property_set(this, "shownButtons", collections::array_from(made) as u64);
-    runtime::send(window, "addSubview:", &[this]);
+pub(super) fn finish_alert_attach(
+    this: Id,
+    window: Id,
+    sheet: bool,
+    made: &[Id],
+    fields: &[Id],
+    is_relayout: bool,
+    old_children: &[Id],
+) {
+    for &child in old_children {
+        runtime::send(child, "removeFromSuperview", &[]);
+    }
+    property_set_new(this, "shownButtons", collections::array_from(made));
+    if !is_relayout || view_state(this).superview != window {
+        runtime::send(window, "addSubview:", &[this]);
+    }
     if !sheet {
         alert_update_first_other(this);
     }
-    if let Some(&first) = fields.first() {
-        runtime::send(first, "becomeFirstResponder", &[]);
+    if !is_relayout {
+        if let Some(&first) = fields.first() {
+            runtime::send(first, "becomeFirstResponder", &[]);
+        }
     }
 }
 
@@ -430,7 +493,15 @@ fn ios6_button(
 }
 
 /// Builds an iOS 6 glossy alert box or dark translucent action sheet inside `window`.
-fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
+fn ios6_alert_draw(
+    this: Id,
+    sheet: bool,
+    window: Id,
+    area: Size,
+    is_relayout: bool,
+    old_children: &[Id],
+    saved_offsets: &[Point],
+) {
     let width = if sheet { area.width } else { IOS6_ALERT_WIDTH };
     let inner = width - 2.0 * ALERT_MARGIN;
     let panel = add_view(this, "UIImageView", Rect::default(), None);
@@ -477,7 +548,9 @@ fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
             runtime::send(field, "setFont:", &[font(SYSTEM_FONT, 16.0)]);
         }
         runtime::send(panel, "addSubview:", &[field]);
-        wire_alert_field(this, field);
+        if !is_relayout {
+            wire_alert_field(this, field);
+        }
         y += IOS6_FIELD_HEIGHT;
     }
     y += if y > 16.0 { 14.0 } else { 0.0 };
@@ -548,6 +621,7 @@ fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
     };
     // Older boxes show as many buttons as they can: they take up to half of the screen.
     let [_, height] = keep_on_screen(panel, width, [text_end, height], area.height, area.height / 2.0);
+    alert_room::restore_scroll_offsets(panel, saved_offsets);
     let look = if sheet { IOS6_SHEET_BOX } else { IOS6_ALERT_BOX };
     runtime::send(panel, "setImage:", &[glossy_image(width, height, &look)]);
     let top = if sheet {
@@ -559,5 +633,5 @@ fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
         panel,
         Rect::new(((area.width - width) / 2.0).round(), top.round(), width, height),
     );
-    finish_alert_attach(this, window, sheet, &made, &fields);
+    finish_alert_attach(this, window, sheet, &made, &fields, is_relayout, old_children);
 }

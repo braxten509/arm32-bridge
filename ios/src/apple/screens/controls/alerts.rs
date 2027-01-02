@@ -14,12 +14,13 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::alert_drawing::alert_draw;
+use super::alert_drawing::{self, alert_draw};
 use super::helpers::{
     call_rect, class_is, copied, get_flag, get_id, new_view_named, super_init_frame, tell, text_of, view_class,
 };
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::views::{allows_cross_shape, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -128,6 +129,7 @@ pub(super) fn register() {
         ("gamebridgeAlertButton:", alert_button_tapped as usize),
         ("gamebridgeAlertTextChanged:", alert_text_changed as usize),
         ("gamebridgeAlertReturn:", alert_return as usize),
+        ("layoutSubviews", alert_layout_subviews as usize),
     ];
     methods(alert, alert_common);
     methods(
@@ -404,6 +406,18 @@ fn next_presentation(this: Id) -> u64 {
 
 extern "C" fn alert_show(this: Id, _: Sel) {
     show(this, "alert", "willPresentAlertView:");
+}
+
+extern "C" fn alert_layout_subviews(this: Id, _: Sel) {
+    super::refresh(this);
+    super::place_children(this);
+    if allows_cross_shape()
+        && alert_visible(this, 0)
+        && view_state(this).superview != 0
+        && alert_drawing::needs_relayout(this)
+    {
+        alert_drawing::alert_redraw(this, class_is(this, "UIActionSheet"));
+    }
 }
 
 extern "C" fn alert_dismiss(this: Id, _: Sel, index: isize, _animated: u8) {

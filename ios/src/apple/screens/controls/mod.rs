@@ -48,6 +48,7 @@ mod date_picker;
 mod date_wheels;
 mod diffable;
 mod document_interaction;
+mod document_overlay;
 mod document_screens;
 mod documents;
 pub(super) mod drag_and_drop;

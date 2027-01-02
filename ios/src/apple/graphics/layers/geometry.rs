@@ -15,7 +15,7 @@ use super::hierarchy::parent_of;
 use super::state::{anchor, read, sublayer_transform, view_of, with, z_position, LayerState};
 use crate::apple::screens::touch::view_step;
 use crate::apple::screens::views::{convert_rect, send_rect, view_frame, view_state, view_state_mut};
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{did_change, kvo_active, kvo_observes_key, methods, tells_itself, will_change};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DETERMINANT_EPSILON: f64 = 1e-12;
@@ -73,6 +73,35 @@ pub fn transform(layer: Id) -> Transform3D {
             }
         }
     }
+}
+
+/// Runs `change` while notifying any KVO watchers of `keys` on `layer`, holding no lock during callbacks.
+///
+/// Unwatched layers skip straight to `change`. Only keys with an active observer on `layer` are announced,
+/// with `will_change` before and `did_change` in reverse order after `change`.
+pub fn notify_change<R>(layer: Id, keys: &[&str], change: impl FnOnce() -> R) -> R {
+    if layer == 0 || !kvo_active() {
+        return change();
+    }
+    let mut watched: [&str; 4] = [""; 4];
+    let mut count = 0;
+    for &key in keys {
+        if count < watched.len() && kvo_observes_key(layer, key) {
+            watched[count] = key;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return change();
+    }
+    for &key in &watched[..count] {
+        will_change(layer, key);
+    }
+    let result = change();
+    for &key in watched[..count].iter().rev() {
+        did_change(layer, key);
+    }
+    result
 }
 
 /// Replaces a view's layer transform when the view's own 2D transform changes.
@@ -214,6 +243,7 @@ pub fn place_in_frame(size: Size, anchor_point: Point, transform: Transform, rec
 
 /// Registers `CALayer` geometry, transform, and coordinate-conversion Objective-C methods.
 pub(super) fn register(layer: Class) {
+    tells_itself(layer, &["bounds", "position", "frame"]);
     methods(
         layer,
         &[
@@ -254,12 +284,6 @@ fn own_frame(state: &LayerState) -> Rect {
     }
 }
 
-/// Updates a standalone layer's bounds size and position to match a new frame rectangle.
-fn set_own_frame(state: &mut LayerState, rect: Rect) {
-    let (size, origin) = place_in_frame(state.bounds.size, state.anchor, affine_of(state.transform), rect);
-    (state.bounds.size, state.position) = (size, origin);
-}
-
 /// Converts coordinates from `from`'s space to `to`'s space through their root (`0` means root space).
 fn conversion(from: Id, to: Id) -> Transform {
     let root = |layer: Id| if layer == 0 { IDENTITY } else { to_root(layer) };
@@ -273,8 +297,13 @@ extern "C" fn layer_bounds(this: Id, _: Sel) -> Rect {
 pub(super) extern "C" fn layer_set_bounds(this: Id, _: Sel, rect: Rect) {
     match view_of(this) {
         0 => {
+            let keys: &[&str] = if bounds(this).size != rect.size {
+                &["bounds", "frame"]
+            } else {
+                &["bounds"]
+            };
             let action = begin_change(this, "bounds");
-            with(this, |state| state.bounds = rect);
+            notify_change(this, keys, || with(this, |state| state.bounds = rect));
             end_change(this, "bounds", action);
         }
         view => send_rect(view, "setBounds:", rect),
@@ -289,7 +318,9 @@ pub(super) extern "C" fn layer_set_position(this: Id, _: Sel, point: Point) {
     match view_of(this) {
         0 => {
             let action = begin_change(this, "position");
-            with(this, |state| state.position = point);
+            notify_change(this, &["position", "frame"], || {
+                with(this, |state| state.position = point);
+            });
             end_change(this, "position", action);
         }
         view => {
@@ -312,9 +343,28 @@ extern "C" fn layer_frame(this: Id, _: Sel) -> Rect {
 pub(super) extern "C" fn layer_set_frame(this: Id, _: Sel, rect: Rect) {
     match view_of(this) {
         0 => {
+            let (old_size, old_position, anchor_point, affine) = read(this, |state| {
+                (
+                    state.bounds.size,
+                    state.position,
+                    state.anchor,
+                    affine_of(state.transform),
+                )
+            });
+            let (new_size, new_position) = place_in_frame(old_size, anchor_point, affine, rect);
+            let keys: &[&str] = match (new_size != old_size, new_position != old_position) {
+                (true, true) => &["bounds", "position", "frame"],
+                (true, false) => &["bounds", "frame"],
+                (false, true) => &["position", "frame"],
+                (false, false) => &["frame"],
+            };
             // A new frame is a new position and bounds: each runs its action.
             let (moved, sized) = (begin_change(this, "position"), begin_change(this, "bounds"));
-            with(this, |state| set_own_frame(state, rect));
+            notify_change(this, keys, || {
+                with(this, |state| {
+                    (state.bounds.size, state.position) = (new_size, new_position)
+                });
+            });
             end_change(this, "position", moved);
             end_change(this, "bounds", sized);
         }
@@ -330,15 +380,17 @@ extern "C" fn layer_anchor(this: Id, _: Sel) -> Point {
 pub(super) extern "C" fn layer_set_anchor(this: Id, _: Sel, point: Point) {
     let view = view_of(this);
     let kept = if view != 0 { Some(position(this)) } else { None };
-    with(this, |state| state.anchor = point);
-    if let Some(at) = kept {
-        let state = view_state_mut(view);
-        let size = state.frame.size;
-        state.frame.origin = Point {
-            x: at.x - size.width * point.x,
-            y: at.y - size.height * point.y,
-        };
-    }
+    notify_change(this, &["frame"], || {
+        with(this, |state| state.anchor = point);
+        if let Some(at) = kept {
+            let state = view_state_mut(view);
+            let size = state.frame.size;
+            state.frame.origin = Point {
+                x: at.x - size.width * point.x,
+                y: at.y - size.height * point.y,
+            };
+        }
+    });
 }
 
 extern "C" fn layer_z(this: Id, _: Sel) -> f64 {

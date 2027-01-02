@@ -10,12 +10,13 @@ use std::sync::{Mutex, MutexGuard};
 use super::geometry;
 use crate::apple::core_data::system_version::sdk_of_app;
 use crate::apple::core_data::{foundation, run_loop};
+use crate::apple::graphics::eagl;
 use crate::apple::graphics::geometry::{Rect, Size, Transform, IDENTITY};
 use crate::apple::screens::traits;
 use crate::apple::screens::views::{
     allows_cross_shape, is_legacy, key_window, old_page_accepts, place_upright, reported_screen_points,
-    screen_direction, screen_points, send_rect, turn_interface, turn_upright_views, undo_upright_turn, window_turn,
-    windows,
+    screen_direction, screen_points, send_rect, turn_interface, turn_upright_views, undo_upright_turn, view_state,
+    window_turn, windows,
 };
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{define_class, methods};
@@ -284,6 +285,9 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
     let previous_turn = (legacy && swaps).then(window_turn).flatten();
     let apply = || {
         turn_interface(way);
+        if cross && swaps {
+            eagl::forget_presented_frame();
+        }
         if !swaps {
             turn_upright_views();
         }
@@ -302,6 +306,7 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
             if !legacy {
                 send_rect(window, "setFrame:", whole);
             }
+            let mut updated_views = Vec::new();
             for controller in controllers(window) {
                 if runtime::send(controller, "isViewLoaded", &[]) & 0xff == 0 {
                     continue;
@@ -312,8 +317,21 @@ fn turn_inner(scene: Id, way: isize, tell_platform: bool) {
                         undo_upright_turn(old_turn, view);
                     }
                     place_upright(window, view);
+                    updated_views.push(view);
                 } else {
                     send_rect(view, "setFrame:", whole);
+                }
+            }
+            if legacy {
+                // Re-place only Game Bridge's own overlays when a legacy window turns; leave app subviews alone.
+                for child in view_state(window).subviews.clone() {
+                    if updated_views.contains(&child) || property_get(child, "gamebridgeOverlay") != Some(1) {
+                        continue;
+                    }
+                    if let Some(old_turn) = previous_turn {
+                        undo_upright_turn(old_turn, child);
+                    }
+                    place_upright(window, child);
                 }
             }
         }

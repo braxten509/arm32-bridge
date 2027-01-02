@@ -397,7 +397,10 @@ pub(super) fn lay_out_with_carried(
         if let Some((new_top, _)) = plan.row_top_and_height(anchor_place.0, anchor_place.1) {
             let delta = new_top - old_top;
             if delta.abs() > 1e-6 {
-                super::views::view_state_mut(table).bounds_origin.y = old_offset_y + delta;
+                let layer = super::views::view_state(table).layer;
+                crate::apple::graphics::layers::notify_change(layer, &["bounds"], || {
+                    super::views::view_state_mut(table).bounds_origin.y = old_offset_y + delta;
+                });
             }
         }
     }

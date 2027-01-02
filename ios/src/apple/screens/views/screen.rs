@@ -66,6 +66,8 @@ const WHOLE_SCREENS: [(f64, f64); 20] = [
 const OBJECT_INSTANCE_SIZE: usize = 8;
 
 static MAIN_SCREEN: OnceLock<Id> = OnceLock::new();
+/// The starting screen geometry, fixed on first read.
+static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
 /// The way a program asked the interface to face since it started; 0 is the way it started.
 static TURNED: AtomicIsize = AtomicIsize::new(0);
 /// The way the phone was held as the game was started, a `UIInterfaceOrientation`; 0 until told.
@@ -181,7 +183,7 @@ pub(in crate::apple::screens) fn is_legacy() -> bool {
 }
 
 /// Whether this app may start and rotate across upright and sideways shapes.
-pub(in crate::apple::screens) fn allows_cross_shape() -> bool {
+pub(crate) fn allows_cross_shape() -> bool {
     current_geometry().cross_shape
 }
 
@@ -201,7 +203,6 @@ pub(in crate::apple::screens) fn undo_upright_turn(previous_turn: Transform, vie
 }
 
 pub(super) fn current_geometry() -> Geometry {
-    static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
     let start = *GEOMETRY.get_or_init(|| {
         let held = HELD_AT_START.load(Ordering::Relaxed);
         let held = (1..=4).contains(&held).then_some(held);
@@ -212,11 +213,13 @@ pub(super) fn current_geometry() -> Geometry {
     turned(start, TURNED.load(Ordering::Relaxed))
 }
 
-/// Keeps the way the phone is held as the game starts. Only the first word is that; false for any later one.
+/// Keeps the way the phone is held as the game starts. Only the first word before startup geometry
+/// is read counts as that; returns `false` once the app is already running or for any later call.
 pub fn keeps_start_way(orientation: isize) -> bool {
-    HELD_AT_START
-        .compare_exchange(0, orientation, Ordering::Relaxed, Ordering::Relaxed)
-        .is_ok()
+    GEOMETRY.get().is_none()
+        && HELD_AT_START
+            .compare_exchange(0, orientation, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
 }
 
 /// A phone held the other way round at the start: the game faces that way from its first line, where its

@@ -240,7 +240,10 @@ pub(super) fn show_rows(table: Id) {
             {
                 let shift = new_top - old_top;
                 if shift.abs() > 1e-6 && !at_the_top(table) {
-                    view_state_mut(table).bounds_origin.y += shift;
+                    let layer = view_state(table).layer;
+                    crate::apple::graphics::layers::notify_change(layer, &["bounds"], || {
+                        view_state_mut(table).bounds_origin.y += shift;
+                    });
                     anchor = Some((anchor_place, new_top));
                 }
             }
@@ -417,7 +420,10 @@ fn follow_width_and_margins(table: Id, turn: u64) {
         if let Some((new_top, _)) =
             geometry::with_plan(table, |plan| plan.row_top_and_height(anchor_place.0, anchor_place.1)).flatten()
         {
-            view_state_mut(table).bounds_origin.y = new_top - screen_y;
+            let layer = view_state(table).layer;
+            crate::apple::graphics::layers::notify_change(layer, &["bounds"], || {
+                view_state_mut(table).bounds_origin.y = new_top - screen_y;
+            });
         }
     }
     sync_visible_cell_frames(table, cell_width, true);

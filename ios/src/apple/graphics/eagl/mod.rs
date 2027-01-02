@@ -49,7 +49,7 @@ pub(crate) use present::{
     begin_metal_frame, expire_hidden_frame_layer, finish_metal_frame, forget_presented_layer, forget_unshowable_frame,
     lock_kept_frame, record_metal_present, ReplayOutcome,
 };
-pub use present::{frames_shown, show_waiting_frame, shown_frame_layer};
+pub use present::{forget_presented_frame, frames_shown, show_waiting_frame, shown_frame_layer};
 pub(crate) use window::{detach_window_for_metal, window_for_present};
 
 const CONTEXT_INSTANCE_SIZE: usize = 8;

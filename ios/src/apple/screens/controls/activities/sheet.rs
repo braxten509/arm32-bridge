@@ -18,10 +18,10 @@ use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::control::TOUCH_UP_INSIDE;
 use crate::apple::screens::controls::fonts::{font, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{
-    colored, frame_of, get_id, new_view_named, text_of, view_class, OBJECT_INSTANCE_SIZE,
+    colored, get_id, new_view_named, text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
 use crate::apple::screens::traits::{shade_color, tint_blue, Shade};
-use crate::apple::screens::views::{key_window, place_upright};
+use crate::apple::screens::views::{allows_cross_shape, key_window, place_upright, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{define_class, methods};
@@ -39,6 +39,8 @@ const SHEET_MAX_WIDTH: f64 = 400.0;
 const ROW_HEIGHT: f64 = 48.0;
 const CORNER_RADIUS: f64 = 13.0;
 const BUTTON_TEXT_SIZE: f64 = 17.0;
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+const FILLS_WINDOW: usize = 2 | 16;
 
 const CARD_FILL: Shade = ([0.97, 0.97, 0.98, 0.98], [0.16, 0.16, 0.18, 0.98]);
 const TINT_COLOR: Shade = ([0.0, 0.478, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
@@ -81,6 +83,7 @@ pub(super) fn register() {
         &[
             ("_activityChosen:", activity_chosen as usize),
             ("_activityCancel:", cancel_tapped as usize),
+            ("layoutSubviews", overlay_layout_subviews as usize),
         ],
     );
 }
@@ -267,10 +270,29 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
 
     let overlay = new_view_named(OVERLAY_CLASS, Rect::default());
     place_upright(window, overlay);
+    if allows_cross_shape() {
+        runtime::send(overlay, "setAutoresizingMask:", &[FILLS_WINDOW]);
+        property_set(overlay, "gamebridgeOverlay", 1);
+    }
     property_set(overlay, "sheetOwner", this as u64);
-    let bounds = frame_of(overlay);
+    populate_overlay(overlay, &activities);
 
-    let backdrop = new_view_named("UIControl", Rect::new(0.0, 0.0, bounds.size.width, bounds.size.height));
+    runtime::send(window, "addSubview:", &[overlay]);
+    property_set_object(this, "sheetOverlay", overlay);
+    counted::release(overlay);
+}
+
+fn populate_overlay(overlay: Id, activities: &[Id]) {
+    for child in view_state(overlay).subviews.clone() {
+        runtime::send(child, "removeFromSuperview", &[]);
+    }
+    let size = view_state(overlay).frame.size;
+    if allows_cross_shape() {
+        property_set(overlay, "drawnWidth", size.width.to_bits());
+        property_set(overlay, "drawnHeight", size.height.to_bits());
+    }
+
+    let backdrop = new_view_named("UIControl", Rect::new(0.0, 0.0, size.width, size.height));
     runtime::send(backdrop, "setBackgroundColor:", &[colored([0.0, 0.0, 0.0, 0.4])]);
     runtime::send(
         backdrop,
@@ -280,9 +302,9 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
     runtime::send(overlay, "addSubview:", &[backdrop]);
     counted::release(backdrop);
 
-    let card_width = (bounds.size.width - SHEET_MARGIN * 2.0).clamp(120.0, SHEET_MAX_WIDTH);
-    let card_x = (bounds.size.width - card_width) * 0.5;
-    let cancel_y = (bounds.size.height - SHEET_MARGIN - ROW_HEIGHT).max(SHEET_MARGIN);
+    let card_width = (size.width - SHEET_MARGIN * 2.0).clamp(120.0, SHEET_MAX_WIDTH);
+    let card_x = (size.width - card_width) * 0.5;
+    let cancel_y = (size.height - SHEET_MARGIN - ROW_HEIGHT).max(SHEET_MARGIN);
 
     let cancel_button = make_sheet_button(
         Rect::new(card_x, cancel_y, card_width, ROW_HEIGHT),
@@ -332,10 +354,32 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
         runtime::send(overlay, "addSubview:", &[card]);
         counted::release(card);
     }
+}
 
-    runtime::send(window, "addSubview:", &[overlay]);
-    property_set_object(this, "sheetOverlay", overlay);
-    counted::release(overlay);
+extern "C" fn overlay_layout_subviews(overlay: Id, _: Sel) {
+    crate::apple::screens::controls::refresh(overlay);
+    crate::apple::screens::controls::place_children(overlay);
+    if !allows_cross_shape() || view_state(overlay).superview == 0 {
+        return;
+    }
+    let size = view_state(overlay).frame.size;
+    let (Some(wide), Some(high)) = (
+        property_get(overlay, "drawnWidth"),
+        property_get(overlay, "drawnHeight"),
+    ) else {
+        return;
+    };
+    if size.width <= 0.0
+        || size.height <= 0.0
+        || ((size.width - f64::from_bits(wide)).abs() <= 0.5 && (size.height - f64::from_bits(high)).abs() <= 0.5)
+    {
+        return;
+    }
+    let owner = property_get(overlay, "sheetOwner").unwrap_or(0) as Id;
+    if owner != 0 && property_get(owner, "overlayShown") == Some(1) {
+        let activities = collections::array_items(get_id(owner, "shownActivities"));
+        populate_overlay(overlay, &activities);
+    }
 }
 
 fn style_card_view(view: Id) {

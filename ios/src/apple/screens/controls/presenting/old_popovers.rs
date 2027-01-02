@@ -7,6 +7,9 @@
 //!
 //! Main parts, in order: `register`, showing, laying out, going away, and the messages.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use super::container;
 use super::popover_box::{self, find_place, Edge, Wish};
 use super::popovers::{color_for, size_of, within};
@@ -16,8 +19,8 @@ use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{get_float, get_id, insets_property, later, object_dealloc, tell};
 use crate::apple::screens::controls::Insets;
 use crate::apple::screens::views::{
-    animate_here, appeared_at_once, attach, convert_rect_between, did_appear, did_disappear, disappeared_at_once,
-    key_window, may_animate, place_upright, take_out, will_appear, will_disappear, window_of,
+    allows_cross_shape, animate_here, appeared_at_once, attach, convert_rect_between, did_appear, did_disappear,
+    disappeared_at_once, key_window, may_animate, place_upright, take_out, will_appear, will_disappear, window_of,
 };
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
@@ -32,6 +35,39 @@ const MARGIN: f64 = 10.0;
 const SECONDS: f64 = 0.25;
 /// `UIPopoverArrowDirectionUnknown`.
 const UNKNOWN_ARROW: isize = isize::MAX;
+
+struct WeakView {
+    slot: Box<Id>,
+}
+
+impl WeakView {
+    fn new(object: Id) -> Self {
+        let mut slot = Box::new(0usize);
+        counted::store_weak(&mut *slot, object);
+        Self { slot }
+    }
+
+    fn load_retained(&self) -> Id {
+        counted::load_weak_retained(&*self.slot)
+    }
+}
+
+impl Drop for WeakView {
+    fn drop(&mut self) {
+        counted::store_weak(&mut *self.slot, 0);
+    }
+}
+
+#[derive(Clone)]
+struct Anchor {
+    source: Option<Arc<WeakView>>,
+    rect: Rect,
+}
+
+fn anchors() -> &'static Mutex<HashMap<Id, Anchor>> {
+    static STORE: OnceLock<Mutex<HashMap<Id, Anchor>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub(super) fn register() {
     describe(&[Described {
@@ -108,6 +144,9 @@ fn show(this: Id, place: Rect, view: Id, arrows: usize, is_animated: bool) {
         convert_rect_between(view, shown, place)
     };
     keep_place(this, beside, arrows);
+    if allows_cross_shape() {
+        keep_anchor(this, view, place);
+    }
     container::add_shade(shown, this, 0.0);
     let comes = will_appear(content, is_animated);
     let made = popover_box::make(runtime::send(content, "view", &[]), background(this, 0));
@@ -153,6 +192,53 @@ fn keep_place(this: Id, beside: Rect, arrows: usize) {
     property_set(this, "allowedArrows", arrows as u64);
 }
 
+fn keep_anchor(this: Id, source_view: Id, source_rect: Rect) {
+    let anchor = Anchor {
+        source: (source_view != 0).then(|| Arc::new(WeakView::new(source_view))),
+        rect: source_rect,
+    };
+    let old = anchors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(this, anchor);
+    drop(old);
+}
+
+fn clear_anchor(this: Id) {
+    let old = anchors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&this);
+    drop(old);
+}
+
+fn current_beside(this: Id, container: Id) -> Rect {
+    let part = |name| get_float(this, name, 0.0);
+    if allows_cross_shape() && container != 0 {
+        let anchor = anchors()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&this)
+            .cloned();
+        if let Some(anchor) = anchor {
+            let Some(weak) = anchor.source else {
+                let room = room_in(container);
+                return Rect::new(room.size.width / 2.0, room.size.height / 2.0, 0.0, 0.0);
+            };
+            let source = weak.load_retained();
+            if source != 0 {
+                let converted = (window_of(source) == window_of(container))
+                    .then(|| convert_rect_between(source, container, anchor.rect));
+                counted::release(source);
+                if let Some(rect) = converted {
+                    return rect;
+                }
+            }
+        }
+    }
+    Rect::new(part("beside.x"), part("beside.y"), part("beside.w"), part("beside.h"))
+}
+
 // ----- Laying out -----
 
 fn lay_out(this: Id) {
@@ -160,13 +246,13 @@ fn lay_out(this: Id) {
     if view == 0 {
         return;
     }
-    let part = |name| get_float(this, name, 0.0);
-    let beside = Rect::new(part("beside.x"), part("beside.y"), part("beside.w"), part("beside.h"));
+    let container = get_id(this, "container");
+    let beside = current_beside(this, container);
     let edge = Edge::of(background(this, 0));
     let spot = find_place(Wish {
         content: size(this, 0),
         beside,
-        room: within(room_in(get_id(this, "container")), margins(this, 0)),
+        room: within(room_in(container), margins(this, 0)),
         allowed: property_get(this, "allowedArrows").unwrap_or(0) as usize,
         edge,
     });
@@ -182,6 +268,7 @@ extern "C" fn lay_out_message(this: Id, _: Sel) {
 // ----- Going away -----
 
 fn remove(this: Id, is_animated: bool) {
+    clear_anchor(this);
     let shown = get_id(this, "container");
     property_set(this, "popoverVisible", 0);
     if shown == 0 {

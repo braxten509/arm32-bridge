@@ -186,21 +186,41 @@ pub(super) extern "C" fn view_set_frame(this: Id, _selector: Sel, frame: Rect) {
     will_change(this, "position");
     will_change(this, "bounds");
     let anchor = layers::view_anchor(this);
-    let state = view_state_mut(this);
-    let old = state.frame.size;
-    if state.transform == IDENTITY {
-        state.frame = frame;
+    let (old_frame, transform, layer) = {
+        let state = view_state(this);
+        (state.frame, state.transform, state.layer)
+    };
+    let old = old_frame.size;
+    let next_frame = if transform == IDENTITY {
+        frame
     } else {
-        let (size, center) = layers::place_in_frame(old, anchor, state.transform, frame);
-        state.frame = Rect {
+        let (size, center) = layers::place_in_frame(old, anchor, transform, frame);
+        Rect {
             origin: Point {
                 x: center.x - size.width * anchor.x,
                 y: center.y - size.height * anchor.y,
             },
             size,
-        };
-    }
-    let new = state.frame.size;
+        }
+    };
+    let old_position = Point {
+        x: old_frame.origin.x + old.width * anchor.x,
+        y: old_frame.origin.y + old.height * anchor.y,
+    };
+    let new_position = Point {
+        x: next_frame.origin.x + next_frame.size.width * anchor.x,
+        y: next_frame.origin.y + next_frame.size.height * anchor.y,
+    };
+    let keys: &[&str] = match (next_frame.size != old, new_position != old_position) {
+        (true, true) => &["bounds", "position", "frame"],
+        (true, false) => &["bounds", "frame"],
+        (false, true) => &["position", "frame"],
+        (false, false) => &["frame"],
+    };
+    layers::notify_change(layer, keys, || {
+        view_state_mut(this).frame = next_frame;
+    });
+    let new = next_frame.size;
     geometry_changed(this);
     if old != new {
         resized_view(this, old);
@@ -232,11 +252,14 @@ pub(super) extern "C" fn view_center(this: Id, _selector: Sel) -> Point {
 pub(super) extern "C" fn view_set_center(this: Id, _selector: Sel, center: Point) {
     will_change(this, "position");
     let anchor = layers::view_anchor(this);
-    let state = view_state_mut(this);
-    state.frame.origin = Point {
-        x: center.x - state.frame.size.width * anchor.x,
-        y: center.y - state.frame.size.height * anchor.y,
-    };
+    let layer = view_state(this).layer;
+    layers::notify_change(layer, &["position", "frame"], || {
+        let state = view_state_mut(this);
+        state.frame.origin = Point {
+            x: center.x - state.frame.size.width * anchor.x,
+            y: center.y - state.frame.size.height * anchor.y,
+        };
+    });
     geometry_changed(this);
 }
 
@@ -320,15 +343,26 @@ pub(super) extern "C" fn view_set_bounds(this: Id, _selector: Sel, bounds: Rect)
     will_change(this, "bounds");
     let center = view_center(this, 0);
     let anchor = layers::view_anchor(this);
-    let state = view_state_mut(this);
-    let old = state.frame.size;
-    let scrolled = state.bounds_origin != bounds.origin;
-    state.bounds_origin = bounds.origin;
-    state.frame.size = bounds.size;
-    state.frame.origin = Point {
-        x: center.x - bounds.size.width * anchor.x,
-        y: center.y - bounds.size.height * anchor.y,
+    let (old, layer) = {
+        let state = view_state(this);
+        (state.frame.size, state.layer)
     };
+    let keys: &[&str] = if old != bounds.size {
+        &["bounds", "frame"]
+    } else {
+        &["bounds"]
+    };
+    let scrolled = layers::notify_change(layer, keys, || {
+        let state = view_state_mut(this);
+        let scrolled = state.bounds_origin != bounds.origin;
+        state.bounds_origin = bounds.origin;
+        state.frame.size = bounds.size;
+        state.frame.origin = Point {
+            x: center.x - bounds.size.width * anchor.x,
+            y: center.y - bounds.size.height * anchor.y,
+        };
+        scrolled
+    });
     if scrolled {
         offset_changed(this);
     }

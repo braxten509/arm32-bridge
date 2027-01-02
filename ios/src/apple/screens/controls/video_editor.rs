@@ -21,7 +21,7 @@ use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::traits::{shade_color, Shade};
-use crate::apple::screens::views::{key_window, place_upright};
+use crate::apple::screens::views::{allows_cross_shape, key_window, place_upright};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -35,6 +35,12 @@ const DEFAULT_QUALITY: isize = 1;
 const HEADER_HEIGHT: f64 = 52.0;
 const BUTTON_TEXT_SIZE: f64 = 17.0;
 const CORNER_RADIUS: f64 = 13.0;
+/// `UIViewAutoresizingFlexibleLeftMargin`.
+const PIN_RIGHT: usize = 1;
+/// `UIViewAutoresizingFlexibleWidth`.
+const STRETCH_WIDTH: usize = 2;
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+const FILLS_PARENT: usize = 2 | 16;
 
 const SURFACE_FILL: Shade = ([0.10, 0.10, 0.12, 0.98], [0.08, 0.08, 0.10, 0.98]);
 const TINT_COLOR: Shade = ([0.04, 0.518, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
@@ -163,6 +169,11 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
 
     let overlay = new_view_named(OVERLAY_CLASS, Rect::default());
     place_upright(window, overlay);
+    let turns = allows_cross_shape();
+    if turns {
+        runtime::send(overlay, "setAutoresizingMask:", &[FILLS_PARENT]);
+        property_set(overlay, "gamebridgeOverlay", 1);
+    }
     runtime::send(overlay, "setBackgroundColor:", &[shade_color(SURFACE_FILL)]);
     property_set(overlay, "videoEditorOwner", this as u64);
     let bounds = frame_of(overlay);
@@ -182,6 +193,9 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
         "UIButton",
         Rect::new(bounds.size.width - 84.0, 4.0, 72.0, HEADER_HEIGHT - 8.0),
     );
+    if turns {
+        runtime::send(save_button, "setAutoresizingMask:", &[PIN_RIGHT]);
+    }
     runtime::send(save_button, "setTitle:forState:", &[string::hand_out("Save"), 0]);
     runtime::send(save_button, "setTitleColor:forState:", &[shade_color(TINT_COLOR), 0]);
     let save_label = runtime::send(save_button, "titleLabel", &[]);
@@ -209,6 +223,9 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
             (bounds.size.height - HEADER_HEIGHT - 64.0).max(80.0),
         ),
     );
+    if turns {
+        runtime::send(center_card, "setAutoresizingMask:", &[FILLS_PARENT]);
+    }
     runtime::send(center_card, "setBackgroundColor:", &[colored([0.16, 0.16, 0.20, 1.0])]);
     let layer = runtime::send(center_card, "layer", &[]);
     send_struct(layer, "setCornerRadius:", CORNER_RADIUS);
@@ -217,6 +234,9 @@ extern "C" fn show_overlay(this: Id, _: Sel) {
         "UILabel",
         Rect::new(16.0, 20.0, (bounds.size.width - 80.0).max(80.0), 40.0),
     );
+    if turns {
+        runtime::send(label, "setAutoresizingMask:", &[STRETCH_WIDTH]);
+    }
     runtime::send(label, "setText:", &[string::hand_out(file_name)]);
     runtime::send(label, "setFont:", &[font(SYSTEM_FONT, BUTTON_TEXT_SIZE)]);
     runtime::send(label, "setTextColor:", &[colored([1.0, 1.0, 1.0, 1.0])]);

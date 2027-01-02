@@ -1,10 +1,15 @@
-//! Scripted PC tap, swipe, and hold automation driven by `IOS_TAPS` and log/screen hooks.
+//! Scripted PC tap, swipe, hold, and screen-turn automation driven by `IOS_TAPS` and log/screen hooks.
+//!
+//! Steps use `<trigger>=><place>` separated by `;`. Triggers are `on=`, `after=`, `jump=`, `every=`,
+//! and `ready`. Places are `x,y`, `x,y>x2,y2`, `x,y until <text>`, `lift x,y>x2,y2`, `pinch x,y 40>160`,
+//! `settled x,y` (with `every=`), or `turn=<1..4>` (a `UIInterfaceOrientation`: 1 upright, 2 upside-down,
+//! 3 landscape-right, 4 landscape-left).
 //!
 //! Used by `loader::run` (`schedule_test_taps`), `loader::report` (`line_logged`),
 //! `graphics::pictures` (`screen_settled`), sibling `delivery` (`taps_armed`), and
 //! `test_taps_tests`.
 //!
-//! Uses `super::{delivery, hit_test, objects, test_pinches}`, `screens::views::{key_window, view_state}`,
+//! Uses `super::{delivery, hit_test, objects, test_pinches}`, `screens::{scene_windows, views}`,
 //! `core_data::run_loop`, `graphics::{eagl, geometry, pictures}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: timing constants and shared tap queues, `Trigger`/`TestTap` types,
@@ -15,7 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::super::views::{key_window, modal_transition_running, view_state, window_turn};
+use super::super::scene_windows;
+use super::super::views::{
+    display, keeps_start_way, key_window, modal_transition_running, screen_points, view_state, window_turn,
+};
 use super::delivery::{deliver_from, deliver_now};
 use super::geometry::screen_to_window_with;
 use super::hit_test::hit_test;
@@ -72,6 +80,8 @@ pub(super) struct TestTap {
     pub(super) lifts: bool,
     /// `pinch x,y 40>160`: two fingers side by side around the point go from 40 points apart to 160.
     pub(super) apart: Option<(f64, f64)>,
+    /// `turn=<1..4>`: rotates the simulated phone screen to this `UIInterfaceOrientation`.
+    pub(super) turn: Option<isize>,
     pub(super) due: bool,
 }
 
@@ -92,6 +102,7 @@ pub fn line_logged(text: &str) {
         || text.starts_with("test tap")
         || text.starts_with("test swipe")
         || text.starts_with("test hold")
+        || text.starts_with("test turn")
     {
         return;
     }
@@ -149,7 +160,7 @@ pub(super) fn disarm_test_taps() {
 /// Steps are separated by `;` and formatted as `<trigger>=><place>`. Triggers support `on=`,
 /// `after=`, `jump=`, `every=`, and `ready`; places support swipes (`x,y>x2,y2`), holds
 /// (`x,y until <text>`), carrying (`lift x,y>x2,y2`), two fingers (`pinch x,y 40>160`),
-/// and `settled x,y` with `every=`. Malformed steps are skipped.
+/// screen turns (`turn=<1..4>`), and `settled x,y` with `every=`. Malformed steps are skipped.
 pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
     let parse_point = |coords: &str| -> Option<Point> {
         let (x, y) = coords.split_once(',')?;
@@ -183,6 +194,29 @@ pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
                 Some(rest) if every => (true, rest.trim()),
                 _ => (false, place),
             };
+            if let Some(rest) = place.strip_prefix("turn=") {
+                if until.is_some() {
+                    return None;
+                }
+                let way: isize = rest.trim().parse().ok()?;
+                if !(1..=4).contains(&way) {
+                    return None;
+                }
+                return Some(TestTap {
+                    on,
+                    from: Point::default(),
+                    to: Point::default(),
+                    jump,
+                    until: None,
+                    every,
+                    armed: true,
+                    settled,
+                    lifts: false,
+                    apart: None,
+                    turn: Some(way),
+                    due: false,
+                });
+            }
             let (lifts, place) = match place.strip_prefix("lift ") {
                 Some(rest) => (true, rest.trim()),
                 None => (false, place),
@@ -210,6 +244,7 @@ pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
                 settled,
                 lifts,
                 apart,
+                turn: None,
                 due: false,
             })
         })
@@ -239,7 +274,11 @@ pub(super) fn lifted(held: &mut Vec<(String, i32, Point)>, text: &str) -> Vec<(i
 pub(super) fn next_test_tap(taps: &mut VecDeque<TestTap>, text: &str) -> Option<TestTap> {
     let holds = |tap: &TestTap| matches!(&tap.on, Trigger::Line(line) if text.contains(line.as_str()));
     for tap in taps.iter_mut().filter(|tap| tap.every && !tap.armed) {
-        tap.armed = text.contains(&drawn_after(tap.to));
+        let drawn = match tap.turn {
+            Some(way) => drawn_after_turn(way),
+            None => drawn_after(tap.to),
+        };
+        tap.armed = text.contains(&drawn);
     }
     // Mark due settled steps even before re-arming so a second dialog opening meanwhile still queues.
     for tap in taps.iter_mut().filter(|tap| tap.every && tap.settled && holds(tap)) {
@@ -271,36 +310,41 @@ pub(super) fn screen_settled_with(takes_touches: impl Fn(Point) -> bool) {
     // Copy candidate points and drop the queue lock before hit-testing, which may log re-entrantly.
     let (due, next) = {
         let taps = TEST_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let due: Vec<Point> = taps
+        let due: Vec<(Point, Option<isize>)> = taps
             .iter()
             .filter(|tap| tap.due && tap.armed)
-            .map(|tap| tap.from)
+            .map(|tap| (tap.from, tap.turn))
             .collect();
         let next = taps
             .iter()
             .find(|tap| !tap.every)
             .filter(|tap| tap.on == Trigger::Ready)
-            .map(|tap| tap.from);
+            .map(|tap| (tap.from, tap.turn));
         (due, next)
     };
-    let due_location = due.into_iter().find(|&location| takes_touches(location));
-    let ready_location = if due_location.is_none() {
-        next.filter(|&location| takes_touches(location))
+    let accepts = |(location, turn): &(Point, Option<isize>)| turn.is_some() || takes_touches(*location);
+    let due_target = due.into_iter().find(accepts);
+    let ready_target = if due_target.is_none() {
+        next.filter(accepts)
     } else {
         None
     };
     let tap = {
         let mut taps = TEST_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(location) = due_location {
+        if let Some((location, turn)) = due_target {
             taps.iter_mut()
-                .find(|tap| tap.due && tap.armed && tap.from == location)
+                .find(|tap| tap.due && tap.armed && tap.from == location && tap.turn == turn)
                 .map(|tap| {
                     (tap.due, tap.armed) = (false, false);
                     tap.clone()
                 })
-        } else if let Some(location) = ready_location {
+        } else if let Some((location, turn)) = ready_target {
             match taps.iter().position(|tap| !tap.every) {
-                Some(next) if taps[next].on == Trigger::Ready && taps[next].from == location => taps.remove(next),
+                Some(next)
+                    if taps[next].on == Trigger::Ready && taps[next].from == location && taps[next].turn == turn =>
+                {
+                    taps.remove(next)
+                }
                 _ => None,
             }
         } else {
@@ -350,6 +394,36 @@ fn drawn_after(to: Point) -> String {
     format!("screen drawn after tap at {:.0},{:.0}", to.x, to.y)
 }
 
+fn drawn_after_turn(way: isize) -> String {
+    format!("screen drawn after turn to {way}")
+}
+
+/// Simulates a physical phone rotation on the PC, matching `nativeDisplayTurned` on Android.
+fn send_test_turn(way: isize) {
+    let (raw_width, raw_height) = display().unwrap_or_else(|| {
+        let (wide, high, scale) = screen_points();
+        (wide * scale, high * scale)
+    });
+    let (short, long) = (
+        raw_width.min(raw_height).round().max(1.0) as i32,
+        raw_width.max(raw_height).round().max(1.0) as i32,
+    );
+    let (width, height) = if matches!(way, 3 | 4) {
+        (long, short)
+    } else {
+        (short, long)
+    };
+    crate::log!("test turn: way {way}, {width}x{height}");
+    scene_windows::screen_shows(width, height, way);
+    if keeps_start_way(way) {
+        return;
+    }
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        scene_windows::screen_resized(width, height, way);
+        pictures::on_next_draw(drawn_after_turn(way));
+    })));
+}
+
 /// The class of a view that was hit, and how far the list it is in has been scrolled.
 fn described(hit: Id) -> String {
     let class = string::describe_class_of(hit);
@@ -381,8 +455,11 @@ fn press_when_open(press: Box<dyn FnOnce() + Send>, polls: usize) {
     press();
 }
 
-/// Synthesizes a finger tap, swipe, or held press on the run loop like a real touch sequence.
+/// Synthesizes a finger tap, swipe, held press, or screen turn on the run loop.
 fn send_test_tap(tap: TestTap) {
+    if let Some(way) = tap.turn {
+        return send_test_turn(way);
+    }
     let (from, to) = (tap.from, tap.to);
     let swipe = from.x != to.x || from.y != to.y;
     let reason = match &tap.on {

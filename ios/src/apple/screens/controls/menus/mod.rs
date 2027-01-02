@@ -16,6 +16,7 @@ mod elements;
 mod lists;
 mod panel;
 mod peek;
+mod peek_overlay;
 mod previews;
 mod showing;
 mod text_commands;
