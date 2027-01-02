@@ -1,7 +1,7 @@
 //! `NSLocale` identifiers, locale property keys, currencies, and display-name tables.
 //!
 //! Used by `super::register` at startup and by `core_foundation` (`CFLocaleGetSystem`). Uses
-//! `crate::apple::core_data::{collections, string}`, `crate::apple::shared::{object, properties}`,
+//! `crate::apple::core_data::{collections, string, system_version}`, `crate::apple::shared::{object, properties}`,
 //! and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: language/country/currency lookup tables and singleton storage, `register`,
@@ -9,7 +9,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use crate::apple::core_data::{collections, language_data, string};
+use crate::apple::core_data::{collections, language_data, string, system_version::parsed_version};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_copy};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -88,6 +88,9 @@ pub(super) const WINDOWS_LOCALE_CODES: &[(u32, &str)] = &[
 pub(super) const DIRECTION_LEFT_TO_RIGHT: usize = 1;
 pub(super) const DIRECTION_RIGHT_TO_LEFT: usize = 2;
 pub(super) const DIRECTION_TOP_TO_BOTTOM: usize = 3;
+
+/// The first iOS whose language names hold the region.
+const FIRST_IOS_WITH_REGIONS: isize = 9;
 
 static LOCALE: OnceLock<Id> = OnceLock::new();
 static PREFERENCES: Mutex<Option<Vec<String>>> = Mutex::new(None);
@@ -247,9 +250,39 @@ pub(crate) fn localization_tag(name: &str) -> String {
     name.replace('_', "-").to_ascii_lowercase()
 }
 
+/// The short name iPhones before iOS 9 had for a language: `en-US` is `en`, `zh-Hant-TW` is `zh-Hant`.
+fn short_language_name(tag: &str) -> String {
+    let parts = language_data::split_locale(tag);
+    let traditional = match parts.script.as_deref() {
+        Some(script) => script == "Hant",
+        None => matches!(parts.region.as_deref(), Some("TW" | "HK" | "MO")),
+    };
+    match (parts.language.as_str(), traditional) {
+        ("zh", true) => "zh-Hant".into(),
+        ("zh", false) => "zh-Hans".into(),
+        (language, _) => language.into(),
+    }
+}
+
+/// The player's languages as the app is told them. Since iOS 9 the names hold the region (`en-US`). An app that is
+/// told it runs on an older iOS gets the short names, as it may look up its texts under exactly `en`.
+fn languages_told() -> Vec<String> {
+    let languages = language_preferences();
+    if parsed_version().0 >= FIRST_IOS_WITH_REGIONS {
+        return languages;
+    }
+    let mut short: Vec<String> = Vec::new();
+    for name in languages.iter().map(|tag| short_language_name(tag)) {
+        if !short.contains(&name) {
+            short.push(name);
+        }
+    }
+    short
+}
+
 extern "C" fn preferred_languages(_class: Class, _selector: Sel) -> Id {
     collections::array_from(
-        &language_preferences()
+        &languages_told()
             .iter()
             .map(|name| string::hand_out(name))
             .collect::<Vec<_>>(),
